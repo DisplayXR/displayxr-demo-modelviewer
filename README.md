@@ -852,8 +852,14 @@ different DisplayXR capability (mesh + PBR rendering) and grows the demo
 gallery. The renderer draws on techniques from the MIT-licensed
 [SaschaWillems/Vulkan-glTF-PBR](https://github.com/SaschaWillems/Vulkan-glTF-PBR).
 
+## Credits
+
+Sample model and icon: "Battle Damaged Sci-fi Helmet - PBR" (DamagedHelmet), (c) 2018 ctxwing, CC BY 4.0; based on an earlier version (c) 2016 theblueturtle_, CC BY-NC 4.0. From the Khronos glTF Sample Assets.
+Full credits: [docs/CREDITS.md](docs/CREDITS.md).
+
 ## License
 
-Apache-2.0 — see `LICENSE`. Bundled demo models carry their own licenses.
+Apache-2.0 — see `LICENSE`. Bundled demo models carry their own licenses
+(see [docs/CREDITS.md](docs/CREDITS.md)).
 (Vendored OpenXR extension headers under `openxr_includes/` remain BSL-1.0 —
 see their SPDX headers.)
