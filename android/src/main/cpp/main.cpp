@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
+#include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "hud_bar.h"
 #include "model_renderer.h"
 
@@ -142,6 +143,13 @@ uint32_t g_rmode_rows[8] = {}; // tile rows (1)
 // swapchain is sized to this and never reallocated on a mode switch / rotation.
 uint32_t g_atlas_w = 0;
 uint32_t g_atlas_h = 0;
+// display_info v28 (XrDisplayRenderingWorstCaseDXR on XrSystemProperties):
+// the largest atlas / per-view rect any mode of any claimed screen can ask for,
+// fixed for the instance and stated for the CURRENT orientation. The atlas is
+// sized at max(this, the both-orientations mode bound above) per dimension, so
+// a live 3D-mode switch (ADR-066) always retiles into the same swapchain. All
+// zero on an older runtime: the mode bound stands.
+XrDisplayRenderingWorstCaseDXR g_render_worst_case = {};
 
 // ── On-screen button bar ─────────────────────────────────────────────────────
 // Tap anywhere → a top button bar appears ([Open] [Mode] [Anim], the same
@@ -632,6 +640,27 @@ query_system_and_graphics_reqs()
 	g_view_config_type = DxrSelectViewConfigType(g_instance, g_system_id);
 	LOGI("View configuration: %s", DxrViewConfigTypeName(g_view_config_type));
 
+	// display_info v28: the instance's rendering worst case, which the atlas
+	// swapchain is sized from (create_swapchains). XR_DXR_display_info is
+	// always enabled (create_instance); an older runtime ignores the struct
+	// and leaves it zero.
+	{
+		XrDisplayRenderingWorstCaseDXR wc = {};
+		wc.type = XR_TYPE_DISPLAY_RENDERING_WORST_CASE_DXR;
+		XrSystemProperties sp = {};
+		sp.type = XR_TYPE_SYSTEM_PROPERTIES;
+		sp.next = &wc;
+		if (XR_SUCCEEDED(xrGetSystemProperties(g_instance, g_system_id, &sp))) {
+			g_render_worst_case = wc;
+			g_render_worst_case.next = nullptr;
+		}
+		LOGI("Rendering worst case (display_info v28): atlas %ux%u, view %ux%u, %u views%s",
+		     g_render_worst_case.maxAtlasWidthPixels, g_render_worst_case.maxAtlasHeightPixels,
+		     g_render_worst_case.maxViewWidthPixels, g_render_worst_case.maxViewHeightPixels,
+		     g_render_worst_case.maxViewCount,
+		     g_render_worst_case.maxAtlasWidthPixels == 0 ? " (none stated: older runtime)" : "");
+	}
+
 	PFN_xrGetVulkanGraphicsRequirements2KHR get_reqs = nullptr;
 	res = xrGetInstanceProcAddr(
 	    g_instance, "xrGetVulkanGraphicsRequirements2KHR",
@@ -816,10 +845,126 @@ create_session()
 	return res == XR_SUCCESS;
 }
 
+// Publish the session's rendering-mode table (g_mode_table, just re-read with
+// dxr::ModeTable::refresh) into the g_rmode_* arrays (each mode in the slot its
+// modeIndex names). Called once at bring-up and again on
+// XrEventDataRenderingModeTableChangedDXR (display_info v27, ADR-066): a live
+// 3D-mode switch remaps an entry -- view count, tiles, view scale -- while the
+// active index may stay put. The frame loop reads these arrays every frame, so
+// refreshing them is all it takes for the tiling to follow. The swapchain is
+// NEVER recreated (ADR-066 Amendment 2): it was sized once at the runtime's
+// stated worst case (create_swapchains); a table that no longer fits it is
+// logged once and its tiles are clamped to the atlas by the frame loop.
+// dxr::ModeTable (displayxr-common mode_table.h) does the two-call read.
+dxr::ModeTable g_mode_table;
+
+bool
+apply_mode_table()
+{
+	if (!g_mode_table.lastRefreshOk()) {
+		LOGW("xrEnumerateDisplayRenderingModesDXR failed; keeping the previous mode table");
+		return false;
+	}
+	if (g_mode_table.empty()) {
+		LOGI("xrEnumerateDisplayRenderingModesDXR: no modes");
+		return false;
+	}
+	// Build the new table off to the side, then publish it: the names are
+	// also read by the UI thread (nativeGetModeLabel).
+	char names[8][64] = {};
+	float scale_x[8] = {}, scale_y[8] = {};
+	uint32_t vc[8] = {}, cols_a[8] = {}, rows_a[8] = {};
+	uint32_t need_w = 0, need_h = 0;
+	int32_t active = -1;
+	bool active_requestable = false;
+	uint32_t i = 0;
+	for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
+		if (m.modeIndex < 8) {
+			std::strncpy(names[m.modeIndex], m.modeName, sizeof(names[0]) - 1);
+			scale_x[m.modeIndex] = m.viewScaleX > 0.0f ? m.viewScaleX : 1.0f;
+			scale_y[m.modeIndex] = m.viewScaleY > 0.0f ? m.viewScaleY : 1.0f;
+			vc[m.modeIndex] = m.viewCount > 0 ? m.viewCount : 1;
+			const uint32_t cols = m.tileColumns > 0 ? m.tileColumns : 1;
+			const uint32_t rows = m.tileRows > 0 ? m.tileRows : 1;
+			cols_a[m.modeIndex] = cols;
+			rows_a[m.modeIndex] = rows;
+			// Worst-case ATLAS over modes x orientations: a tile is at most
+			// max(W,H) on a side in either orientation, so cols*edge x rows*edge
+			// bounds this mode's atlas; take the per-axis max across modes.
+			const uint32_t edge =
+			    m.viewWidthPixels > m.viewHeightPixels ? m.viewWidthPixels : m.viewHeightPixels;
+			if (cols * edge > need_w) need_w = cols * edge;
+			if (rows * edge > need_h) need_h = rows * edge;
+		}
+		if (m.isActive) {
+			active = (int32_t)m.modeIndex;
+			active_requestable = m.isRequestable;
+		// Panel px = per-view px / the mode's view scale. This is
+		// displayxr-common's dxr::PanelPixelsFromView (common/auto_fit.h);
+		// inlined because the Android build cannot link displayxr_common_lib
+		// (it carries Win32/AppKit sources) — adopting displayxr::rules is
+		// the follow-up.
+		//
+		// It is NOT per-view px × the tile grid. That yields the ATLAS, and
+		// the two agree only when view_scale == 1/tile_count. This panel
+		// breaks it: 2x1 tiles at scale 0.750x0.750 on a 2560x1600 panel
+		// gives per-view 1920x1200, so the tile form reported 3840x1200 —
+		// aspect 3.200 where the panel is 1.600. The runtime's own DP log
+		// agrees: "HW_GEO: view=1920x1200 (aspect 1.600) tiles=2x1
+		// atlas=3840x1200". A 2x-too-wide aspect halves AutoFitVHeight's
+		// extentW/(fill*aspect) term, so the width cap stopped binding and
+		// the load-time fit silently degraded to height-only — which this
+		// very function's own log line confessed as "bound-by=height".
+			const float sx = m.viewScaleX > 0.0f ? m.viewScaleX : 1.0f;
+			const float sy = m.viewScaleY > 0.0f ? m.viewScaleY : 1.0f;
+			g_disp_px_w = (uint32_t)((float)m.viewWidthPixels / sx + 0.5f);
+			g_disp_px_h = (uint32_t)((float)m.viewHeightPixels / sy + 0.5f);
+		}
+		LOGI("RMODE[%u] idx=%u \"%s\" views=%u scale=(%.3f,%.3f) hw3D=%d tiles=%ux%u "
+		     "%ux%u active=%d requestable=%d",
+		     i, m.modeIndex, m.modeName, m.viewCount, m.viewScaleX, m.viewScaleY,
+		     (int)m.hardwareDisplay3D, m.tileColumns, m.tileRows, m.viewWidthPixels,
+		     m.viewHeightPixels, (int)m.isActive, (int)m.isRequestable);
+		++i;
+	}
+	std::memcpy(g_rmode_names, names, sizeof(names));
+	std::memcpy(g_rmode_scale_x, scale_x, sizeof(scale_x));
+	std::memcpy(g_rmode_scale_y, scale_y, sizeof(scale_y));
+	std::memcpy(g_rmode_vc, vc, sizeof(vc));
+	std::memcpy(g_rmode_cols, cols_a, sizeof(cols_a));
+	std::memcpy(g_rmode_rows, rows_a, sizeof(rows_a));
+	g_rmode_count = (uint32_t)g_mode_table.size();
+	if (active >= 0) {
+		g_rmode_current.store((uint32_t)active, std::memory_order_relaxed);
+		g_rmode_requestable = active_requestable;
+	}
+	if (g_views[0].swapchain == XR_NULL_HANDLE) {
+		// Before the (once-only) swapchain create: this is the mode-loop bound
+		// create_swapchains combines with the runtime's worst case.
+		if (need_w > g_atlas_w) g_atlas_w = need_w;
+		if (need_h > g_atlas_h) g_atlas_h = need_h;
+	} else if (need_w > g_views[0].width || need_h > g_views[0].height) {
+		static bool s_warned = false;
+		if (!s_warned) {
+			s_warned = true;
+			LOGW("Rendering mode table needs up to %ux%u, larger than the %ux%u atlas; tiles are "
+			     "clamped to the atlas (%s)",
+			     need_w, need_h, g_views[0].width, g_views[0].height,
+			     g_render_worst_case.maxAtlasWidthPixels == 0
+			         ? "the runtime states no display_info v28 worst case"
+			         : "beyond the runtime's display_info v28 worst case");
+		}
+	}
+	LOGI("Display rendering modes: %u total, current=%u, requestable=%d",
+	     g_rmode_count, g_rmode_current.load(std::memory_order_relaxed),
+	     (int)g_rmode_requestable);
+	return true;
+}
+
 // Resolve the rendering-mode entry points and enumerate what the runtime/DP
 // advertises. Best-effort: logs each mode so we can see (on this device) whether
-// modes differ in view count/tiling (→ render-loop work) or are a pure DP-side
-// 2D/3D toggle (→ app just requests them). Never fails bring-up.
+// modes differ in view count/tiling (-> render-loop work) or are a pure DP-side
+// 2D/3D toggle (-> app just requests them). Never fails bring-up.
 bool
 enumerate_rendering_modes()
 {
@@ -831,76 +976,8 @@ enumerate_rendering_modes()
 		LOGI("Display rendering-mode ext entry points not resolved — mode switch disabled");
 		return true;
 	}
-	uint32_t count = 0;
-	XrResult res = g_pfnEnumModes(g_session, 0, &count, nullptr);
-	if (res != XR_SUCCESS || count == 0) {
-		LOGI("xrEnumerateDisplayRenderingModesDXR: count=%u res=%d", count, (int)res);
-		return true;
-	}
-	std::vector<XrDisplayRenderingModeInfoDXR> modes(count);
-	for (auto &m : modes) {
-		m.type = XR_TYPE_DISPLAY_RENDERING_MODE_INFO_DXR;
-		m.next = nullptr;
-	}
-	res = g_pfnEnumModes(g_session, count, &count, modes.data());
-	if (res != XR_SUCCESS) {
-		LOGI("xrEnumerateDisplayRenderingModesDXR (fill) res=%d", (int)res);
-		return true;
-	}
-	g_rmode_count = count;
-	for (uint32_t i = 0; i < count; ++i) {
-		const auto &m = modes[i];
-		if (m.modeIndex < 8) {
-			std::strncpy(g_rmode_names[m.modeIndex], m.modeName,
-			             sizeof(g_rmode_names[0]) - 1);
-			g_rmode_scale_x[m.modeIndex] = m.viewScaleX > 0.0f ? m.viewScaleX : 1.0f;
-			g_rmode_scale_y[m.modeIndex] = m.viewScaleY > 0.0f ? m.viewScaleY : 1.0f;
-			g_rmode_vc[m.modeIndex] = m.viewCount > 0 ? m.viewCount : 1;
-			const uint32_t cols = m.tileColumns > 0 ? m.tileColumns : 1;
-			const uint32_t rows = m.tileRows > 0 ? m.tileRows : 1;
-			g_rmode_cols[m.modeIndex] = cols;
-			g_rmode_rows[m.modeIndex] = rows;
-			// Worst-case ATLAS over modes × orientations: a tile is at most
-			// max(W,H) on a side in either orientation, so cols×edge × rows×edge
-			// bounds this mode's atlas; take the per-axis max across modes.
-			const uint32_t edge =
-			    m.viewWidthPixels > m.viewHeightPixels ? m.viewWidthPixels : m.viewHeightPixels;
-			if (cols * edge > g_atlas_w) g_atlas_w = cols * edge;
-			if (rows * edge > g_atlas_h) g_atlas_h = rows * edge;
-		}
-		if (m.isActive) {
-			g_rmode_current.store(m.modeIndex, std::memory_order_relaxed);
-			g_rmode_requestable = m.isRequestable;
-			// Panel px = per-view px / the mode's view scale. This is
-			// displayxr-common's dxr::PanelPixelsFromView (common/auto_fit.h);
-			// inlined because the Android build cannot link displayxr_common_lib
-			// (it carries Win32/AppKit sources) — adopting displayxr::rules is
-			// the follow-up.
-			//
-			// It is NOT per-view px × the tile grid. That yields the ATLAS, and
-			// the two agree only when view_scale == 1/tile_count. This panel
-			// breaks it: 2x1 tiles at scale 0.750x0.750 on a 2560x1600 panel
-			// gives per-view 1920x1200, so the tile form reported 3840x1200 —
-			// aspect 3.200 where the panel is 1.600. The runtime's own DP log
-			// agrees: "HW_GEO: view=1920x1200 (aspect 1.600) tiles=2x1
-			// atlas=3840x1200". A 2x-too-wide aspect halves AutoFitVHeight's
-			// extentW/(fill*aspect) term, so the width cap stopped binding and
-			// the load-time fit silently degraded to height-only — which this
-			// very function's own log line confessed as "bound-by=height".
-			const float sx = m.viewScaleX > 0.0f ? m.viewScaleX : 1.0f;
-			const float sy = m.viewScaleY > 0.0f ? m.viewScaleY : 1.0f;
-			g_disp_px_w = (uint32_t)((float)m.viewWidthPixels / sx + 0.5f);
-			g_disp_px_h = (uint32_t)((float)m.viewHeightPixels / sy + 0.5f);
-		}
-		LOGI("RMODE[%u] idx=%u \"%s\" views=%u scale=(%.3f,%.3f) hw3D=%d tiles=%ux%u "
-		     "%ux%u active=%d requestable=%d",
-		     i, m.modeIndex, m.modeName, m.viewCount, m.viewScaleX, m.viewScaleY,
-		     (int)m.hardwareDisplay3D, m.tileColumns, m.tileRows, m.viewWidthPixels,
-		     m.viewHeightPixels, (int)m.isActive, (int)m.isRequestable);
-	}
-	LOGI("Display rendering modes: %u total, current=%u, requestable=%d",
-	     g_rmode_count, g_rmode_current.load(std::memory_order_relaxed),
-	     (int)g_rmode_requestable);
+	g_mode_table.refresh(g_pfnEnumModes, g_session);
+	apply_mode_table();
 	return true;
 }
 
@@ -998,6 +1075,25 @@ create_swapchains()
 	if (aw == 0 || ah == 0) { // no mode info → 2x1 of the recommended rect
 		aw = view_configs[0].recommendedImageRectWidth * 2;
 		ah = view_configs[0].recommendedImageRectHeight;
+	}
+	// INV-4.2 / ADR-066 Amendment 2: never smaller than the worst case the
+	// runtime states (display_info v28), so a live 3D-mode switch or a larger
+	// declared entry always retiles into THIS swapchain. The statement is for
+	// the current orientation, so it is combined per dimension with the
+	// both-orientations mode bound above, which stays the fallback when the
+	// runtime states none (all zero: an older runtime).
+	{
+		const uint32_t table_w = aw, table_h = ah;
+		dxr::SizeFromWorstCase(g_render_worst_case, false, table_w, table_h, &aw, &ah);
+		if (g_render_worst_case.maxAtlasWidthPixels == 0 || g_render_worst_case.maxAtlasHeightPixels == 0) {
+			LOGW("Runtime states no rendering worst case (XR_DXR_display_info < v28): atlas %ux%u "
+			     "from the start-up mode table",
+			     aw, ah);
+		} else {
+			LOGI("Atlas sizing: mode table (both orientations) %ux%u, runtime worst case %ux%u -> %ux%u",
+			     table_w, table_h, g_render_worst_case.maxAtlasWidthPixels,
+			     g_render_worst_case.maxAtlasHeightPixels, aw, ah);
+		}
 	}
 	g_views[0].width = aw;
 	g_views[0].height = ah;
@@ -1322,6 +1418,35 @@ poll_xr_events()
 			const auto *e = reinterpret_cast<const XrEventDataRenderingModeChangedDXR *>(&ev);
 			LOGI("rendering mode changed: %u -> %u", e->previousModeIndex, e->currentModeIndex);
 			g_rmode_current.store(e->currentModeIndex, std::memory_order_relaxed);
+		} else if (ev.type == (XrStructureType)XR_TYPE_EVENT_DATA_RENDERING_MODE_TABLE_CHANGED_DXR) {
+			// display_info v27 (ADR-066): a screen's 3D mode was switched live --
+			// the table changed, the active index need not. Re-read the table,
+			// adopt the event's active index and retile: the per-frame view count,
+			// tile grid and tile size all follow from the g_rmode_* arrays. The
+			// atlas swapchain is NEVER recreated (ADR-066 Amendment 2).
+			dxr::RenderingModeTableChange change;
+			const auto *e = reinterpret_cast<const XrEventDataRenderingModeTableChangedDXR *>(&ev);
+			if (e->session == g_session &&
+			    dxr::DecodeRenderingModeTableChanged(reinterpret_cast<const XrEventDataBaseHeader *>(&ev),
+			                                         &change)) {
+				LOGI("rendering mode table changed (active mode %u): re-reading it",
+				     change.activeModeIndex);
+				if (g_pfnEnumModes != nullptr) {
+					g_mode_table.refresh(g_pfnEnumModes, g_session);
+					apply_mode_table();
+				}
+				if (change.activeModeIndex < g_rmode_count) {
+					g_rmode_current.store(change.activeModeIndex, std::memory_order_relaxed);
+				}
+				if (change.recreateSwapchains) {
+					static bool s_recreate_logged = false;
+					if (!s_recreate_logged) {
+						s_recreate_logged = true;
+						LOGW("rendering mode table change sets the reserved recreate bit; ignored "
+						     "-- keeping the worst-case-sized atlas swapchain (ADR-066 Amendment 2)");
+					}
+				}
+			}
 		} else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
 			g_exit_requested = true;
 		}
@@ -2111,8 +2236,9 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeAnimAction(
 	g_anim_cycle_request.store(true, std::memory_order_relaxed);
 }
 
-// "Mode: <name>" — names are written once at enumerate, index via the
-// mode-changed event; safe to read from the UI thread.
+// "Mode: <name>" — names are published by apply_mode_table (bring-up and the
+// v27 table-changed event, built off to the side then copied in), the index via
+// the mode-changed / table-changed events; a torn read costs one label frame.
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeGetModeLabel(
     JNIEnv *env, jobject /*thiz*/)
