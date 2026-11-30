@@ -58,6 +58,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <string>${BUNDLE_DISPLAY_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>ModelViewer</string>
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
@@ -84,6 +86,14 @@ cd "$DIR"
 exec "$DIR/model_viewer_handle_vk_macos" "$@"
 LAUNCHER
 chmod +x "$APP_BUNDLE/Contents/MacOS/$BUNDLE_DISPLAY_NAME"
+
+# --- App icon (DisplayXR icon v3) ---
+ICNS_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ModelViewer.icns"
+if [ ! -f "$ICNS_SRC" ]; then
+    echo "Error: app icon $ICNS_SRC missing" >&2
+    exit 1
+fi
+cp "$ICNS_SRC" "$APP_BUNDLE/Contents/Resources/ModelViewer.icns"
 
 # --- Resources: binary, bundled scene, app manifest + icons ---
 cp "$ARTIFACT_DIR/bin/$BINARY_NAME" "$APP_BUNDLE/Contents/Resources/"
