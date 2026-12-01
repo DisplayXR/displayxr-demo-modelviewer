@@ -76,7 +76,7 @@ using namespace DirectX;
 static const char* APP_NAME = "model_viewer_handle_vk_win";
 
 static const wchar_t* WINDOW_CLASS = L"DisplayXRModelViewerClass";
-static const wchar_t* WINDOW_TITLE = L"DisplayXR 3D Model Viewer";
+static const wchar_t* WINDOW_TITLE = L"DXR Model Viewer";
 
 // ── Launch contract state ────────────────────────────────────────────────
 // Parsed ONCE at the top of WinMain and read-only afterwards, so every
@@ -4298,7 +4298,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         MessageBox(nullptr, L"Failed to initialize logging", L"Warning", MB_OK | MB_ICONWARNING);
     }
 
-    LOG_INFO("=== DisplayXR 3D Model Viewer (Vulkan) ===");
+    LOG_INFO("=== DXR Model Viewer (Vulkan) ===");
 
     // ── Launch contract: report, refuse, route, then configure ───────────
     for (const std::string& w : g_launch.warnings) LOG_WARN("launch: %s", w.c_str());
@@ -4324,7 +4324,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         // launch gets the log plus the exit code.
         if (g_launch.fromProtocol) {
             LaunchDialog(dxr::WideFromUtf8(g_launch.errors.front()).c_str(),
-                         L"DisplayXR 3D Model Viewer — launch refused", MB_ICONERROR);
+                         L"DXR Model Viewer — launch refused", MB_ICONERROR);
         }
         ShutdownLogging();
         return 2;
@@ -4347,7 +4347,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // sibling that owns the scheme alone (type forwarding covers that).
     {
         const bool reg = dxr::EnsureViewProtocolRegistered(dxr::ThisExePath(),
-                                                           L"DisplayXR 3D Model Viewer");
+                                                           L"DXR Model Viewer");
         LOG_INFO("displayxr-view: protocol association %s", reg ? "OK" : "FAILED");
     }
 
@@ -4364,7 +4364,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 LaunchDialog(
                             L"This link opens a Gaussian splat scene.\n\n"
                             L"Please install the DisplayXR Gaussian Splat viewer to open it.",
-                            L"DisplayXR 3D Model Viewer", MB_ICONINFORMATION);
+                            L"DXR Model Viewer", MB_ICONINFORMATION);
                 ShutdownLogging();
                 return 3;
             }
@@ -4374,7 +4374,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                      sibling.c_str(), launched ? "OK" : "FAILED");
             if (!launched) {
                 LaunchDialog(L"Could not start the DisplayXR Gaussian Splat viewer.",
-                             L"DisplayXR 3D Model Viewer", MB_ICONERROR);
+                             L"DXR Model Viewer", MB_ICONERROR);
                 ShutdownLogging();
                 return 3;
             }

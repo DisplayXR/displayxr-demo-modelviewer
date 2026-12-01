@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "modelviewer",
-  "name": "3D Model Viewer",
+  "name": "Model Viewer",
   "type": "3d",
   "category": "demo",
   "display_mode": "auto",

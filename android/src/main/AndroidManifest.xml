@@ -73,7 +73,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="DisplayXR Model Viewer">
+        android:label="DXR Model Viewer">
 
         <!--
             Orientation is NOT locked — the runtime + DP adapt the weave and
