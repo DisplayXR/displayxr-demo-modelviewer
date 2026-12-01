@@ -536,7 +536,7 @@ Pass a model path as the first CLI arg to skip auto-load
 multi-view atlas to `%USERPROFILE%\Pictures\DisplayXR\<model>-<cols>_<rows>x<n>.png`
 (skipped for 1×1 mono layouts) — readable to eyeball geometry/shading/framing
 without a glasses-free display. To drive it headlessly, launch the exe then
-`AppActivate` its window (title `DisplayXR 3D Model Viewer`) + SendKeys `i` via
+`AppActivate` its window (title `DXR Model Viewer`) + SendKeys `i` via
 `WScript.Shell`, and read the newest PNG in that dir. Caveat: the capture is a
 single arbitrary frame — for animated models the timing is uncontrolled, so a
 "wrong" pose/face-on grab means bad luck, not a bug; recapture.

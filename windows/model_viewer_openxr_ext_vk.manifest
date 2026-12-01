@@ -6,7 +6,7 @@
     name="DisplayXR.ModelViewerOpenXRExtVK"
     type="win32"
   />
-  <description>DisplayXR Model Viewer OpenXR Vulkan Application</description>
+  <description>DXR Model Viewer OpenXR Vulkan Application</description>
 
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>

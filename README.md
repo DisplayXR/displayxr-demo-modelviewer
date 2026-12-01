@@ -1,4 +1,4 @@
-# DisplayXR Demo — 3D Model Viewer
+# DXR Model Viewer
 
 Real-time PBR model viewer for glasses-free 3D displays, built on the
 DisplayXR runtime via OpenXR with Vulkan. Loads **glTF 2.0** (`.glb` / `.gltf`),

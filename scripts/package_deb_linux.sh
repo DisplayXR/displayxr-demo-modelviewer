@@ -33,7 +33,9 @@
 # --- Per-demo config (the ONLY part that differs between demos) -------------
 APP="modelviewer"                                   # short id (dir + component)
 PKG="displayxr-modelviewer"                         # .deb package + wrapper name
-DISPLAY_NAME="DisplayXR 3D Model Viewer"
+DISPLAY_NAME="DXR Model Viewer"
+GENERIC_NAME="3D Model Viewer"                     # .desktop GenericName= (plain description)
+KEYWORDS="DisplayXR;DXR;3D;glTF;GLB;model;viewer;"
 DESCRIPTION="glTF 2.0 / OBJ / STL model viewer for glasses-free 3D displays."
 BINARY="model_viewer_handle_vk_linux"               # build/linux/<BINARY>
 DESKTOP_CATEGORIES="Graphics;Viewer;"
@@ -138,6 +140,8 @@ cat > "$STAGE/usr/share/applications/$PKG.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$DISPLAY_NAME
+GenericName=$GENERIC_NAME
+Keywords=$KEYWORDS
 Comment=$DESCRIPTION
 Exec=$PKG
 Icon=$PKG

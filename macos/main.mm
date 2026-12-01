@@ -1061,7 +1061,7 @@ static bool CreateMacOSWindow(uint32_t width, uint32_t height,
         // Global coordinates, title bar on-screen: no re-constrain.
         [g_window setFrame:[g_window frameRectForContentRect:frame] display:NO];
     }
-    [g_window setTitle:@"DisplayXR 3D Model Viewer"];
+    [g_window setTitle:@"DXR Model Viewer"];
     // Nothing in the app moves the window on a background / content drag:
     // the runtime's placement owns moves (it sets movable = NO itself; the app
     // never touches movable), and RMB-drag is the runtime's (or the fallback's).
@@ -1721,7 +1721,7 @@ static bool InitializeOpenXR(AppXrSession& xr) {
              xr.depthBudgetExtVersion);
 
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
-    strncpy(ci.applicationInfo.applicationName, "DisplayXR 3D Model Viewer", sizeof(ci.applicationInfo.applicationName));
+    strncpy(ci.applicationInfo.applicationName, "DXR Model Viewer", sizeof(ci.applicationInfo.applicationName));
     ci.applicationInfo.applicationVersion = 1;
     strncpy(ci.applicationInfo.engineName, "None", sizeof(ci.applicationInfo.engineName));
     ci.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
@@ -1847,7 +1847,7 @@ static bool CreateVulkanInstance(AppXrSession& xr, VkInstance& vkInstance) {
 
     VkApplicationInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    ai.pApplicationName = "DisplayXR 3D Model Viewer";
+    ai.pApplicationName = "DXR Model Viewer";
     ai.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -2833,7 +2833,7 @@ int main(int argc, char** argv) {
     signal(SIGTERM, SignalHandler);
     signal(SIGUSR1, ToggleSignalHandler);   // scripted Ctrl+T (see ToggleSignalHandler)
 
-    LOG_INFO("=== DisplayXR 3D Model Viewer (Vulkan) + External macOS Window ===");
+    LOG_INFO("=== DXR Model Viewer (Vulkan) + External macOS Window ===");
 
     // Launch contract (shared with Windows/Linux, dxr::ParseLaunchArgs): the
     // first positional argument is a model path, --vh=<metres> pins the

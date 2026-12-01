@@ -874,7 +874,7 @@ static bool InitializeOpenXR(AppXrSession& xr, DxrWindowBackend requestedBackend
              xr.depthBudgetExtVersion);
 
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
-    strncpy(ci.applicationInfo.applicationName, "DisplayXR 3D Model Viewer",
+    strncpy(ci.applicationInfo.applicationName, "DXR Model Viewer",
             sizeof(ci.applicationInfo.applicationName) - 1);
     ci.applicationInfo.applicationVersion = 1;
     strncpy(ci.applicationInfo.engineName, "None", sizeof(ci.applicationInfo.engineName) - 1);
@@ -988,7 +988,7 @@ static bool CreateVulkanInstance(AppXrSession& xr, VkInstance& vkInstance) {
 
     VkApplicationInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    ai.pApplicationName = "DisplayXR 3D Model Viewer";
+    ai.pApplicationName = "DXR Model Viewer";
     ai.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -1419,7 +1419,7 @@ static bool CreateAppWindow(AppXrSession& xr) {
     desc.panel_width = (uint32_t)prw;
     desc.panel_height = (uint32_t)prh;
     static std::string s_createTitle;
-    s_createTitle = "DisplayXR 3D Model Viewer";
+    s_createTitle = "DXR Model Viewer";
     if (!g_launchTitle.empty()) s_createTitle += " - " + g_launchTitle;
     desc.title = s_createTitle.c_str();
     desc.app_id = "com.displayxr.modelviewer";
@@ -2233,7 +2233,7 @@ static void PumpWindow(AppXrSession& xr) {
     }
 
     // Header bar title: the loaded file, like the other legs.
-    std::string title = "3D Model Viewer";
+    std::string title = "DXR Model Viewer";
     if (!g_loadedFileName.empty()) title += " \u2014 " + g_loadedFileName;
     if (!g_launchTitle.empty()) title += " - " + g_launchTitle;  // --title: a suffix
     if (title != g_windowTitle) {
@@ -2434,7 +2434,7 @@ int main(int argc, char** argv) {
     signal(SIGINT, SignalHandler);
     signal(SIGTERM, SignalHandler);
 
-    LOG_INFO("=== DisplayXR 3D Model Viewer (Vulkan, Linux handle app — X11 or Wayland) ===");
+    LOG_INFO("=== DXR Model Viewer (Vulkan, Linux handle app — X11 or Wayland) ===");
     LOG_INFO("  [LMB-drag] Rotate  [Dbl-click] Focus  [Scroll] Zoom  "
              "(+Shift depth, +Ctrl parallax, +Alt perspective)");
     LOG_INFO("  [RMB-drag] Move the window (phase-snapped)  [WASDEQ] Move  [Space] Reset");

@@ -60,7 +60,7 @@ set "EXE_FWD=%EXE_PATH:\=/%"
 (
     echo {
     echo   "schema_version": 1,
-    echo   "name": "3D Model Viewer (dev)",
+    echo   "name": "Model Viewer (dev)",
     echo   "type": "3d",
     echo   "category": "demo",
     echo   "display_mode": "auto",

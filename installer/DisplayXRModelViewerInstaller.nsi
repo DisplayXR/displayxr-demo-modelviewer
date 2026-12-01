@@ -1,4 +1,4 @@
-; DisplayXR Model Viewer Demo — Windows Installer
+; DXR Model Viewer — Windows Installer
 ; Copyright 2026, DisplayXR
 ; SPDX-License-Identifier: Apache-2.0
 ;
@@ -62,7 +62,7 @@
 ;--------------------------------
 ; General
 
-Name "DisplayXR Model Viewer Demo ${VERSION}"
+Name "DXR Model Viewer ${VERSION}"
 !ifdef INNER
     ; Throwaway inner installer: only emits the uninstaller to %TEMP%.
     OutFile "$%TEMP%\DisplayXRModelViewerSetup_inner.exe"
@@ -124,8 +124,8 @@ ShowUninstDetails show
 !define MUI_HEADERIMAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_header.bmp"
 !define MUI_WELCOMEFINISHPAGE_BITMAP   "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SOURCE_DIR}\installer\assets\nsis_welcome.bmp"
-!define MUI_WELCOMEPAGE_TITLE "DisplayXR Model Viewer Demo Setup"
-!define MUI_WELCOMEPAGE_TEXT "This will install the Model Viewer reference demo for the DisplayXR runtime.$\r$\n$\r$\nThe DisplayXR runtime must be installed first."
+!define MUI_WELCOMEPAGE_TITLE "DXR Model Viewer Setup"
+!define MUI_WELCOMEPAGE_TEXT "This will install DXR Model Viewer for the DisplayXR runtime.$\r$\n$\r$\nThe DisplayXR runtime must be installed first."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -178,7 +178,7 @@ FunctionEnd
 ;--------------------------------
 ; Install
 
-Section "Model Viewer Demo" SecDemo
+Section "DXR Model Viewer" SecDemo
     SectionIn RO
 
     ; Match the runtime installer's 64-bit registry view so HKLM keys land
@@ -232,7 +232,7 @@ Section "Model Viewer Demo" SecDemo
     FileOpen $0 "$APPDATA\DisplayXR\apps\model_viewer.displayxr.json" w
     FileWrite $0 '{$\r$\n'
     FileWrite $0 '  "schema_version": 1,$\r$\n'
-    FileWrite $0 '  "name": "3D Model Viewer",$\r$\n'
+    FileWrite $0 '  "name": "Model Viewer",$\r$\n'
     FileWrite $0 '  "type": "3d",$\r$\n'
     FileWrite $0 '  "category": "demo",$\r$\n'
     FileWrite $0 '  "display_mode": "auto",$\r$\n'
@@ -265,7 +265,7 @@ Section "Model Viewer Demo" SecDemo
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 !endif
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRModelViewer" \
-        "DisplayName" "DisplayXR Model Viewer Demo"
+        "DisplayName" "DXR Model Viewer"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRModelViewer" \
         "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\DisplayXRModelViewer" \
@@ -292,10 +292,23 @@ Section "Model Viewer Demo" SecDemo
         "EstimatedSize" "$0"
 SectionEnd
 
-Section "Start Menu Shortcut" SecShortcut
+Section "Shortcuts" SecShortcut
     SetShellVarContext all
+    ; Shortcut working dir = $OUTPATH at CreateShortCut time. Pin it to the
+    ; install dir (the main section leaves $OUTPATH at %ProgramData%\DisplayXR\apps
+    ; in unsigned builds) so the Start-menu and desktop shortcuts match.
+    SetOutPath "$INSTDIR"
+    ; Pre-rename names (before "DXR Model Viewer"): an upgrade would otherwise
+    ; leave the old .lnk behind next to the new one.
+    Delete "$SMPROGRAMS\DisplayXR\3D Model Viewer.lnk"
+    Delete "$DESKTOP\3D Model Viewer.lnk"
     CreateDirectory "$SMPROGRAMS\DisplayXR"
-    CreateShortCut "$SMPROGRAMS\DisplayXR\3D Model Viewer.lnk" \
+    CreateShortCut "$SMPROGRAMS\DisplayXR\DXR Model Viewer.lnk" \
+        "$INSTDIR\model_viewer_handle_vk_win.exe" "" \
+        "$INSTDIR\model_viewer_handle_vk_win.exe" 0
+    ; Desktop shortcut — all-users context, so it lands on the Public desktop
+    ; (matches the HKLM install and the all-users Start-menu entry).
+    CreateShortCut "$DESKTOP\DXR Model Viewer.lnk" \
         "$INSTDIR\model_viewer_handle_vk_win.exe" "" \
         "$INSTDIR\model_viewer_handle_vk_win.exe" 0
 SectionEnd
@@ -339,8 +352,11 @@ Section "Uninstall"
     RMDir "$INSTDIR"
     RMDir "$PROGRAMFILES64\DisplayXR\Demos"
 
-    ; Start menu shortcut.
+    ; Start-menu + desktop shortcuts (current name and the pre-rename name).
+    Delete "$SMPROGRAMS\DisplayXR\DXR Model Viewer.lnk"
     Delete "$SMPROGRAMS\DisplayXR\3D Model Viewer.lnk"
+    Delete "$DESKTOP\DXR Model Viewer.lnk"
+    Delete "$DESKTOP\3D Model Viewer.lnk"
     ; Don't RMDir $SMPROGRAMS\DisplayXR — the runtime's own shortcuts may
     ; still live there.
 
@@ -376,9 +392,9 @@ SectionEnd
 ; Version metadata
 
 VIProductVersion "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.0"
-VIAddVersionKey "ProductName" "DisplayXR Model Viewer Demo"
+VIAddVersionKey "ProductName" "DXR Model Viewer"
 VIAddVersionKey "CompanyName" "DisplayXR"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 DisplayXR"
-VIAddVersionKey "FileDescription" "DisplayXR Model Viewer Demo Installer"
+VIAddVersionKey "FileDescription" "DXR Model Viewer Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"

@@ -20,11 +20,11 @@
 set -e
 
 ARTIFACT_DIR="${1:?Usage: $0 <artifact-dir> [output.app]}"
-APP_BUNDLE="${2:-3D Model Viewer.app}"
+APP_BUNDLE="${2:-DXR Model Viewer.app}"
 BINARY_NAME="model_viewer_handle_vk_macos"
 VERSION="${DISPLAYXR_VERSION:-1.0.0}"
 
-BUNDLE_DISPLAY_NAME="3D Model Viewer"
+BUNDLE_DISPLAY_NAME="DXR Model Viewer"
 BUNDLE_ID="com.displayxr.modelviewer"
 
 if [ ! -f "$ARTIFACT_DIR/bin/$BINARY_NAME" ]; then

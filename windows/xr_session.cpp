@@ -190,7 +190,7 @@ bool InitializeOpenXR(XrSessionManager& xr) {
     }
 
     XrInstanceCreateInfo createInfo = {XR_TYPE_INSTANCE_CREATE_INFO};
-    strcpy_s(createInfo.applicationInfo.applicationName, "DisplayXR 3D Model Viewer");
+    strcpy_s(createInfo.applicationInfo.applicationName, "DXR Model Viewer");
     createInfo.applicationInfo.applicationVersion = 1;
     strcpy_s(createInfo.applicationInfo.engineName, "None");
     createInfo.applicationInfo.engineVersion = 0;
@@ -390,7 +390,7 @@ bool CreateVulkanInstance(XrSessionManager& xr, VkInstance& vkInstance) {
 
     VkApplicationInfo appInfo = {};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "DisplayXR 3D Model Viewer";
+    appInfo.pApplicationName = "DXR Model Viewer";
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "None";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
