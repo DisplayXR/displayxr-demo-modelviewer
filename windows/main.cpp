@@ -43,6 +43,7 @@
 #include "toast.h"             // dxr::ToastState — transient on-screen confirmation
 #include "hand_tracking.h"     // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"     // pinch gestures -> orbit deltas (pure math, unit-tested)
+#include "orbit_motion.h"      // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"     // translucent hand mesh via ModelRenderer's overlay hook
 #include "model_orbit.h"       // turntable: orbit state -> model transform, rig stays fixed
 #include "zone_default.h"      // dxr::FullWindowZone — zones-by-default (#63 / INV-5.6)
@@ -317,6 +318,62 @@ static const bool g_inputInit = [] {
     return true;
 }();
 static std::mutex g_inputMutex;
+// Fling inertia + the reset glide (docs/orbit-motion.md). Guarded by
+// g_inputMutex: the mouse hooks run on the window thread, the hands and the
+// per-frame step on the render thread.
+static modelviewer::OrbitMotion g_orbitMotion;
+// The next reset lands at once instead of gliding (a model load, MCP
+// frame_model, deterministic captures). Guarded by g_inputMutex.
+static bool g_orbitResetInstant = false;
+// Pitch is free (no +/-80 degree clamp): a drag or a fling tumbles the model
+// through the poles. While the model is upside down a horizontal drag would
+// turn it backwards on screen, so the yaw sign follows the pose at the START
+// of each drag (latched, so it cannot flip mid-drag). Under g_inputMutex.
+static bool g_mouseYawFlip = false;
+static bool g_handYawFlip = false;
+static bool OrbitUpsideDown(float pitch) { return std::cos(pitch) < 0.0f; }
+// Idle reset (kiosk): after this long without user input the view glides home
+// by itself, once per idle period. DXR_MODELVIEWER_IDLE_RESET_S, 0 = off.
+// "User input" is any change of InputState::lastInputTimeSec the frame loop
+// did not write itself, or a held drag. Render-thread state.
+static double g_idleResetAfterS = 20.0;
+static double g_idleActivitySec = 0.0;   //!< last user input (OrbitNowSec clock)
+static double g_idlePrevStamp = -1.0;    //!< lastInputTimeSec the frame loop last saw / wrote
+static bool g_idleResetDone = false;     //!< this idle period already reset
+static bool g_idleGlide = false;         //!< the glide in flight is an idle reset
+static bool g_idleKeepYaw = false;       //!< ...and leaves yaw to the running auto-orbit
+
+static double OrbitNowSec() {
+    using namespace std::chrono;
+    return (double)duration_cast<microseconds>(high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
+}
+
+static void LogFlingVerdict(const char* who) {
+    const modelviewer::FlingVerdict& v = g_orbitMotion.lastVerdict();
+    LOG_INFO("orbit: %s release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)", who,
+             v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
+}
+
+// Mouse side of the fling, called under g_inputMutex right after the shared
+// UpdateInputState (which owns the drag itself and mutates yaw/pitch). The
+// samples carry the message time, so the release speed is measured from the
+// events, not from frame sampling.
+static void OrbitMouseHook(UINT msg, float yawBefore, float pitchBefore) {
+    const bool mouseDrag = g_orbitMotion.dragging() &&
+                           g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse;
+    if (msg == WM_MOUSEMOVE && g_inputState.dragging) {
+        const double t = OrbitNowSec();
+        if (!mouseDrag) g_orbitMotion.beginDrag(modelviewer::OrbitSource::Mouse, t, yawBefore, pitchBefore);
+        g_orbitMotion.dragSample(t, g_inputState.yaw, g_inputState.pitch);
+    } else if (msg == WM_LBUTTONUP) {
+        if (mouseDrag) {
+            g_orbitMotion.endDrag(OrbitNowSec(), g_inputState.yaw, g_inputState.pitch);
+            LogFlingVerdict("mouse");
+        } else {
+            g_orbitMotion.cancelDrag();  // clears a reset-suppressed drag
+        }
+    }
+}
 static std::atomic<bool> g_running{true};
 static XrSessionManager* g_xr = nullptr;
 
@@ -763,6 +820,9 @@ static void ApplyAutoFitForLoadedScene_locked() {
     // so app-start view params (perspectiveFactor, scaleFactor, etc.) match
     // the Space-reset state.
     g_inputState.resetViewRequested = true;
+    // A new model frames at once: no coast carried over, no glide.
+    g_orbitMotion.stop();
+    g_orbitResetInstant = true;
 
     // Treat scene load as a fresh user interaction so the auto-orbit idle
     // timer restarts. Without this, an asset loaded after the 10s idle
@@ -1122,6 +1182,7 @@ static std::string McpDispatchToolCall(const std::string& toolName,
         double az, el, zm;
         bool any = false;
         std::lock_guard<std::mutex> lock(g_inputMutex);
+        g_orbitMotion.stop();  // an absolute pose from the agent ends any coast/glide
         if (McpJsonGetNumber(a, "azimuth_deg", az)) {
             g_inputState.yaw = (float)(az * 0.0174532925);
             any = true;
@@ -1161,6 +1222,7 @@ static std::string McpDispatchToolCall(const std::string& toolName,
         } else {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             g_inputState.resetViewRequested = true;  // applied by the render loop next frame
+            g_orbitResetInstant = true;  // an agent captures right after: frame at once
             result = "{\"framed\":true}";
         }
     } else if (toolName == "set_transparent_background") {
@@ -2054,7 +2116,22 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     {
         std::lock_guard<std::mutex> lock(g_inputMutex);
+        const float yawBefore = g_inputState.yaw, pitchBefore = g_inputState.pitch;
+        // The shared drag clamps pitch to +/-1.4 rad. Run it from pitch 0 and
+        // add what it moved to the real pitch, so the drag is unclamped.
+        const bool orbitDrag = msg == WM_MOUSEMOVE && g_inputState.dragging;
+        if (orbitDrag) {
+            const bool mouseDrag = g_orbitMotion.dragging() &&
+                                   g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse;
+            if (!mouseDrag) g_mouseYawFlip = OrbitUpsideDown(pitchBefore);
+            g_inputState.pitch = 0.0f;
+        }
         UpdateInputState(g_inputState, msg, wParam, lParam);
+        if (orbitDrag) {
+            g_inputState.pitch += pitchBefore;
+            if (g_mouseYawFlip) g_inputState.yaw = yawBefore - (g_inputState.yaw - yawBefore);
+        }
+        OrbitMouseHook(msg, yawBefore, pitchBefore);
     }
 
     switch (msg) {
@@ -2091,6 +2168,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // Animation button = next clip (N-key equivalent).
             g_inputState.cycleClipRequested = true;
             return 0;
+        }
+        {
+            // A press on the model catches a coasting spin or a reset glide,
+            // like a hand on a spinning globe.
+            std::lock_guard<std::mutex> lock(g_inputMutex);
+            if (!g_orbitMotion.inputSuppressed()) g_orbitMotion.stop();
         }
         SetCapture(hwnd);
         return 0;
@@ -2549,6 +2632,29 @@ static void RenderThreadFunc(
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             resetRequested = g_inputState.resetViewRequested;
+            // Idle reset (docs/orbit-motion.md §6).
+            {
+                const double nowS = OrbitNowSec();
+                if (g_inputState.lastInputTimeSec != g_idlePrevStamp || g_orbitMotion.dragging()) {
+                    g_idlePrevStamp = g_inputState.lastInputTimeSec;
+                    g_idleActivitySec = nowS;
+                    g_idleResetDone = false;
+                }
+                if (resetRequested) {
+                    g_idleGlide = false;
+                    g_idleKeepYaw = false;
+                } else if (!g_idleResetDone && g_idleResetAfterS > 0.0 &&
+                           nowS - g_idleActivitySec >= g_idleResetAfterS && g_fitValid.load() &&
+                           !g_orbitMotion.active() && !DeterministicCaptureRequested()) {
+                    g_idleResetDone = true;
+                    g_idleGlide = true;
+                    // A running turntable keeps turning: only pitch, roll, zoom
+                    // and the pivot go home.
+                    g_idleKeepYaw = g_inputState.animationActive;
+                    resetRequested = true;
+                    LOG_INFO("orbit: idle for %.0f s -> reset view", g_idleResetAfterS);
+                }
+            }
             animateToggle = g_inputState.animateToggleRequested;
             loadReq = g_inputState.loadRequested;
             g_inputState.resetViewRequested = false;
@@ -2606,10 +2712,20 @@ static void RenderThreadFunc(
                 ToastF("Auto-Orbit  %s", inputSnapshot.animateEnabled ? "ON" : "OFF");
             }
         }
+        // Reset glide origin: the pose on screen right now (Space also levels the
+        // two-hand roll, which glides home with the rest). Hand-gesture anchors
+        // are deltas and are left alone: resetting them would drop the swallow
+        // of a double pinch's second pinch and let it grab the model mid-glide.
+        modelviewer::OrbitPose resetFrom;
         if (resetRequested) {
-            g_handRoll = 0.0f;        // Space also levels the two-hand roll
-            g_handGestures.reset();
-            ToastF("View reset");
+            resetFrom.yaw = inputSnapshot.yaw;
+            resetFrom.pitch = inputSnapshot.pitch;
+            resetFrom.roll = g_handRoll;
+            resetFrom.zoom = inputSnapshot.viewParams.scaleFactor;
+            resetFrom.pos[0] = inputSnapshot.cameraPosX;
+            resetFrom.pos[1] = inputSnapshot.cameraPosY;
+            resetFrom.pos[2] = inputSnapshot.cameraPosZ;
+            if (!g_idleGlide) ToastF("View reset");
         }
 
         // Request main thread to open file dialog when L key or Load button was pressed.
@@ -2699,6 +2815,7 @@ static void RenderThreadFunc(
                 high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
         }
         UpdateCameraMovement(inputSnapshot, perfStats.deltaTime, xr->displayHeightM);
+        const float yawAfterMove = inputSnapshot.yaw;   // incl. this frame's auto-orbit step
         // Report the clip state AFTER applying, so the toast names the clip the
         // user actually landed on rather than echoing the keypress. A static
         // model has no clips — say so instead of flashing an empty chip.
@@ -2748,6 +2865,67 @@ static void RenderThreadFunc(
 
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
+            // Orbit motion (docs/orbit-motion.md): a reset glides from the pose
+            // on screen to the target computed above instead of jumping, and a
+            // fling coasts. Either one owns yaw/pitch/roll/zoom/pivot this frame.
+            if (resetRequested) {
+                modelviewer::OrbitPose to;
+                to.yaw = inputSnapshot.yaw;
+                to.pitch = inputSnapshot.pitch;
+                to.roll = 0.0f;
+                to.zoom = inputSnapshot.viewParams.scaleFactor;
+                to.pos[0] = inputSnapshot.cameraPosX;
+                to.pos[1] = inputSnapshot.cameraPosY;
+                to.pos[2] = inputSnapshot.cameraPosZ;
+                if (g_idleGlide && g_idleKeepYaw) {
+                    to.yaw = resetFrom.yaw = inputSnapshot.yaw = yawAfterMove;
+                }
+                if (g_orbitResetInstant || DeterministicCaptureRequested()) {
+                    g_orbitMotion.stop();
+                    g_handRoll = 0.0f;
+                } else {
+                    g_orbitMotion.startReset(resetFrom, to);
+                }
+                g_orbitResetInstant = false;
+            }
+            {
+                modelviewer::OrbitPose cur;
+                cur.yaw = inputSnapshot.yaw;
+                cur.pitch = inputSnapshot.pitch;
+                cur.roll = g_handRoll;
+                cur.zoom = inputSnapshot.viewParams.scaleFactor;
+                cur.pos[0] = inputSnapshot.cameraPosX;
+                cur.pos[1] = inputSnapshot.cameraPosY;
+                cur.pos[2] = inputSnapshot.cameraPosZ;
+                if (g_orbitMotion.step(perfStats.deltaTime, cur)) {
+                    if (!(g_idleGlide && g_idleKeepYaw)) inputSnapshot.yaw = cur.yaw;
+                    inputSnapshot.pitch = cur.pitch;
+                    g_handRoll = cur.roll;
+                    inputSnapshot.viewParams.scaleFactor = cur.zoom;
+                    inputSnapshot.cameraPosX = cur.pos[0];
+                    inputSnapshot.cameraPosY = cur.pos[1];
+                    inputSnapshot.cameraPosZ = cur.pos[2];
+                    // Coasting/gliding is user motion: auto-orbit's 10 s idle
+                    // countdown starts when it settles. An idle reset is not:
+                    // it leaves both idle clocks (and the turntable) alone.
+                    if (!g_idleGlide) {
+                        inputSnapshot.lastInputTimeSec = OrbitNowSec();
+                        inputSnapshot.animationActive = false;
+                        g_inputState.lastInputTimeSec = inputSnapshot.lastInputTimeSec;
+                        g_idlePrevStamp = g_inputState.lastInputTimeSec;
+                        g_idleActivitySec = OrbitNowSec();
+                        g_idleResetDone = false;
+                    }
+                    g_inputState.viewParams.scaleFactor = cur.zoom;
+                }
+                if (!g_orbitMotion.resetting()) g_idleGlide = g_idleKeepYaw = false;
+                // Free pitch accumulates turns: fold it back into (-pi, pi]
+                // while nothing is sampling it (same orientation, no jump).
+                if (!g_orbitMotion.dragging() && !g_orbitMotion.active() && !g_inputState.dragging &&
+                    std::fabs(inputSnapshot.pitch) > 3.14159265f) {
+                    inputSnapshot.pitch = std::remainder(inputSnapshot.pitch, 6.28318531f);
+                }
+            }
             g_inputState.cameraPosX = inputSnapshot.cameraPosX;
             g_inputState.cameraPosY = inputSnapshot.cameraPosY;
             g_inputState.cameraPosZ = inputSnapshot.cameraPosZ;
@@ -2759,7 +2937,10 @@ static void RenderThreadFunc(
             g_inputState.animationActive = inputSnapshot.animationActive;
             // Held idle clock (gate above) — persist it, otherwise the shared
             // state keeps the stale timestamp and the countdown never restarts.
-            if (orbitSuppressed) g_inputState.lastInputTimeSec = inputSnapshot.lastInputTimeSec;
+            if (orbitSuppressed) {
+                g_inputState.lastInputTimeSec = inputSnapshot.lastInputTimeSec;
+                g_idlePrevStamp = g_inputState.lastInputTimeSec;   // ours, not the user's
+            }
             if (resetRequested) {
                 g_inputState.viewParams = inputSnapshot.viewParams;
                 // Auto-orbit always on; reset only clears the in-flight
@@ -2769,7 +2950,7 @@ static void RenderThreadFunc(
                 // reset (TryAutoLoadBundledScene), so an unconditional true here
                 // restarted the orbit on every launch and no two captures framed
                 // the model the same way.
-                g_inputState.animateEnabled = !DeterministicCaptureRequested();
+                if (!g_idleGlide) g_inputState.animateEnabled = !DeterministicCaptureRequested();
                 g_inputState.transitioning = false;
             }
         }
@@ -2911,12 +3092,84 @@ static void RenderThreadFunc(
                     for (int h = 0; h < 2; h++)
                         modelviewer::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
                     const modelviewer::HandGestureDelta hg = g_handGestures.update(hf);
-                    if (hg.any()) {
+                    // DXR_MODELVIEWER_HAND_TRACE=<csv path>: one row per tracked hand
+                    // per frame (tip distance, palm, tip radii, pinch state), for
+                    // tuning the pinch thresholds against a real tracker.
+                    {
+                        static FILE* trace = nullptr;
+                        static bool traceTried = false;
+                        if (!traceTried) {
+                            traceTried = true;
+                            if (const char* tp = std::getenv("DXR_MODELVIEWER_HAND_TRACE")) {
+                                trace = std::fopen(tp, "w");
+                                if (trace) std::fprintf(trace, "t,hand,dist_mm,palm_mm,r_thumb_mm,r_index_mm,pinched,double,ax,ay,az\n");
+                            }
+                        }
+                        if (trace) {
+                            for (int h = 0; h < 2; h++) {
+                                if (!hf.hand[h].tracked) continue;
+                                const auto& js = g_handTracking.hand(h);
+                                const auto& gs = hf.hand[h];
+                                const float ax = gs.indexTip[0] - gs.thumbTip[0], ay = gs.indexTip[1] - gs.thumbTip[1],
+                                            az = gs.indexTip[2] - gs.thumbTip[2];
+                                const float an = std::sqrt(ax * ax + ay * ay + az * az) + 1.0e-9f;
+                                std::fprintf(trace, "%.4f,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f\n", hf.timeSec, h,
+                                             g_handGestures.tipDistance(h) * 1000.f,
+                                             hf.hand[h].palmLengthM * hf.lengthScale * 1000.f,
+                                             js.joints[XR_HAND_JOINT_THUMB_TIP_EXT].radius * hf.lengthScale * 1000.f,
+                                             js.joints[XR_HAND_JOINT_INDEX_TIP_EXT].radius * hf.lengthScale * 1000.f,
+                                             g_handGestures.pinched(h) ? 1 : 0, hg.doublePinch ? 1 : 0, ax / an, ay / an, az / an);
+                            }
+                            std::fflush(trace);
+                        }
+                    }
+                    // Orbit motion for the hands (docs/orbit-motion.md): a clean
+                    // one-hand release may fling, a lost hand never does, a
+                    // two-hand gesture catches any coast, a double pinch resets.
+                    bool applyHands = hg.any();
+                    if (hg.any() || hg.doublePinch || hg.orbitEnd != modelviewer::OrbitEnd::None) {
                         std::lock_guard<std::mutex> lock(g_inputMutex);
-                        g_inputState.yaw += hg.yaw;
-                        g_inputState.pitch += hg.pitch;
-                        if (g_inputState.pitch > 1.4f) g_inputState.pitch = 1.4f;
-                        if (g_inputState.pitch < -1.4f) g_inputState.pitch = -1.4f;
+                        const double ht = HandNowSec();
+                        const bool handDrag = g_orbitMotion.dragging() &&
+                                              g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
+                        if (hg.orbitEnd != modelviewer::OrbitEnd::None) {
+                            if (hg.orbitEnd == modelviewer::OrbitEnd::Released) {
+                                if (handDrag) {
+                                    g_orbitMotion.endDrag(ht, g_inputState.yaw, g_inputState.pitch);
+                                    LogFlingVerdict("pinch");
+                                } else {
+                                    g_orbitMotion.cancelDrag();
+                                }
+                            } else if (handDrag || g_orbitMotion.inputSuppressed()) {
+                                g_orbitMotion.cancelDrag();
+                            }
+                        }
+                        if (hg.doublePinch) {
+                            g_inputState.resetViewRequested = true;   // glides home next frame
+                            LOG_INFO("Hands: double pinch -> reset view");
+                        }
+                        if (hg.oneHandOrbit) {
+                            const bool still = g_orbitMotion.dragging() &&
+                                               g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
+                            if (!still) g_handYawFlip = OrbitUpsideDown(g_inputState.pitch);
+                            if (!still)
+                                g_orbitMotion.beginDrag(modelviewer::OrbitSource::Hand, ht,
+                                                        g_inputState.yaw, g_inputState.pitch);
+                        } else if (hg.twoHand && !g_orbitMotion.inputSuppressed()) {
+                            if (g_orbitMotion.dragging()) g_orbitMotion.cancelDrag();
+                            g_orbitMotion.stop();
+                        }
+                        // A glide owns the pose until the user grabs anew: a pinch
+                        // held through the reset drives nothing (it would only
+                        // jitter against the glide).
+                        if (g_orbitMotion.resetting()) applyHands = false;
+                    }
+                    if (applyHands) {
+                        std::lock_guard<std::mutex> lock(g_inputMutex);
+                        const bool yawFlip = hg.oneHandOrbit ? g_handYawFlip
+                                                             : OrbitUpsideDown(g_inputState.pitch);
+                        g_inputState.yaw += yawFlip ? -hg.yaw : hg.yaw;
+                        g_inputState.pitch += hg.pitch;   // free: no clamp
                         float sf = g_inputState.viewParams.scaleFactor * hg.zoom;
                         if (sf < 0.1f) sf = 0.1f;
                         if (sf > 10.0f) sf = 10.0f;
@@ -2927,6 +3180,8 @@ static void RenderThreadFunc(
                         inputSnapshot.pitch = g_inputState.pitch;
                         inputSnapshot.viewParams.scaleFactor = sf;
                         g_handRoll += hg.roll;
+                        if (hg.oneHandOrbit && g_orbitMotion.dragging())
+                            g_orbitMotion.dragSample(HandNowSec(), g_inputState.yaw, g_inputState.pitch);
                     }
                     if (g_handTracking.anyActive() && !g_handsEverSeen) {
                         g_handsEverSeen = true;
@@ -4637,6 +4892,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             }
             // Environment first: setEnvironment rebakes the IBL cubes, so doing
             // it before the model means frame one is already lit correctly.
+            {
+                modelviewer::OrbitMotionConfig ocfg;
+                ocfg.applyEnvironment();
+                if (const char* e = std::getenv("DXR_MODELVIEWER_IDLE_RESET_S")) {
+                    g_idleResetAfterS = std::atof(e);
+                    LOG_INFO("orbit: DXR_MODELVIEWER_IDLE_RESET_S -> %.1f s%s", g_idleResetAfterS,
+                             g_idleResetAfterS > 0.0 ? "" : " (off)");
+                }
+                std::lock_guard<std::mutex> lock(g_inputMutex);
+                g_orbitMotion.setConfig(ocfg);
+                g_orbitMotion.setPitchLimit(0.0f);   // free pitch: tumbles through the poles
+            }
             if (DeterministicCaptureRequested()) {
                 g_inputState.animateEnabled = false;
                 LOG_INFO("Deterministic capture: auto-orbit disabled (DXR_MODELVIEWER_DETERMINISTIC)");

@@ -112,6 +112,7 @@ add_library(model_viewer_vk_android SHARED
     ${MODEL_COMMON}/gltf_accessor_check.cpp
     ${MODEL_COMMON}/model_loader_material.cpp
     ${MODEL_COMMON}/model_vulkan_utils.cpp
+    ${MODEL_COMMON}/orbit_motion.cpp            # fling inertia + reset glide (docs/orbit-motion.md)
     ${SHADER_HEADERS})
 
 target_include_directories(model_viewer_vk_android PRIVATE

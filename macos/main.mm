@@ -71,6 +71,7 @@
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> rig deltas (pure math, unit-tested)
+#include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "launch_args.h"        // dxr::ParseLaunchArgs — the shared launch contract (--transparent, path, --vh)
@@ -281,6 +282,14 @@ static ModelRenderer g_modelRenderer;
 // hook. All of it is inert when the runtime has no hand-tracking provider.
 static modelviewer::HandTracking          g_handTracking;
 static modelviewer::HandGestureController g_handGestures;
+// Fling inertia + the reset glide (docs/orbit-motion.md). Main thread only:
+// Cocoa events and the frame loop share it.
+static modelviewer::OrbitMotion g_orbitMotion;
+static bool g_orbitResetInstant = false;  // next reset lands at once (MCP frame_model)
+
+static modelviewer::OrbitPose OrbitPoseFromInput();
+static void ApplyOrbitPoseToInput(const modelviewer::OrbitPose& p);
+static void LogFlingVerdict(const char* who);
 static modelviewer::HandRenderer          g_handRenderer;
 static bool   g_handsEverSeen = false;   // first detection -> on-screen hint
 static double g_handHintUntilSec = 0.0;  // hint visible while NowSec() < this
@@ -724,6 +733,8 @@ static void OpenLoadDialog() {
 
 - (void)mouseDown:(NSEvent *)event {
     MarkUserInput(g_input);
+    // A press on the model catches a coasting spin or a reset glide.
+    if (!g_orbitMotion.inputSuppressed()) g_orbitMotion.stop();
     if ([event clickCount] >= 2) {
         NSPoint loc = [event locationInWindow];
         g_input.teleportRequested = true;
@@ -735,6 +746,7 @@ static void OpenLoadDialog() {
 
 - (void)mouseDragged:(NSEvent *)event {
     MarkUserInput(g_input);
+    const float yawBefore = g_input.yaw, pitchBefore = g_input.pitch;
     g_input.yaw -= (float)[event deltaX] * 0.005f;
     // pitch -= deltaY: since W7 (#396) model_renderer flips Vulkan-Y at the
     // RASTER stage (negative VkViewport.height), NOT by reflecting the view
@@ -745,6 +757,22 @@ static void OpenLoadDialog() {
     float maxPitch = 1.5f;
     if (g_input.pitch > maxPitch) g_input.pitch = maxPitch;
     if (g_input.pitch < -maxPitch) g_input.pitch = -maxPitch;
+    // Fling samples carry the EVENT time: the loop pumps events in bursts once
+    // per frame, so the handling time would clump them.
+    const double t = [event timestamp];
+    if (!(g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse))
+        g_orbitMotion.beginDrag(modelviewer::OrbitSource::Mouse, t, yawBefore, pitchBefore);
+    g_orbitMotion.dragSample(t, g_input.yaw, g_input.pitch);
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse) {
+        g_orbitMotion.endDrag([event timestamp], g_input.yaw, g_input.pitch);
+        LogFlingVerdict("mouse");
+    } else {
+        g_orbitMotion.cancelDrag();  // clears a reset-suppressed drag
+    }
+    [super mouseUp:event];
 }
 
 // RMB drag moves the window while it is borderless (transparent mode), the
@@ -2293,6 +2321,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
     } else if (strcmp(call->toolName, "set_orbit") == 0) {
         double az, el, zm;
         bool any = false;
+        g_orbitMotion.stop();  // an absolute pose from the agent ends any coast/glide
         if (JsonGetNumber(a, "azimuth_deg", az)) {
             g_input.yaw = (float)(az * 0.0174532925);
             any = true;
@@ -2326,6 +2355,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
             result = "{\"error\":\"no model loaded — call load_model first\"}";
         } else {
             g_input.resetViewRequested = true;  // applied by UpdateCameraMovement next frame
+            g_orbitResetInstant = true;  // an agent captures right after: frame at once
             result = "{\"framed\":true}";
         }
     } else if (strcmp(call->toolName, "list_animations") == 0) {
@@ -2753,6 +2783,7 @@ static void ApplyAutoFitForLoadedScene() {
     // timer restarts. Without this, an asset loaded after the 10s idle
     // threshold starts rotating immediately on first display.
     MarkUserInput(g_input);
+    g_orbitMotion.stop();  // a new model frames at once: no coast carried over
 
     // glTF uses a +Y-up, right-handed coordinate system natively.
     // ModelRenderer::updateUniforms negates the Y row of proj_mat to match the
@@ -2778,6 +2809,35 @@ static void ApplyAutoFitForLoadedScene() {
 static bool DeterministicCaptureRequested() {
     const char* v = getenv("DXR_MODELVIEWER_DETERMINISTIC");
     return v && v[0] && v[0] != '0';
+}
+
+// ── orbit motion glue (docs/orbit-motion.md) ──
+static modelviewer::OrbitPose OrbitPoseFromInput() {
+    modelviewer::OrbitPose p;
+    p.yaw = g_input.yaw;
+    p.pitch = g_input.pitch;
+    p.roll = g_input.roll;
+    p.zoom = g_input.viewParams.scaleFactor;
+    p.pos[0] = g_input.cameraPosX;
+    p.pos[1] = g_input.cameraPosY;
+    p.pos[2] = g_input.cameraPosZ;
+    return p;
+}
+
+static void ApplyOrbitPoseToInput(const modelviewer::OrbitPose& p) {
+    g_input.yaw = p.yaw;
+    g_input.pitch = p.pitch;
+    g_input.roll = p.roll;
+    g_input.viewParams.scaleFactor = p.zoom;
+    g_input.cameraPosX = p.pos[0];
+    g_input.cameraPosY = p.pos[1];
+    g_input.cameraPosZ = p.pos[2];
+}
+
+static void LogFlingVerdict(const char* who) {
+    const modelviewer::FlingVerdict& v = g_orbitMotion.lastVerdict();
+    LOG_INFO("orbit: %s release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)", who,
+             v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
 }
 
 static void TryAutoLoadBundledEnvironment() {
@@ -3047,6 +3107,12 @@ int main(int argc, char** argv) {
 
     // Environment before model: setEnvironment rebakes the IBL cubes, and doing
     // it first means the model's first rendered frame is already lit correctly.
+    {
+        modelviewer::OrbitMotionConfig ocfg;
+        ocfg.applyEnvironment();
+        g_orbitMotion.setConfig(ocfg);
+        g_orbitMotion.setPitchLimit(1.5f);
+    }
     if (DeterministicCaptureRequested()) {
         g_input.animateEnabled = false;
         LOG_INFO("Deterministic capture: auto-orbit disabled (DXR_MODELVIEWER_DETERMINISTIC)");
@@ -3135,7 +3201,27 @@ int main(int argc, char** argv) {
             UpdateTopBarButtonTitles(xr);
         }
 
+        // Orbit motion (docs/orbit-motion.md): Space resets through
+        // UpdateCameraMovement as before, which snaps g_input to the target;
+        // the glide then starts from the pose that was on screen.
+        const bool orbitResetNow = g_input.resetViewRequested;
+        const modelviewer::OrbitPose orbitFrom = OrbitPoseFromInput();
         UpdateCameraMovement(g_input, deltaTime, xr.displayHeightM);
+        if (orbitResetNow) {
+            if (g_orbitResetInstant || DeterministicCaptureRequested()) g_orbitMotion.stop();
+            else g_orbitMotion.startReset(orbitFrom, OrbitPoseFromInput());
+            g_orbitResetInstant = false;
+        }
+        {
+            modelviewer::OrbitPose cur = OrbitPoseFromInput();
+            if (g_orbitMotion.step(deltaTime, cur)) {
+                ApplyOrbitPoseToInput(cur);
+                // Coasting/gliding is user motion: the 10 s auto-orbit countdown
+                // starts when it settles.
+                g_input.lastInputTimeSec = NowSec();
+                g_input.animationActive = false;
+            }
+        }
         // Clip playback (N=next, K=play/pause), applied before the per-frame
         // advance so this frame reflects it.
         if (g_input.cycleClipRequested || g_input.playPauseRequested) {
@@ -3229,7 +3315,42 @@ int main(int argc, char** argv) {
                         for (int h = 0; h < 2; h++)
                             modelviewer::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
                         const modelviewer::HandGestureDelta hg = g_handGestures.update(hf);
-                        if (hg.any()) {
+                        // Orbit motion for the hands (docs/orbit-motion.md): a clean
+                        // one-hand release may fling, a lost hand never does, a
+                        // two-hand gesture catches any coast, a double pinch resets.
+                        bool applyHands = hg.any();
+                        {
+                            const double ht = NowSec();
+                            const bool handDrag = g_orbitMotion.dragging() &&
+                                                  g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
+                            if (hg.orbitEnd == modelviewer::OrbitEnd::Released) {
+                                if (handDrag) {
+                                    g_orbitMotion.endDrag(ht, g_input.yaw, g_input.pitch);
+                                    LogFlingVerdict("pinch");
+                                } else {
+                                    g_orbitMotion.cancelDrag();
+                                }
+                            } else if (hg.orbitEnd != modelviewer::OrbitEnd::None &&
+                                       (handDrag || g_orbitMotion.inputSuppressed())) {
+                                g_orbitMotion.cancelDrag();
+                            }
+                            if (hg.doublePinch) {
+                                g_input.resetViewRequested = true;   // glides home next frame
+                                LOG_INFO("Hands: double pinch -> reset view");
+                            }
+                            if (hg.oneHandOrbit) {
+                                if (!(g_orbitMotion.dragging() &&
+                                      g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand))
+                                    g_orbitMotion.beginDrag(modelviewer::OrbitSource::Hand, ht,
+                                                            g_input.yaw, g_input.pitch);
+                            } else if (hg.twoHand && !g_orbitMotion.inputSuppressed()) {
+                                if (g_orbitMotion.dragging()) g_orbitMotion.cancelDrag();
+                                g_orbitMotion.stop();
+                            }
+                            // A glide owns the pose until the user grabs anew.
+                            if (g_orbitMotion.resetting()) applyHands = false;
+                        }
+                        if (applyHands) {
                             MarkUserInput(g_input);   // a pinch is user input: parks auto-orbit
                             g_input.yaw += hg.yaw;
                             g_input.pitch += hg.pitch;
@@ -3241,6 +3362,8 @@ int main(int argc, char** argv) {
                             if (sf < 0.1f) sf = 0.1f;
                             if (sf > 10.0f) sf = 10.0f;
                             g_input.viewParams.scaleFactor = sf;
+                            if (hg.oneHandOrbit && g_orbitMotion.dragging())
+                                g_orbitMotion.dragSample(NowSec(), g_input.yaw, g_input.pitch);
                         }
                         if (g_handTracking.anyActive() && !g_handsEverSeen) {
                             g_handsEverSeen = true;
