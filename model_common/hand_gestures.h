@@ -41,6 +41,16 @@
  * - the pinch point is smoothed with a short EMA (`smoothTauS`) BEFORE
  *   differencing, so the deltas are jitter-free without lagging a real
  *   drag noticeably. 0 disables it (the deterministic tests use that).
+ * - DOUBLE PINCH (= reset): a short, still pinch on one hand (held <=
+ *   `doublePinchMaxHoldS`, travelling <= `doublePinchMaxTravelM`), then a
+ *   second pinch on the SAME hand within `doublePinchMaxGapS` of the first
+ *   release and within `doublePinchMaxApartM` of it, with the other hand not
+ *   pinched. Fires on the second onset; that second pinch is then swallowed
+ *   (no deltas) until it is released, so it never grabs the model out of the
+ *   reset glide. The distances are palm-scaled like the pinch thresholds.
+ * - `orbitEnd` says why a one-hand orbit stopped (released / tracking lost /
+ *   turned into something else) so the caller flings only on a clean
+ *   release (docs/orbit-motion.md).
  */
 #pragma once
 
@@ -65,6 +75,14 @@ struct HandGestureFrame {
     float lengthScale = 1.f;
 };
 
+//! Why the one-hand orbit of the previous frame is not continuing.
+enum class OrbitEnd {
+    Ongoing = 0,  //!< still orbiting, or there was no orbit (not "None": X11 defines it)
+    Released,     //!< the pinch opened with the hand tracked: may fling
+    Lost,         //!< the hand lost tracking: never fling
+    Other,        //!< became a two-hand gesture, a swallowed pinch, ...
+};
+
 struct HandGestureDelta {
     float yaw = 0.f;      //!< radians; ADD to the rig yaw
     float pitch = 0.f;    //!< radians; ADD to the rig pitch (caller clamps)
@@ -72,12 +90,28 @@ struct HandGestureDelta {
     float zoom = 1.f;     //!< MULTIPLY ViewParams::scaleFactor by this
     bool oneHandOrbit = false;  //!< exactly one hand pinched this frame
     bool twoHand = false;       //!< both hands pinched this frame
+    bool doublePinch = false;   //!< a double pinch completed this frame (= reset)
+    OrbitEnd orbitEnd = OrbitEnd::Ongoing;
     bool any() const { return oneHandOrbit || twoHand; }
 };
 
 struct HandGestureConfig {
-    float pinchEnterM = 0.025f;      //!< tip distance that starts a pinch (for a referencePalmM hand)
-    float pinchExitM = 0.040f;       //!< tip distance that ends it (> enter)
+    //! Tip distance that starts a pinch (for a referencePalmM hand). Tuned on
+    //! an Ultraleap trace (docs/orbit-motion.md §4): touching tips read
+    //! 17-23 mm, tips held just apart 23-26 mm.
+    float pinchEnterM = 0.0235f;
+    //! Stacked tips (the thumb-index axis along the locate space's Y, i.e.
+    //! one tip hiding the other from a tracker that looks along Y): the
+    //! tracker guesses the hidden tip and a touching pinch reads 25-38 mm
+    //! instead of 17-23, against 41 mm and up when open (docs/orbit-motion.md
+    //! §4). Distance says little in this pose, so the test is lenient. The enter distance grows by
+    //! this fraction as the axis goes from `stackedFromCos` to `stackedFullCos`
+    //! of vertical. 0 = off. The exit distance only grows to stay above enter.
+    float stackedEnterBoost = 0.75f;
+    float stackedFromCos = 0.5f;
+    float stackedFullCos = 0.72f;
+    float stackedHoldS = 0.6f;       //!< the boost fades over this long once the axis tilts away
+    float pinchExitM = 0.033f;       //!< tip distance that ends it (> enter)
     //! Palm length (wrist to middle knuckle) the pinch distances are stated
     //! for; a sample's own palm length scales them. 0 = never scale.
     float referencePalmM = 0.095f;
@@ -88,9 +122,14 @@ struct HandGestureConfig {
     //! hands are further apart than this — a tracking glitch guard, the
     //! reference viewer app's UltraleapScaleRotate `MaxDistance` at hand scale.
     float maxHandSeparationM = 1.0f;
+    //! Double pinch (see the spec above). Distances at referencePalmM.
+    float doublePinchMaxHoldS = 0.3f;
+    float doublePinchMaxGapS = 0.3f;
+    float doublePinchMaxTravelM = 0.03f;
+    float doublePinchMaxApartM = 0.04f;
 
     //! Apply DXR_MODELVIEWER_PINCH_M=<metres> (pinch-enter distance; exit =
-    //! 1.6x) and DXR_MODELVIEWER_ORBIT_RAD_PER_M=<rad/m> when set. Desktop
+    //! 1.4x) and DXR_MODELVIEWER_ORBIT_RAD_PER_M=<rad/m> when set. Desktop
     //! tuning aids for a given tracker / hand size; defaults otherwise.
     void applyEnvironment();
 };
@@ -129,6 +168,7 @@ private:
     HandGestureConfig cfg_;
     PinchDetector pinch_[2];
     float tipDist_[2] = {-1.f, -1.f};
+    float stackedHold_[2] = {0.f, 0.f};   //!< peak-held stacked weight
     // Smoothed pinch point per hand, and whether it holds a value.
     float point_[2][3] = {{0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}};
     bool pointValid_[2] = {false, false};
@@ -140,6 +180,16 @@ private:
     float prevDist_ = 0.f;
     float prevAngle_ = 0.f;
     double prevTime_ = -1.0;
+    // One-hand orbit of the previous frame (-1 none), for orbitEnd.
+    int prevOrbitHand_ = -1;
+    // Double-pinch state per hand.
+    bool wasPinched_[2] = {false, false};
+    bool swallow_[2] = {false, false};
+    bool tapCandidate_[2] = {false, false};  //!< current pinch may be tap #1
+    double onsetTime_[2] = {0.0, 0.0};
+    float onsetPoint_[2][3] = {{0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}};
+    double tapReleaseTime_[2] = {-1.0, -1.0};
+    float tapPoint_[2][3] = {{0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}};
 };
 
 } // namespace modelviewer

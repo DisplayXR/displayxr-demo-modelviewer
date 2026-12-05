@@ -30,6 +30,7 @@
 #include <atomic>
 #include <android/native_window.h>
 #include <vector>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -46,6 +47,7 @@
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "hud_bar.h"
 #include "model_renderer.h"
+#include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 
 #define LOG_TAG "model_viewer_vk_android"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -329,7 +331,8 @@ std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
 // turntable restarting from yaw 0). Lightweight — no model reload. Model
 // switching moves to the (future) on-tap button UI.
 std::atomic<bool> g_reset_view_request{false};
-std::atomic<uint64_t> g_spin_base{0};  // frame the turntable phase restarts from
+std::atomic<float> g_spin_yaw{0.0f};  // turntable angle; advanced per frame by android_main
+float g_spin_ramp = 1.0f;             // android_main only: 0 -> 1 ease-in after a reset glide
 
 // Scene framing: the .spz is centered near the world origin, which is also
 // where the head/reference space sits — so by default the splat is right on
@@ -362,10 +365,46 @@ constexpr float kFitDepthLimit = 4.0f;
 bool g_flip_y = false;  // glTF is Y-up already (the butterfly point cloud was upside-down)
 // Slow turntable spin about Y (radians/frame). 0 = static. Auto-spin runs until
 // the user first drags with one finger, then they control the orientation.
-float g_spin_speed = 0.01f;
+float g_spin_speed = 0.01f;  // rad per turntable frame (android_main iteration)
 std::atomic<float> g_user_yaw{0.0f};    // single-finger horizontal drag → yaw
 std::atomic<float> g_user_pitch{0.0f};  // single-finger vertical drag → pitch
 std::atomic<bool> g_user_rotated{false};
+
+// Orbit motion (docs/orbit-motion.md): a one-finger swipe released while still
+// moving keeps turning and coasts down; double tap glides home instead of
+// jumping, then hands back to the turntable. g_orbit_mutex serialises the
+// touch thread (nativeOnTouch) and android_main around g_orbit and the user
+// yaw/pitch/scale it drives.
+std::mutex g_orbit_mutex;
+modelviewer::OrbitMotion g_orbit;
+bool g_orbit_reset_to_turntable = false;  // under g_orbit_mutex
+// Free pitch: no clamp, a drag or a fling tumbles the model through the poles.
+// While it is upside down a horizontal drag would turn it backwards on screen,
+// so the yaw sign follows the pose at the start of each drag (latched at
+// ACTION_DOWN). Touch thread only.
+bool g_touch_yaw_flip = false;
+// Idle reset (kiosk, docs/orbit-motion.md §6): this long after the last touch
+// the view glides home as a double tap would, and the turntable resumes.
+// debug.dxr.mv.idle_reset_s, 0 = off.
+float g_idle_reset_after_s = 20.0f;
+std::atomic<double> g_last_touch_s{0.0};
+
+double orbit_now_s() {
+	using namespace std::chrono;
+	return (double)duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() * 1e-6;
+}
+
+// DXR_MODELVIEWER_<KEY> tuning knobs as debug.dxr.mv.<key> properties (a launched
+// APK has no environment): FLING_TAU -> debug.dxr.mv.fling_tau.
+bool orbit_prop_lookup(const char *key, float *value) {
+	char name[PROP_NAME_MAX];
+	int n = snprintf(name, sizeof(name), "debug.dxr.mv.");
+	for (const char *k = key; *k && n < (int)sizeof(name) - 1; ++k) name[n++] = (char)tolower(*k);
+	name[n] = 0;
+	char prop[PROP_VALUE_MAX] = {};
+	if (__system_property_get(name, prop) <= 0) return false;
+	return sscanf(prop, "%f", value) == 1;
+}
 
 std::atomic<int> g_display_rotation{0};
 std::atomic<bool> g_runtime_unavailable{false};
@@ -1705,8 +1744,7 @@ render_frame()
 			const float yaw =
 			    g_user_rotated.load(std::memory_order_relaxed)
 			        ? g_user_yaw.load(std::memory_order_relaxed)
-			        : (float)(g_frame_count - g_spin_base.load(std::memory_order_relaxed)) *
-			              g_spin_speed;
+			        : g_spin_yaw.load(std::memory_order_relaxed);
 			const Mat4 splat_model = build_splat_model(yaw);
 			// Advance glTF animation (bind pose if the model has none). ~60 fps dt.
 			g_model.updateAnimation(1.0f / 60.0f);
@@ -2076,8 +2114,15 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	static float pinch_last = 0.0f;
 	static float drag_x = 0.0f, drag_y = 0.0f;
 	static bool drag_valid = false;  // a clean single-finger gesture is in progress
+	static float drag_travel_px = 0.0f;  // since ACTION_DOWN, for the orbit touch slop
 	// AMOTION_EVENT_ACTION_* values match MotionEvent.ACTION_* (0=DOWN,1=UP,2=MOVE,…).
 	constexpr int kDown = 0, kUp = 1, kMove = 2;
+	// Below this much finger travel a touch is a tap (or half a double tap), not
+	// an orbit grab: it must not cancel the double-tap reset glide.
+	constexpr float kOrbitSlopPx = 12.0f;
+	// The touch thread and android_main both drive the orbit (docs/orbit-motion.md).
+	std::lock_guard<std::mutex> orbit_lock(g_orbit_mutex);
+	g_last_touch_s.store(orbit_now_s(), std::memory_order_relaxed);  // idle-reset clock
 
 	// Any touch while the button bar is visible re-arms its 5 s idle timer.
 	if (g_ui_visible.load(std::memory_order_relaxed)) {
@@ -2113,6 +2158,11 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		constexpr int kPointerDown = 5;
 		if (action == kPointerDown) {
 			pinch_last = dist;
+			// A real second finger: no fling from the swipe it interrupts, and it
+			// catches a coast / glide like any grab.
+			g_orbit.cancelDrag();
+			g_orbit.stop();
+			g_orbit_reset_to_turntable = false;
 			return;
 		}
 		if (action == kMove && pinch_last > 1.0f) {
@@ -2137,18 +2187,21 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	pinch_last = 0.0f;  // <2 fingers
 
 	// ── one finger: drag to orbit (horizontal = yaw, vertical = pitch) ──
-	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f, kPitchLimit = 1.3f;
+	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f;
 	if (action == kDown) {
 		drag_x = x0;
 		drag_y = y0;
 		drag_valid = true;
+		drag_travel_px = 0.0f;
 		// Seed user yaw from the turntable angle so the first drag doesn't snap.
 		if (!g_user_rotated.load(std::memory_order_relaxed)) {
-			g_user_yaw.store(
-			    (float)(g_frame_count - g_spin_base.load(std::memory_order_relaxed)) *
-			        g_spin_speed,
-			    std::memory_order_relaxed);
+			g_user_yaw.store(g_spin_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
 		}
+		// A finger on the glass catches a coasting spin (a tap stops it dead).
+		// A reset glide is only interrupted once the finger actually drags
+		// (below): the second tap of the double tap lands here too.
+		if (g_orbit.coasting()) g_orbit.stop();
+		g_touch_yaw_flip = std::cos(g_user_pitch.load(std::memory_order_relaxed)) < 0.0f;
 	} else if (action == kMove && !drag_valid) {
 		/*
 		 * Re-arm mid-gesture instead of waiting for a fresh ACTION_DOWN.
@@ -2172,15 +2225,34 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		const float dx = x0 - drag_x, dy = y0 - drag_y;
 		drag_x = x0;
 		drag_y = y0;
-		g_user_yaw.store(g_user_yaw.load(std::memory_order_relaxed) + dx * kYawPerPx,
-		                 std::memory_order_relaxed);
-		float pitch = g_user_pitch.load(std::memory_order_relaxed) + dy * kPitchPerPx;
-		if (pitch < -kPitchLimit) pitch = -kPitchLimit;
-		if (pitch > kPitchLimit) pitch = kPitchLimit;
+		drag_travel_px += std::sqrt(dx * dx + dy * dy);
+		const float yawBefore = g_user_yaw.load(std::memory_order_relaxed);
+		const float pitchBefore = g_user_pitch.load(std::memory_order_relaxed);
+		g_user_yaw.store(yawBefore + (g_touch_yaw_flip ? -dx : dx) * kYawPerPx, std::memory_order_relaxed);
+		const float pitch = pitchBefore + dy * kPitchPerPx;  // free: no clamp
 		g_user_pitch.store(pitch, std::memory_order_relaxed);
 		g_user_rotated.store(true, std::memory_order_relaxed);
+		// Fling samples. The touch thread receives events as they arrive (not in
+		// per-frame bursts), so the handling time spaces them correctly — and
+		// this matters here: android_main renders at 10-20 fps (#168).
+		const double t = orbit_now_s();
+		if (!g_orbit.dragging() && drag_travel_px > kOrbitSlopPx) {
+			const bool wasGliding = g_orbit.resetting();
+			g_orbit.beginDrag(modelviewer::OrbitSource::Touch, t, yawBefore, pitchBefore);
+			if (wasGliding && !g_orbit.resetting()) g_orbit_reset_to_turntable = false;  // user took over
+		}
+		g_orbit.dragSample(t, g_user_yaw.load(std::memory_order_relaxed), pitch);
 	} else if (action == kUp) {
 		drag_valid = false;
+		if (g_orbit.dragging() && g_orbit.dragSource() == modelviewer::OrbitSource::Touch) {
+			g_orbit.endDrag(orbit_now_s(), g_user_yaw.load(std::memory_order_relaxed),
+			                g_user_pitch.load(std::memory_order_relaxed));
+			const modelviewer::FlingVerdict &v = g_orbit.lastVerdict();
+			LOGI("orbit: touch release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)",
+			     v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
+		} else {
+			g_orbit.cancelDrag();
+		}
 	}
 }
 
@@ -2289,6 +2361,18 @@ extern "C" void
 android_main(struct android_app *app)
 {
 	LOGI("model_viewer_vk_android: android_main entered");
+	{
+		// Orbit motion tuning (docs/orbit-motion.md §5) from debug.dxr.mv.* props.
+		modelviewer::OrbitMotionConfig ocfg;
+		ocfg.applyLookup(orbit_prop_lookup);
+		std::lock_guard<std::mutex> lk(g_orbit_mutex);
+		g_orbit.setConfig(ocfg);
+		g_orbit.setPitchLimit(0.0f);  // free pitch: tumbles through the poles
+		float idle_s = 0.0f;
+		if (orbit_prop_lookup("IDLE_RESET_S", &idle_s)) g_idle_reset_after_s = idle_s;
+		LOGI("orbit: fling %s, tau %.2f s, reset omega %.1f", ocfg.flingEnabled ? "on" : "off",
+		     ocfg.tauS, ocfg.resetOmega);
+	}
 	{
 		// Window-space bar is the default now (#506/#529 landed). Allow an
 		// explicit override either way: `setprop debug.dxr.mv.ws_ui 0` forces the
@@ -2426,21 +2510,81 @@ android_main(struct android_app *app)
 					path = g_picked_path;
 				}
 				if (!path.empty()) {
+					{
+						std::lock_guard<std::mutex> lk(g_orbit_mutex);
+						g_orbit.stop();  // a new model frames at once
+						g_orbit_reset_to_turntable = false;
+					}
 					g_user_rotated.store(false, std::memory_order_relaxed);
 					g_user_yaw.store(0.0f, std::memory_order_relaxed);
 					g_user_pitch.store(0.0f, std::memory_order_relaxed);
-					g_spin_base.store(g_frame_count, std::memory_order_relaxed);
+					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
+					g_spin_ramp = 1.0f;
 					load_model_path(path.c_str());
 				}
 			}
-			// Double-tap: reset the viewpoint to the initial framing. Pure
-			// atomic stores — instant, no Vulkan work, no reload.
-			if (g_reset_view_request.exchange(false, std::memory_order_relaxed)) {
-				g_user_rotated.store(false, std::memory_order_relaxed);
-				g_user_yaw.store(0.0f, std::memory_order_relaxed);
-				g_user_pitch.store(0.0f, std::memory_order_relaxed);
-				g_scene_scale.store(g_fit_scale, std::memory_order_relaxed);
-				g_spin_base.store(g_frame_count, std::memory_order_relaxed);
+			// Double-tap: glide back to the initial framing (pitch 0, fit zoom,
+			// the turntable's yaw 0, by the shortest arc), then hand over to the
+			// turntable, which eases back in. No Vulkan work, no reload.
+			{
+				std::lock_guard<std::mutex> lk(g_orbit_mutex);
+				// Idle reset: the user moved the model, then left it alone.
+				static double s_idle_fired_for = -1.0;  // once per touch
+				const double last_touch = g_last_touch_s.load(std::memory_order_relaxed);
+				if (g_idle_reset_after_s > 0.0f && !g_orbit.active() && !g_orbit.dragging() &&
+				    last_touch != s_idle_fired_for &&
+				    (g_user_rotated.load(std::memory_order_relaxed) ||
+				     g_scene_scale.load(std::memory_order_relaxed) != g_fit_scale) &&
+				    orbit_now_s() - last_touch >= (double)g_idle_reset_after_s) {
+					s_idle_fired_for = last_touch;
+					LOGI("orbit: idle for %.0f s -> reset view", g_idle_reset_after_s);
+					g_reset_view_request.store(true, std::memory_order_relaxed);
+				}
+				if (g_reset_view_request.exchange(false, std::memory_order_relaxed)) {
+					modelviewer::OrbitPose from, to;
+					from.yaw = g_user_rotated.load(std::memory_order_relaxed)
+					               ? g_user_yaw.load(std::memory_order_relaxed)
+					               : g_spin_yaw.load(std::memory_order_relaxed);
+					from.pitch = g_user_pitch.load(std::memory_order_relaxed);
+					from.zoom = g_scene_scale.load(std::memory_order_relaxed);
+					to.zoom = g_fit_scale;
+					g_user_yaw.store(from.yaw, std::memory_order_relaxed);
+					g_user_rotated.store(true, std::memory_order_relaxed);
+					g_orbit.startReset(from, to);
+					g_orbit_reset_to_turntable = true;
+				}
+				// Per-iteration orbit update: the coast / glide, or the turntable.
+				static double s_orbit_last = orbit_now_s();
+				const double orbit_now = orbit_now_s();
+				float orbit_dt = (float)(orbit_now - s_orbit_last);
+				s_orbit_last = orbit_now;
+				if (orbit_dt > 0.1f) orbit_dt = 0.1f;
+				if (g_user_rotated.load(std::memory_order_relaxed)) {
+					modelviewer::OrbitPose cur;
+					cur.yaw = g_user_yaw.load(std::memory_order_relaxed);
+					cur.pitch = g_user_pitch.load(std::memory_order_relaxed);
+					cur.zoom = g_scene_scale.load(std::memory_order_relaxed);
+					if (g_orbit.step(orbit_dt, cur)) {
+						g_user_yaw.store(cur.yaw, std::memory_order_relaxed);
+						g_user_pitch.store(cur.pitch, std::memory_order_relaxed);
+						g_scene_scale.store(cur.zoom, std::memory_order_relaxed);
+					}
+					if (g_orbit_reset_to_turntable && !g_orbit.resetting()) {
+						// Landed: the turntable takes over from exactly here.
+						g_orbit_reset_to_turntable = false;
+						g_spin_yaw.store(g_user_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
+						g_spin_ramp = 0.0f;
+						g_user_rotated.store(false, std::memory_order_relaxed);
+					}
+				} else {
+					// Turntable: 0.01 rad per frame as before, eased in (smoothstep
+					// over ~1.5 s) after a reset glide so it does not lurch off.
+					g_spin_ramp += orbit_dt / 1.5f;
+					if (g_spin_ramp > 1.0f) g_spin_ramp = 1.0f;
+					const float e = g_spin_ramp * g_spin_ramp * (3.0f - 2.0f * g_spin_ramp);
+					g_spin_yaw.store(g_spin_yaw.load(std::memory_order_relaxed) + g_spin_speed * e,
+					                 std::memory_order_relaxed);
+				}
 			}
 			// Service a pending model switch (future button UI) on this thread,
 			// where the Vulkan device is valid. load_model_index waits for GPU
@@ -2448,10 +2592,16 @@ android_main(struct android_app *app)
 			const int req = g_load_request.exchange(-1, std::memory_order_relaxed);
 			if (req >= 0) {
 				// Reset orientation/zoom so the new model auto-frames cleanly.
+				{
+					std::lock_guard<std::mutex> lk(g_orbit_mutex);
+					g_orbit.stop();
+					g_orbit_reset_to_turntable = false;
+				}
 				g_user_rotated.store(false, std::memory_order_relaxed);
 				g_user_yaw.store(0.0f, std::memory_order_relaxed);
 				g_user_pitch.store(0.0f, std::memory_order_relaxed);
-				g_spin_base.store(g_frame_count, std::memory_order_relaxed);
+				g_spin_yaw.store(0.0f, std::memory_order_relaxed);
+				g_spin_ramp = 1.0f;
 				load_model_index(app, req);
 			}
 			// Drive frames from READY (not SYNCHRONIZED+): a CTS-compliant

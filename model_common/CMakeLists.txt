@@ -199,6 +199,8 @@ add_library(model_renderer STATIC
     model_vulkan_utils.cpp
     hand_gestures.h
     hand_gestures.cpp         # pinch-gesture math (pure; tests/hand_gestures_tests.cpp)
+    orbit_motion.h
+    orbit_motion.cpp          # fling inertia + reset glide (pure; tests/orbit_motion_tests.cpp)
     hand_tracking.h
     hand_tracking.cpp         # XR_EXT_hand_tracking consumer + display->world joint map
     hand_renderer.h
@@ -262,6 +264,15 @@ if(MODELVIEWER_BUILD_TESTS)
     )
     target_include_directories(hand_gestures_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME hand_gestures_tests COMMAND hand_gestures_tests)
+
+    # Orbit motion (docs/orbit-motion.md): throw-vs-place detection, the coast
+    # physics and the reset glide. Pure C++, runs on every CI leg.
+    add_executable(orbit_motion_tests
+        tests/orbit_motion_tests.cpp
+        orbit_motion.cpp
+    )
+    target_include_directories(orbit_motion_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME orbit_motion_tests COMMAND orbit_motion_tests)
 
     # The skinned ghost hand: bone-name -> XR joint map, bone frames, and the
     # blend, run against the embedded asset itself. Pure C++ + tinygltf (its
