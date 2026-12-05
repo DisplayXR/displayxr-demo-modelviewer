@@ -409,23 +409,23 @@ void ModelRenderer::chooseSampleCount() {
         return true;
     };
 
-    VkSampleCountFlagBits want = VK_SAMPLE_COUNT_4_BIT;
-    // DXR_MODELVIEWER_MSAA=<n> makes the 1-vs-4 comparison runnable without a
-    // rebuild, which is what an aliasing claim has to be settled with.
-    const std::string msaaKnob = mvKnob("DXR_MODELVIEWER_MSAA", "debug.dxr.mv.msaa");
-    if (!msaaKnob.empty()) {
-        const int n = std::atoi(msaaKnob.c_str());
-        want = (n >= 8) ? VK_SAMPLE_COUNT_8_BIT
+    auto toFlag = [](int n) {
+        return (n >= 8) ? VK_SAMPLE_COUNT_8_BIT
              : (n >= 4) ? VK_SAMPLE_COUNT_4_BIT
              : (n >= 2) ? VK_SAMPLE_COUNT_2_BIT
                         : VK_SAMPLE_COUNT_1_BIT;
-    }
+    };
+    VkSampleCountFlagBits want = toFlag((int)defaultMsaa_);
+    // DXR_MODELVIEWER_MSAA=<n> makes the 1-vs-4 comparison runnable without a
+    // rebuild, which is what an aliasing claim has to be settled with.
+    const std::string msaaKnob = mvKnob("DXR_MODELVIEWER_MSAA", "debug.dxr.mv.msaa");
+    if (!msaaKnob.empty()) want = toFlag(std::atoi(msaaKnob.c_str()));
 
     samples_ = VK_SAMPLE_COUNT_1_BIT;
     if (want != VK_SAMPLE_COUNT_1_BIT) {
         if (supported(want)) {
             samples_ = want;
-        } else if (want != VK_SAMPLE_COUNT_4_BIT && supported(VK_SAMPLE_COUNT_4_BIT)) {
+        } else if (want > VK_SAMPLE_COUNT_4_BIT && supported(VK_SAMPLE_COUNT_4_BIT)) {
             samples_ = VK_SAMPLE_COUNT_4_BIT;
         } else if (supported(VK_SAMPLE_COUNT_2_BIT)) {
             samples_ = VK_SAMPLE_COUNT_2_BIT;
