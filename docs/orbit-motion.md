@@ -87,20 +87,11 @@ coasts down under **viscous drag plus a small constant friction**:
 component of `v_rel` is below `tan(20°)` of the other, it is zeroed: a mostly
 horizontal throw spins the turntable level, without a slow pitch drift.
 
-**Free pitch (Windows).** Pitch has no clamp on Windows: a drag or a fling
-tumbles the model through the poles, continuously (`setPitchLimit(0)`). The
-orientation is still built from yaw then pitch, which has no singularity to
-avoid when composing; pitch always turns about the screen's horizontal axis.
-Two details keep it feeling right:
-
-- While the model is upside down, a horizontal drag would turn it backwards on
-  screen, so the yaw sign follows the pose at the start of each drag (latched,
-  so it never flips mid-drag). The fling inherits the sign from the samples.
-- A reset takes the short way back in pitch too, and pitch is folded into
-  (-π, π] while nothing is sampling it.
+**No pitch limit on Windows.** The Windows leg orbits as a trackball (§7),
+which has no poles: a vertical fling tumbles the model over continuously.
 
 **Pitch limit (other legs).** Pitch is still clamped on the legs not yet moved
-to free pitch (±1.4 rad Linux, ±1.5 macOS, ±1.3 Android). Coasting into the clamp would stop abruptly. Within 0.25 rad of a
+to the trackball (±1.4 rad Linux, ±1.5 macOS, ±1.3 Android). Coasting into the clamp would stop abruptly. Within 0.25 rad of a
 limit, while moving toward it, the pitch drag time constant shrinks in
 proportion to the remaining distance, so pitch eases into the limit and stops
 there. Yaw keeps coasting.
@@ -225,3 +216,34 @@ so far.
   auto-orbit off or held (transparent mode, a clip playing), yaw goes home too.
 - It shows no toast and does not touch the auto-orbit setting or idle clock.
 - Off under `DXR_MODELVIEWER_DETERMINISTIC`.
+
+## 7. Trackball orbit (Windows)
+
+A turntable (yaw about the model's up axis, then pitch) keeps the model level
+but constrains the spin: near a pole a horizontal drag reads as a roll, and
+upside down it turns backwards. The Windows leg therefore applies the user's
+rotation in **screen space**:
+
+    orientation = turntable(yaw, pitch, roll) * trackball
+
+- `trackball` is a quaternion. A drag, a pinch or a coast turns it about the
+  screen's up and right axes (and the two-hand twist about the view axis), so
+  the model always turns the way the hand moves, about any axis.
+- `yaw` / `pitch` stay what the fit, the auto-orbit, a reset and the MCP tools
+  set. Auto-orbit therefore still spins the model about its own up axis,
+  whatever tilt the trackball holds.
+- The fling machinery (§1, §2) is unchanged: it samples and coasts in the plane
+  of summed drag angles (about screen-up, about screen-right), and each step's
+  increment turns the trackball.
+- **Reset:** the turntable pose jumps to its target and the trackball takes up
+  the difference in the same frame, so the picture does not move. The
+  trackball's rotation vector then glides to zero on the §3 spring: one
+  rotation about one axis, the short way. An idle reset under a running
+  auto-orbit keeps the current yaw as the target.
+- **MCP:** `get_orbit` reports the azimuth / elevation of the pose on screen
+  (trackball folded in, roll dropped). `set_orbit` with an azimuth or an
+  elevation folds the trackball into the turntable pose and clears it.
+- What is given up: the model no longer levels itself. Only a reset (Space,
+  double pinch, idle) straightens it.
+- The no-rig camera fallback (a runtime without `XR_DXR_view_rig`) ignores the
+  trackball.

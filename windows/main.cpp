@@ -325,13 +325,70 @@ static modelviewer::OrbitMotion g_orbitMotion;
 // The next reset lands at once instead of gliding (a model load, MCP
 // frame_model, deterministic captures). Guarded by g_inputMutex.
 static bool g_orbitResetInstant = false;
-// Pitch is free (no +/-80 degree clamp): a drag or a fling tumbles the model
-// through the poles. While the model is upside down a horizontal drag would
-// turn it backwards on screen, so the yaw sign follows the pose at the START
-// of each drag (latched, so it cannot flip mid-drag). Under g_inputMutex.
-static bool g_mouseYawFlip = false;
-static bool g_handYawFlip = false;
-static bool OrbitUpsideDown(float pitch) { return std::cos(pitch) < 0.0f; }
+// Trackball orbit (docs/orbit-motion.md §7). The user's drags, pinches and
+// flings do not move InputState::yaw / ::pitch any more: they turn g_orbitTb,
+// a rotation applied in SCREEN space on top of the turntable pose, so the
+// model always turns the way the hand moves, about any axis, with no pole.
+//   orientation = turntable(yaw, pitch, roll) * g_orbitTb
+// yaw / pitch stay what the fit, the auto-orbit, a reset and the MCP tools set.
+// g_tbU / g_tbV are the summed drag angles (about screen-up / screen-right):
+// the plane OrbitMotion samples for the fling and coasts in. g_tbW is the
+// third rotation-vector component while a reset glides the trackball home.
+// All under g_inputMutex.
+static XMFLOAT4 g_orbitTb = {0.0f, 0.0f, 0.0f, 1.0f};
+static float g_tbU = 0.0f, g_tbV = 0.0f, g_tbW = 0.0f;
+
+//! Turn the trackball by screen-space angles (same signs as the old yaw /
+//! pitch / roll deltas).
+static void OrbitTbRotate(float dYaw, float dPitch, float dRoll) {
+    const XMVECTOR d = XMQuaternionRotationRollPitchYaw(dPitch, dYaw, dRoll);
+    const XMVECTOR q = XMQuaternionNormalize(XMQuaternionMultiply(d, XMLoadFloat4(&g_orbitTb)));
+    XMStoreFloat4(&g_orbitTb, q);
+}
+
+//! Trackball <- rotation vector (x = about screen-right, y = about screen-up,
+//! z = about the view axis), radians.
+static void OrbitTbFromRotVec(float x, float y, float z) {
+    const float angle = std::sqrt(x * x + y * y + z * z);
+    if (angle < 1.0e-7f) {
+        g_orbitTb = {0.0f, 0.0f, 0.0f, 1.0f};
+        return;
+    }
+    XMStoreFloat4(&g_orbitTb, XMQuaternionRotationAxis(XMVectorSet(x, y, z, 0.0f), angle));
+}
+
+//! Rotation vector of a unit quaternion, shortest way (angle <= pi).
+static void OrbitRotVec(FXMVECTOR qIn, float out[3]) {
+    XMFLOAT4 q;
+    XMStoreFloat4(&q, XMQuaternionNormalize(qIn));
+    if (q.w < 0.0f) { q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
+    const float s = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+    if (s < 1.0e-7f) { out[0] = out[1] = out[2] = 0.0f; return; }
+    const float k = 2.0f * std::atan2(s, q.w) / s;
+    out[0] = q.x * k; out[1] = q.y * k; out[2] = q.z * k;
+}
+
+static void OrbitTbClear() {
+    g_orbitTb = {0.0f, 0.0f, 0.0f, 1.0f};
+    g_tbU = g_tbV = g_tbW = 0.0f;
+}
+
+//! The turntable yaw / pitch that best describe the pose on screen (the
+//! trackball folded in, any roll dropped), for the MCP read-back.
+static void OrbitEffectiveYawPitch(float yaw, float pitch, float roll, float* outYaw, float* outPitch) {
+    if (g_orbitTb.x == 0.0f && g_orbitTb.y == 0.0f && g_orbitTb.z == 0.0f) {
+        *outYaw = yaw; *outPitch = pitch;
+        return;
+    }
+    const XMVECTOR q = XMQuaternionMultiply(XMLoadFloat4(&g_orbitTb),
+                                            XMQuaternionRotationRollPitchYaw(pitch, yaw, roll));
+    XMFLOAT4X4 m;
+    XMStoreFloat4x4(&m, XMMatrixRotationQuaternion(q));
+    float sp = -m._32;
+    sp = sp > 1.0f ? 1.0f : (sp < -1.0f ? -1.0f : sp);
+    *outPitch = std::asin(sp);
+    *outYaw = std::atan2(m._31, m._33);
+}
 // Idle reset (kiosk): after this long without user input the view glides home
 // by itself, once per idle period. DXR_MODELVIEWER_IDLE_RESET_S, 0 = off.
 // "User input" is any change of InputState::lastInputTimeSec the frame loop
@@ -358,16 +415,22 @@ static void LogFlingVerdict(const char* who) {
 // UpdateInputState (which owns the drag itself and mutates yaw/pitch). The
 // samples carry the message time, so the release speed is measured from the
 // events, not from frame sampling.
-static void OrbitMouseHook(UINT msg, float yawBefore, float pitchBefore) {
+static void OrbitMouseHook(UINT msg, float dYaw, float dPitch) {
     const bool mouseDrag = g_orbitMotion.dragging() &&
                            g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse;
     if (msg == WM_MOUSEMOVE && g_inputState.dragging) {
         const double t = OrbitNowSec();
-        if (!mouseDrag) g_orbitMotion.beginDrag(modelviewer::OrbitSource::Mouse, t, yawBefore, pitchBefore);
-        g_orbitMotion.dragSample(t, g_inputState.yaw, g_inputState.pitch);
+        if (!mouseDrag) g_orbitMotion.beginDrag(modelviewer::OrbitSource::Mouse, t, g_tbU, g_tbV);
+        // beginDrag is a no-op for a drag held through a reset: it drives nothing.
+        if (g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse) {
+            g_tbU += dYaw;
+            g_tbV += dPitch;
+            OrbitTbRotate(dYaw, dPitch, 0.0f);
+            g_orbitMotion.dragSample(t, g_tbU, g_tbV);
+        }
     } else if (msg == WM_LBUTTONUP) {
         if (mouseDrag) {
-            g_orbitMotion.endDrag(OrbitNowSec(), g_inputState.yaw, g_inputState.pitch);
+            g_orbitMotion.endDrag(OrbitNowSec(), g_tbU, g_tbV);
             LogFlingVerdict("mouse");
         } else {
             g_orbitMotion.cancelDrag();  // clears a reset-suppressed drag
@@ -1146,6 +1209,7 @@ static std::string McpDispatchToolCall(const std::string& toolName,
             std::lock_guard<std::mutex> lock(g_inputMutex);
             yaw = g_inputState.yaw;
             pitch = g_inputState.pitch;
+            OrbitEffectiveYawPitch(yaw, pitch, 0.0f, &yaw, &pitch);   // trackball folded in
             px = g_inputState.cameraPosX;
             py = g_inputState.cameraPosY;
             pz = g_inputState.cameraPosZ;
@@ -1183,11 +1247,21 @@ static std::string McpDispatchToolCall(const std::string& toolName,
         bool any = false;
         std::lock_guard<std::mutex> lock(g_inputMutex);
         g_orbitMotion.stop();  // an absolute pose from the agent ends any coast/glide
-        if (McpJsonGetNumber(a, "azimuth_deg", az)) {
+        // An absolute azimuth / elevation is a turntable pose: fold what the
+        // trackball holds into yaw / pitch first (so the axis not given keeps
+        // what is on screen), then drop the trackball.
+        const bool hasAz = McpJsonGetNumber(a, "azimuth_deg", az);
+        const bool hasEl = McpJsonGetNumber(a, "elevation_deg", el);
+        if (hasAz || hasEl) {
+            OrbitEffectiveYawPitch(g_inputState.yaw, g_inputState.pitch, 0.0f, &g_inputState.yaw,
+                                   &g_inputState.pitch);
+            OrbitTbClear();
+        }
+        if (hasAz) {
             g_inputState.yaw = (float)(az * 0.0174532925);
             any = true;
         }
-        if (McpJsonGetNumber(a, "elevation_deg", el)) {
+        if (hasEl) {
             if (el > 85.0) el = 85.0;
             if (el < -85.0) el = -85.0;
             g_inputState.pitch = (float)(el * 0.0174532925);
@@ -2117,21 +2191,20 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     {
         std::lock_guard<std::mutex> lock(g_inputMutex);
         const float yawBefore = g_inputState.yaw, pitchBefore = g_inputState.pitch;
-        // The shared drag clamps pitch to +/-1.4 rad. Run it from pitch 0 and
-        // add what it moved to the real pitch, so the drag is unclamped.
+        // The shared drag adds to yaw / pitch (and clamps pitch to +/-1.4 rad).
+        // Run it from pitch 0, take what it moved as the trackball delta, and
+        // put the turntable pose back: the drag turns g_orbitTb instead.
         const bool orbitDrag = msg == WM_MOUSEMOVE && g_inputState.dragging;
-        if (orbitDrag) {
-            const bool mouseDrag = g_orbitMotion.dragging() &&
-                                   g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse;
-            if (!mouseDrag) g_mouseYawFlip = OrbitUpsideDown(pitchBefore);
-            g_inputState.pitch = 0.0f;
-        }
+        if (orbitDrag) g_inputState.pitch = 0.0f;
         UpdateInputState(g_inputState, msg, wParam, lParam);
+        float dYaw = 0.0f, dPitch = 0.0f;
         if (orbitDrag) {
-            g_inputState.pitch += pitchBefore;
-            if (g_mouseYawFlip) g_inputState.yaw = yawBefore - (g_inputState.yaw - yawBefore);
+            dYaw = g_inputState.yaw - yawBefore;
+            dPitch = g_inputState.pitch;
+            g_inputState.yaw = yawBefore;
+            g_inputState.pitch = pitchBefore;
         }
-        OrbitMouseHook(msg, yawBefore, pitchBefore);
+        OrbitMouseHook(msg, dYaw, dPitch);
     }
 
     switch (msg) {
@@ -2878,29 +2951,53 @@ static void RenderThreadFunc(
                 to.pos[1] = inputSnapshot.cameraPosY;
                 to.pos[2] = inputSnapshot.cameraPosZ;
                 if (g_idleGlide && g_idleKeepYaw) {
-                    to.yaw = resetFrom.yaw = inputSnapshot.yaw = yawAfterMove;
+                    resetFrom.yaw = inputSnapshot.yaw = yawAfterMove;
                 }
+                // The turntable pose jumps to its target now; the trackball
+                // takes up the difference, so the picture does not move, and
+                // then glides to identity (as a rotation vector: the short way,
+                // about one axis).
+                const XMVECTOR qFrom = XMQuaternionMultiply(
+                    XMLoadFloat4(&g_orbitTb),
+                    XMQuaternionRotationRollPitchYaw(resetFrom.pitch, resetFrom.yaw, resetFrom.roll));
+                const XMVECTOR qTo =
+                    XMQuaternionRotationRollPitchYaw(inputSnapshot.pitch, inputSnapshot.yaw, 0.0f);
+                g_handRoll = 0.0f;
                 if (g_orbitResetInstant || DeterministicCaptureRequested()) {
                     g_orbitMotion.stop();
-                    g_handRoll = 0.0f;
+                    OrbitTbClear();
                 } else {
+                    float rv[3];
+                    OrbitRotVec(XMQuaternionMultiply(qFrom, XMQuaternionInverse(qTo)), rv);
+                    OrbitTbFromRotVec(rv[0], rv[1], rv[2]);
+                    g_tbV = rv[0]; g_tbU = rv[1]; g_tbW = rv[2];
+                    resetFrom.pitch = rv[0]; resetFrom.yaw = rv[1]; resetFrom.roll = rv[2];
+                    to.pitch = to.yaw = to.roll = 0.0f;
                     g_orbitMotion.startReset(resetFrom, to);
                 }
                 g_orbitResetInstant = false;
             }
             {
                 modelviewer::OrbitPose cur;
-                cur.yaw = inputSnapshot.yaw;
-                cur.pitch = inputSnapshot.pitch;
-                cur.roll = g_handRoll;
+                // The motion runs on the trackball: a coast adds screen-space
+                // angles, a reset glide drives its rotation vector to zero.
+                cur.yaw = g_tbU;
+                cur.pitch = g_tbV;
+                cur.roll = g_tbW;
                 cur.zoom = inputSnapshot.viewParams.scaleFactor;
                 cur.pos[0] = inputSnapshot.cameraPosX;
                 cur.pos[1] = inputSnapshot.cameraPosY;
                 cur.pos[2] = inputSnapshot.cameraPosZ;
+                const bool gliding = g_orbitMotion.resetting();
                 if (g_orbitMotion.step(perfStats.deltaTime, cur)) {
-                    if (!(g_idleGlide && g_idleKeepYaw)) inputSnapshot.yaw = cur.yaw;
-                    inputSnapshot.pitch = cur.pitch;
-                    g_handRoll = cur.roll;
+                    if (gliding) {
+                        OrbitTbFromRotVec(cur.pitch, cur.yaw, cur.roll);
+                        g_tbW = cur.roll;
+                    } else {
+                        OrbitTbRotate(cur.yaw - g_tbU, cur.pitch - g_tbV, 0.0f);
+                    }
+                    g_tbU = cur.yaw;
+                    g_tbV = cur.pitch;
                     inputSnapshot.viewParams.scaleFactor = cur.zoom;
                     inputSnapshot.cameraPosX = cur.pos[0];
                     inputSnapshot.cameraPosY = cur.pos[1];
@@ -2919,12 +3016,6 @@ static void RenderThreadFunc(
                     g_inputState.viewParams.scaleFactor = cur.zoom;
                 }
                 if (!g_orbitMotion.resetting()) g_idleGlide = g_idleKeepYaw = false;
-                // Free pitch accumulates turns: fold it back into (-pi, pi]
-                // while nothing is sampling it (same orientation, no jump).
-                if (!g_orbitMotion.dragging() && !g_orbitMotion.active() && !g_inputState.dragging &&
-                    std::fabs(inputSnapshot.pitch) > 3.14159265f) {
-                    inputSnapshot.pitch = std::remainder(inputSnapshot.pitch, 6.28318531f);
-                }
             }
             g_inputState.cameraPosX = inputSnapshot.cameraPosX;
             g_inputState.cameraPosY = inputSnapshot.cameraPosY;
@@ -3135,7 +3226,7 @@ static void RenderThreadFunc(
                         if (hg.orbitEnd != modelviewer::OrbitEnd::None) {
                             if (hg.orbitEnd == modelviewer::OrbitEnd::Released) {
                                 if (handDrag) {
-                                    g_orbitMotion.endDrag(ht, g_inputState.yaw, g_inputState.pitch);
+                                    g_orbitMotion.endDrag(ht, g_tbU, g_tbV);
                                     LogFlingVerdict("pinch");
                                 } else {
                                     g_orbitMotion.cancelDrag();
@@ -3151,10 +3242,8 @@ static void RenderThreadFunc(
                         if (hg.oneHandOrbit) {
                             const bool still = g_orbitMotion.dragging() &&
                                                g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
-                            if (!still) g_handYawFlip = OrbitUpsideDown(g_inputState.pitch);
                             if (!still)
-                                g_orbitMotion.beginDrag(modelviewer::OrbitSource::Hand, ht,
-                                                        g_inputState.yaw, g_inputState.pitch);
+                                g_orbitMotion.beginDrag(modelviewer::OrbitSource::Hand, ht, g_tbU, g_tbV);
                         } else if (hg.twoHand && !g_orbitMotion.inputSuppressed()) {
                             if (g_orbitMotion.dragging()) g_orbitMotion.cancelDrag();
                             g_orbitMotion.stop();
@@ -3166,22 +3255,20 @@ static void RenderThreadFunc(
                     }
                     if (applyHands) {
                         std::lock_guard<std::mutex> lock(g_inputMutex);
-                        const bool yawFlip = hg.oneHandOrbit ? g_handYawFlip
-                                                             : OrbitUpsideDown(g_inputState.pitch);
-                        g_inputState.yaw += yawFlip ? -hg.yaw : hg.yaw;
-                        g_inputState.pitch += hg.pitch;   // free: no clamp
+                        // Trackball: the pinch turns the model in screen space
+                        // (the two-hand twist about the view axis included).
+                        OrbitTbRotate(hg.yaw, hg.pitch, hg.roll);
+                        g_tbU += hg.yaw;
+                        g_tbV += hg.pitch;
                         float sf = g_inputState.viewParams.scaleFactor * hg.zoom;
                         if (sf < 0.1f) sf = 0.1f;
                         if (sf > 10.0f) sf = 10.0f;
                         g_inputState.viewParams.scaleFactor = sf;
                         g_inputState.lastInputTimeSec = HandNowSec();   // a pinch is user input: parks auto-orbit
                         g_inputState.animationActive = false;
-                        inputSnapshot.yaw = g_inputState.yaw;
-                        inputSnapshot.pitch = g_inputState.pitch;
                         inputSnapshot.viewParams.scaleFactor = sf;
-                        g_handRoll += hg.roll;
                         if (hg.oneHandOrbit && g_orbitMotion.dragging())
-                            g_orbitMotion.dragSample(HandNowSec(), g_inputState.yaw, g_inputState.pitch);
+                            g_orbitMotion.dragSample(HandNowSec(), g_tbU, g_tbV);
                     }
                     if (g_handTracking.anyActive() && !g_handsEverSeen) {
                         g_handsEverSeen = true;
@@ -3216,8 +3303,15 @@ static void RenderThreadFunc(
                         // LocateViews() above stands, untouched.
                         XrPosef orbitPose;
                         {
-                            XMVECTOR camOri = XMQuaternionRotationRollPitchYaw(
-                                inputSnapshot.pitch, inputSnapshot.yaw, g_handRoll);
+                            XMFLOAT4 tb;
+                            {
+                                std::lock_guard<std::mutex> lock(g_inputMutex);
+                                tb = g_orbitTb;
+                            }
+                            XMVECTOR camOri = XMQuaternionMultiply(
+                                XMLoadFloat4(&tb),
+                                XMQuaternionRotationRollPitchYaw(inputSnapshot.pitch, inputSnapshot.yaw,
+                                                                 g_handRoll));
                             XMFLOAT4 cq;
                             XMStoreFloat4(&cq, camOri);
                             orbitPose.orientation = {cq.x, cq.y, cq.z, cq.w};
