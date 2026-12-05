@@ -378,6 +378,16 @@ std::atomic<bool> g_user_rotated{false};
 std::mutex g_orbit_mutex;
 modelviewer::OrbitMotion g_orbit;
 bool g_orbit_reset_to_turntable = false;  // under g_orbit_mutex
+// Free pitch: no clamp, a drag or a fling tumbles the model through the poles.
+// While it is upside down a horizontal drag would turn it backwards on screen,
+// so the yaw sign follows the pose at the start of each drag (latched at
+// ACTION_DOWN). Touch thread only.
+bool g_touch_yaw_flip = false;
+// Idle reset (kiosk, docs/orbit-motion.md §6): this long after the last touch
+// the view glides home as a double tap would, and the turntable resumes.
+// debug.dxr.mv.idle_reset_s, 0 = off.
+float g_idle_reset_after_s = 20.0f;
+std::atomic<double> g_last_touch_s{0.0};
 
 double orbit_now_s() {
 	using namespace std::chrono;
@@ -2112,6 +2122,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	constexpr float kOrbitSlopPx = 12.0f;
 	// The touch thread and android_main both drive the orbit (docs/orbit-motion.md).
 	std::lock_guard<std::mutex> orbit_lock(g_orbit_mutex);
+	g_last_touch_s.store(orbit_now_s(), std::memory_order_relaxed);  // idle-reset clock
 
 	// Any touch while the button bar is visible re-arms its 5 s idle timer.
 	if (g_ui_visible.load(std::memory_order_relaxed)) {
@@ -2176,7 +2187,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	pinch_last = 0.0f;  // <2 fingers
 
 	// ── one finger: drag to orbit (horizontal = yaw, vertical = pitch) ──
-	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f, kPitchLimit = 1.3f;
+	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f;
 	if (action == kDown) {
 		drag_x = x0;
 		drag_y = y0;
@@ -2190,6 +2201,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		// A reset glide is only interrupted once the finger actually drags
 		// (below): the second tap of the double tap lands here too.
 		if (g_orbit.coasting()) g_orbit.stop();
+		g_touch_yaw_flip = std::cos(g_user_pitch.load(std::memory_order_relaxed)) < 0.0f;
 	} else if (action == kMove && !drag_valid) {
 		/*
 		 * Re-arm mid-gesture instead of waiting for a fresh ACTION_DOWN.
@@ -2216,10 +2228,8 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		drag_travel_px += std::sqrt(dx * dx + dy * dy);
 		const float yawBefore = g_user_yaw.load(std::memory_order_relaxed);
 		const float pitchBefore = g_user_pitch.load(std::memory_order_relaxed);
-		g_user_yaw.store(yawBefore + dx * kYawPerPx, std::memory_order_relaxed);
-		float pitch = pitchBefore + dy * kPitchPerPx;
-		if (pitch < -kPitchLimit) pitch = -kPitchLimit;
-		if (pitch > kPitchLimit) pitch = kPitchLimit;
+		g_user_yaw.store(yawBefore + (g_touch_yaw_flip ? -dx : dx) * kYawPerPx, std::memory_order_relaxed);
+		const float pitch = pitchBefore + dy * kPitchPerPx;  // free: no clamp
 		g_user_pitch.store(pitch, std::memory_order_relaxed);
 		g_user_rotated.store(true, std::memory_order_relaxed);
 		// Fling samples. The touch thread receives events as they arrive (not in
@@ -2357,7 +2367,9 @@ android_main(struct android_app *app)
 		ocfg.applyLookup(orbit_prop_lookup);
 		std::lock_guard<std::mutex> lk(g_orbit_mutex);
 		g_orbit.setConfig(ocfg);
-		g_orbit.setPitchLimit(1.3f);  // the one-finger drag's clamp
+		g_orbit.setPitchLimit(0.0f);  // free pitch: tumbles through the poles
+		float idle_s = 0.0f;
+		if (orbit_prop_lookup("IDLE_RESET_S", &idle_s)) g_idle_reset_after_s = idle_s;
 		LOGI("orbit: fling %s, tau %.2f s, reset omega %.1f", ocfg.flingEnabled ? "on" : "off",
 		     ocfg.tauS, ocfg.resetOmega);
 	}
@@ -2516,6 +2528,18 @@ android_main(struct android_app *app)
 			// turntable, which eases back in. No Vulkan work, no reload.
 			{
 				std::lock_guard<std::mutex> lk(g_orbit_mutex);
+				// Idle reset: the user moved the model, then left it alone.
+				static double s_idle_fired_for = -1.0;  // once per touch
+				const double last_touch = g_last_touch_s.load(std::memory_order_relaxed);
+				if (g_idle_reset_after_s > 0.0f && !g_orbit.active() && !g_orbit.dragging() &&
+				    last_touch != s_idle_fired_for &&
+				    (g_user_rotated.load(std::memory_order_relaxed) ||
+				     g_scene_scale.load(std::memory_order_relaxed) != g_fit_scale) &&
+				    orbit_now_s() - last_touch >= (double)g_idle_reset_after_s) {
+					s_idle_fired_for = last_touch;
+					LOGI("orbit: idle for %.0f s -> reset view", g_idle_reset_after_s);
+					g_reset_view_request.store(true, std::memory_order_relaxed);
+				}
 				if (g_reset_view_request.exchange(false, std::memory_order_relaxed)) {
 					modelviewer::OrbitPose from, to;
 					from.yaw = g_user_rotated.load(std::memory_order_relaxed)
