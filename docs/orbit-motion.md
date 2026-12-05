@@ -87,14 +87,20 @@ coasts down under **viscous drag plus a small constant friction**:
 component of `v_rel` is below `tan(20°)` of the other, it is zeroed: a mostly
 horizontal throw spins the turntable level, without a slow pitch drift.
 
-**No pitch limit on Windows.** The Windows leg orbits as a trackball (§7),
-which has no poles: a vertical fling tumbles the model over continuously.
+**No pitch limit.** Pitch is free on every leg: a vertical fling tumbles the
+model over continuously (`setPitchLimit(0)`). Windows gets there with the trackball (§7), which has no
+poles at all. macOS, Linux and Android keep the turntable (yaw, then pitch),
+whose composition has no singularity either, with two details:
 
-**Pitch limit (other legs).** Pitch is still clamped on the legs not yet moved
-to the trackball (±1.4 rad Linux, ±1.5 macOS, ±1.3 Android). Coasting into the clamp would stop abruptly. Within 0.25 rad of a
-limit, while moving toward it, the pitch drag time constant shrinks in
-proportion to the remaining distance, so pitch eases into the limit and stops
-there. Yaw keeps coasting.
+- While the model is upside down, a horizontal drag would turn it backwards on
+  screen, so the yaw sign follows the pose at the start of each drag (latched,
+  so it never flips mid-drag). The fling inherits the sign from the samples.
+- A reset takes the short way back in pitch too, and pitch is folded into
+  (-π, π] while nothing is sampling it.
+
+`OrbitMotion` still supports a limit for a leg that wants one: within 0.25 rad
+of it, moving toward it, pitch decelerates at `v²/2d` and stops exactly on the
+limit instead of hitting a wall.
 
 **Catching.** Any new grab (mouse down, finger down, pinch onset) kills the
 coast at once, like a hand on a spinning globe. So does an MCP `set_orbit`, a
@@ -195,7 +201,7 @@ Read once at startup, logged when set:
 | `DXR_MODELVIEWER_FLING_MAX` | 6.283 | speed cap, rad/s |
 | `DXR_MODELVIEWER_FLING_MIN_SCALE` | 1.0 | multiplies every source's minFlingSpeed |
 | `DXR_MODELVIEWER_RESET_OMEGA` | 8 | reset spring stiffness, rad/s (higher = snappier) |
-| `DXR_MODELVIEWER_IDLE_RESET_S` | 20 | idle reset delay, s (0 = off; Windows only so far, §6) |
+| `DXR_MODELVIEWER_IDLE_RESET_S` | 20 | idle reset delay, s (0 = off, §6; Android: `debug.dxr.mv.idle_reset_s`) |
 | `DXR_MODELVIEWER_HAND_TRACE` | unset | CSV path: per-frame tip distance, palm, pinch state (Windows) |
 
 Android reads the same names from `debug.dxr.mv.*` system properties
@@ -204,8 +210,8 @@ Android reads the same names from `debug.dxr.mv.*` system properties
 ## 6. Idle reset (kiosk)
 
 After `DXR_MODELVIEWER_IDLE_RESET_S` (20 s) without user input the view glides
-home by itself, with the same spring as §3, once per idle period. Windows only
-so far.
+home by itself, with the same spring as §3, once per idle period. On every
+leg.
 
 - **User input** is a key, a mouse or touch drag, a pinch, an MCP call, a model
   load, or a coast or reset glide still in flight. A tracked hand that is not
@@ -216,6 +222,10 @@ so far.
   auto-orbit off or held (transparent mode, a clip playing), yaw goes home too.
 - It shows no toast and does not touch the auto-orbit setting or idle clock.
 - Off under `DXR_MODELVIEWER_DETERMINISTIC`.
+- **Android** has no idle auto-orbit: the turntable runs until the user touches
+  the model and stays off afterwards. There the idle reset is the double tap
+  done for the user, 20 s after the last touch: glide home, then the turntable
+  eases back in.
 
 ## 7. Trackball orbit (Windows)
 

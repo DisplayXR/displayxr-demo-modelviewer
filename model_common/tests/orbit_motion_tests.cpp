@@ -224,6 +224,16 @@ void TestPitchLimit() {
         if (r.pitch > hi) hi = r.pitch;
     }
     Check(hi - lo < 0.5f, "reset unwinds 0.4 rad of pitch, not three turns");
+
+    // The landing writes the target zoom itself (exp(log(z)) is not bit-exact).
+    OrbitMotion z;
+    OrbitPose zf, zt;
+    zf.zoom = 2.37f;
+    zt.zoom = 0.7310586f;
+    z.startReset(zf, zt);
+    OrbitPose zp = zf;
+    for (int i = 0; i < 600 && z.step(1.f / 60.f, zp); ++i) {}
+    Check(zp.zoom == zt.zoom, "zoom lands bit-exact on the target");
 }
 
 void TestCatch() {

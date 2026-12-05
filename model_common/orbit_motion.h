@@ -155,6 +155,7 @@ private:
     float err0_[kCh] = {};
     float rvel_[kCh] = {};
     float resetT_ = 0.f;
+    float targetZoom_ = 1.f;   //!< the landing writes this, not exp(log(zoom))
 
     FlingVerdict verdict_;
 };

@@ -257,6 +257,7 @@ void OrbitMotion::startReset(const OrbitPose& cur, const OrbitPose& tgt) {
     if (std::fabs(g[kYaw] - c[kYaw]) > kPi) g[kYaw] = c[kYaw] + wrapAngle(g[kYaw] - c[kYaw]);
     if (std::fabs(g[kRoll] - c[kRoll]) > kPi) g[kRoll] = c[kRoll] + wrapAngle(g[kRoll] - c[kRoll]);
     if (std::fabs(g[kPitch] - c[kPitch]) > kPi) g[kPitch] = c[kPitch] + wrapAngle(g[kPitch] - c[kPitch]);
+    targetZoom_ = tgt.zoom > 1e-6f ? tgt.zoom : 1e-6f;
     for (int i = 0; i < kCh; ++i) {
         target_[i] = g[i];
         err_[i] = err0_[i] = c[i] - g[i];
@@ -303,7 +304,8 @@ bool OrbitMotion::step(float dt, OrbitPose& pose) {
         pose.yaw = target_[kYaw] + err_[kYaw];
         pose.pitch = target_[kPitch] + err_[kPitch];
         pose.roll = target_[kRoll] + err_[kRoll];
-        pose.zoom = std::exp(target_[kLogZoom] + err_[kLogZoom]);
+        // exp(log(z)) is not bit-exact: land on the target zoom itself.
+        pose.zoom = resetting_ ? std::exp(target_[kLogZoom] + err_[kLogZoom]) : targetZoom_;
         for (int k = 0; k < 3; ++k) pose.pos[k] = target_[kPosX + k] + err_[kPosX + k];
         return true;
     }
