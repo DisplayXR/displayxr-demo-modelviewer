@@ -200,7 +200,7 @@ HandGestureDelta HandGestureController::update(const HandGestureFrame& frame) {
 
     // Why last frame's one-hand orbit is not continuing (for the fling).
     auto orbitEndFor = [&](int nowOrbitHand) {
-        if (prevOrbitHand_ < 0 || nowOrbitHand == prevOrbitHand_) return OrbitEnd::None;
+        if (prevOrbitHand_ < 0 || nowOrbitHand == prevOrbitHand_) return OrbitEnd::Ongoing;
         const int h = prevOrbitHand_;
         if (!frame.hand[h].tracked) return OrbitEnd::Lost;
         if (!pinch_[h].pinched() && !pinched[0] && !pinched[1]) return OrbitEnd::Released;

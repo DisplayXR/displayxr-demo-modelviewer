@@ -3218,12 +3218,12 @@ static void RenderThreadFunc(
                     // one-hand release may fling, a lost hand never does, a
                     // two-hand gesture catches any coast, a double pinch resets.
                     bool applyHands = hg.any();
-                    if (hg.any() || hg.doublePinch || hg.orbitEnd != modelviewer::OrbitEnd::None) {
+                    if (hg.any() || hg.doublePinch || hg.orbitEnd != modelviewer::OrbitEnd::Ongoing) {
                         std::lock_guard<std::mutex> lock(g_inputMutex);
                         const double ht = HandNowSec();
                         const bool handDrag = g_orbitMotion.dragging() &&
                                               g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
-                        if (hg.orbitEnd != modelviewer::OrbitEnd::None) {
+                        if (hg.orbitEnd != modelviewer::OrbitEnd::Ongoing) {
                             if (hg.orbitEnd == modelviewer::OrbitEnd::Released) {
                                 if (handDrag) {
                                     g_orbitMotion.endDrag(ht, g_tbU, g_tbV);
