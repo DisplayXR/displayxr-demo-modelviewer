@@ -1160,6 +1160,15 @@ create_reference_space()
 bool
 gs_init()
 {
+	// MSAA default on Android: 2x. On a 2560x1600 tablet (Adreno 740) 4x costs
+	// about 17.7 ms of GPU per frame and the viewer weaves ~49 times a second
+	// on a 60 Hz panel; 2x brings it to ~14.5 ms and 59-60 fps. A 1080x2400
+	// phone holds 60 at either level, so it gets the same 2x: one look on every
+	// device, and more GPU headroom. 1x is no better than 2x in practice: the
+	// GPU governor drops the clock and fps falls to ~54. debug.dxr.mv.msaa
+	// still overrides.
+	g_model.setDefaultMsaa(2);
+	LOGI("MSAA default 2x on Android (debug.dxr.mv.msaa overrides)");
 	if (!g_model.init(g_vk_instance, g_vk_phys_device, g_vk_device, g_vk_queue,
 	               g_vk_queue_family, g_views[0].width, g_views[0].height)) {
 		LOGE("ModelRenderer::init failed");

@@ -421,7 +421,9 @@ this rig exists to match declare none of them.
 
 **Anti-aliasing.** The internal colour and depth targets are **4× MSAA**,
 resolved into the single-sample image the per-eye blit reads (falls back to
-2× or 1× if the device cannot do 4× for all three attachment formats).
+2× or 1× if the device cannot do 4× for all three attachment formats). On
+Android the default is **2×** on every device: at 4× a 2560×1600 tablet does
+not fit the 60 Hz frame budget, at 2× it does. Desktop builds stay at 4×.
 `DXR_MODELVIEWER_MSAA=<1|2|4|8>` (Android: `setprop debug.dxr.mv.msaa <n>`)
 overrides it, which is how a before/after is measured without a rebuild.
 Only the resolved image is written to memory: the multisampled attachments,

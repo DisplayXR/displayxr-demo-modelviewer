@@ -44,6 +44,11 @@ struct ModelRenderer {
               uint32_t renderWidth,
               uint32_t renderHeight);
 
+    // Default MSAA level when DXR_MODELVIEWER_MSAA is unset (1, 2, 4 or 8).
+    // Call before init(). The Android app lowers it to 2: 4x puts an Adreno 740
+    // tablet over the frame budget; the knob still wins.
+    void setDefaultMsaa(uint32_t n) { defaultMsaa_ = n; }
+
     bool loadModel(const char* gltfPath);
     bool loadDebugModel();
     bool hasModel() const;
@@ -467,8 +472,9 @@ private:
 
     bool createRenderTargets();
     bool ensureTargets(uint32_t w, uint32_t h);   // (re)create color+depth+framebuffer at this size
-    // Pick samples_ once, at init: 4x if the device supports it for all three
-    // attachment formats, else 1. DXR_MODELVIEWER_MSAA=<1|2|4|8> overrides.
+    // Pick samples_ once, at init: defaultMsaa_ (4x unless the app lowered it)
+    // if the device supports it for all three attachment formats, else a lower
+    // level. DXR_MODELVIEWER_MSAA=<1|2|4|8> overrides.
     void chooseSampleCount();
     // One attachment image + view. Exists because the MSAA attachments need a
     // sample count and modelCreateImage2D has no parameter for one.
@@ -600,6 +606,7 @@ private:
     // desktop stays hard however many samples are taken. Internal edges and
     // texture detail are what improve.
     VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
+    uint32_t defaultMsaa_ = 4;   // setDefaultMsaa(); DXR_MODELVIEWER_MSAA overrides
     // ── Tile-memory store discipline (perf/android-gpu-cost) ─────────────────
     // renderPassFast_ is a COMPATIBLE twin of renderPass_ (same formats, same
     // sample counts, same framebuffer and pipelines) whose only difference is
