@@ -577,7 +577,7 @@ Tuning (environment, desktop legs):
 
 | Variable | Effect |
 |---|---|
-| `DXR_MODELVIEWER_PINCH_M=<m>` | Pinch-enter distance for a 9.5 cm palm (exit = 1.6×); scales with the tracked hand's palm length. Default 0.025 |
+| `DXR_MODELVIEWER_PINCH_M=<m>` | Pinch-enter distance for a 9.5 cm palm (exit = 1.4×); scales with the tracked hand's palm length. Default 0.0235 |
 | `DXR_MODELVIEWER_ORBIT_RAD_PER_M=<r>` | Drag sensitivity, radians per metre. Default 10 |
 | `DXR_MODELVIEWER_HANDS_OFFSET_M=x,y,z` | Constant offset added to every joint (metres, reference space) — a mounting/test aid |
 | `DXR_MODELVIEWER_HANDS_LOOK=<mesh or capsules>` | Hand look: `mesh` (default) = the skinned Ultraleap ghost hand; `capsules` = joint spheres + bone capsules |

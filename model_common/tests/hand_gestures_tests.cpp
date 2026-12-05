@@ -296,6 +296,135 @@ void TestHandRelativePinch() {
     Check(Near(yaw, -3.0f, 1e-3f), "lengthScale 3: 0.10 m drag -> yaw -3.0 rad");
 }
 
+//! Feed one right-hand frame (left untracked) at time t.
+HandGestureDelta Right(HandGestureController& c, double t, HandGestureSample r) {
+    HandGestureFrame f;
+    f.timeSec = t;
+    f.hand[1] = r;
+    return c.update(f);
+}
+
+void TestDoublePinch() {
+    std::printf("double pinch (= reset)\n");
+    const float kOpen = 0.08f, kShut = 0.01f;
+    {
+        HandGestureController c(Deterministic());
+        double t = 0.0;
+        bool fired = false;
+        // open, pinch 0.15 s, open 0.15 s, pinch again.
+        for (; t < 0.10; t += 1.0 / 60.0) fired |= Right(c, t, Hand(0.f, 0.f, 0.3f, kOpen)).doublePinch;
+        for (; t < 0.25; t += 1.0 / 60.0) fired |= Right(c, t, Hand(0.f, 0.f, 0.3f, kShut)).doublePinch;
+        HandGestureDelta rel = Right(c, t, Hand(0.f, 0.f, 0.3f, kOpen));
+        Check(rel.orbitEnd == modelviewer::OrbitEnd::Released, "first pinch release reports Released");
+        for (t += 1.0 / 60.0; t < 0.40; t += 1.0 / 60.0) fired |= Right(c, t, Hand(0.f, 0.f, 0.3f, kOpen)).doublePinch;
+        Check(!fired, "nothing fires before the second pinch");
+        HandGestureDelta d = Right(c, t, Hand(0.002f, 0.f, 0.3f, kShut));
+        Check(d.doublePinch, "second pinch onset fires the double pinch");
+        Check(!d.oneHandOrbit, "the second pinch is swallowed (no orbit)");
+        // Held + dragged: still swallowed, no deltas.
+        float yaw = 0.f;
+        for (int i = 1; i <= 10; ++i) {
+            t += 1.0 / 60.0;
+            HandGestureDelta h = Right(c, t, Hand(0.01f * i, 0.f, 0.3f, kShut));
+            yaw += h.yaw;
+            Check(!h.oneHandOrbit && !h.doublePinch, "swallowed pinch drives nothing");
+        }
+        Check(yaw == 0.f, "swallowed drag accumulates no yaw");
+        // Release, then a normal pinch orbits again.
+        t += 1.0 / 60.0; Right(c, t, Hand(0.1f, 0.f, 0.3f, kOpen));
+        t += 1.0; Right(c, t, Hand(0.1f, 0.f, 0.3f, kShut));
+        t += 1.0 / 60.0;
+        HandGestureDelta n = Right(c, t, Hand(0.11f, 0.f, 0.3f, kShut));
+        Check(n.oneHandOrbit && n.yaw != 0.f && !n.doublePinch, "after release a later pinch orbits normally");
+    }
+    {
+        HandGestureController c(Deterministic());
+        double t = 0.0;
+        // First pinch too long (0.6 s).
+        for (; t < 0.6; t += 1.0 / 60.0) Right(c, t, Hand(0.f, 0.f, 0.3f, kShut));
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.f, 0.f, 0.3f, kOpen));
+        Check(!Right(c, t, Hand(0.f, 0.f, 0.3f, kShut)).doublePinch, "a long first pinch is not a tap");
+    }
+    {
+        HandGestureController c(Deterministic());
+        double t = 0.0;
+        // First pinch drags 6 cm: an orbit, not a tap.
+        for (int i = 0; i < 9; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.0075f * i, 0.f, 0.3f, kShut));
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.06f, 0.f, 0.3f, kOpen));
+        Check(!Right(c, t, Hand(0.06f, 0.f, 0.3f, kShut)).doublePinch, "a dragging first pinch is not a tap");
+    }
+    {
+        HandGestureController c(Deterministic());
+        double t = 0.0;
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.f, 0.f, 0.3f, kShut));
+        for (; t < 0.1 + 0.6; t += 1.0 / 60.0) Right(c, t, Hand(0.f, 0.f, 0.3f, kOpen));
+        Check(!Right(c, t, Hand(0.f, 0.f, 0.3f, kShut)).doublePinch, "a slow second pinch (gap 0.6 s) does not fire");
+    }
+    {
+        // Left hand taps, right hand pinches: different hands never pair.
+        HandGestureController c(Deterministic());
+        double t = 0.0;
+        HandGestureFrame f;
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0) {
+            f.timeSec = t; f.hand[0] = Hand(0.f, 0.f, 0.3f, kShut); f.hand[1] = Hand(0.2f, 0.f, 0.3f, kOpen);
+            c.update(f);
+        }
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0) {
+            f.timeSec = t; f.hand[0] = Hand(0.f, 0.f, 0.3f, kOpen); f.hand[1] = Hand(0.2f, 0.f, 0.3f, kOpen);
+            c.update(f);
+        }
+        f.timeSec = t; f.hand[0] = Hand(0.f, 0.f, 0.3f, kOpen); f.hand[1] = Hand(0.2f, 0.f, 0.3f, kShut);
+        Check(!c.update(f).doublePinch, "a tap on one hand + a pinch on the other is not a double pinch");
+    }
+}
+
+void TestStackedPinch() {
+    std::printf("stacked tips pinch at a larger distance\n");
+    // 27 mm apart: above the 23.5 mm enter distance, inside the stacked one.
+    auto sample = [](bool vertical) {
+        HandGestureSample s;
+        s.tracked = true;
+        const float half = 0.0135f;
+        s.thumbTip[2] = s.indexTip[2] = 0.3f;
+        if (vertical) { s.thumbTip[1] = -half; s.indexTip[1] = half; }
+        else { s.thumbTip[0] = -half; s.indexTip[0] = half; }
+        return s;
+    };
+    HandGestureController side(Deterministic());
+    HandGestureFrame f;
+    f.hand[1] = sample(false);
+    side.update(f);
+    Check(!side.pinched(1), "side by side at 27 mm is not a pinch");
+    HandGestureController stacked(Deterministic());
+    f.hand[1] = sample(true);
+    stacked.update(f);
+    Check(stacked.pinched(1), "stacked at 27 mm is a pinch");
+    HandGestureConfig off = Deterministic();
+    off.stackedEnterBoost = 0.f;
+    HandGestureController plain(off);
+    plain.update(f);
+    Check(!plain.pinched(1), "not with the boost off");
+}
+
+void TestOrbitEnd() {
+    std::printf("orbit end reasons\n");
+    const float kOpen = 0.08f, kShut = 0.01f;
+    HandGestureController c(Deterministic());
+    double t = 0.0;
+    for (int i = 0; i < 30; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.01f * i, 0.f, 0.3f, kShut));
+    HandGestureFrame lost;
+    lost.timeSec = t;
+    Check(c.update(lost).orbitEnd == modelviewer::OrbitEnd::Lost, "tracking loss mid-orbit reports Lost");
+    t += 1.0;
+    for (int i = 0; i < 30; ++i, t += 1.0 / 60.0) Right(c, t, Hand(0.01f * i, 0.f, 0.3f, kShut));
+    HandGestureFrame two;
+    two.timeSec = t;
+    two.hand[0] = Hand(-0.2f, 0.f, 0.3f, kShut);
+    two.hand[1] = Hand(0.3f, 0.f, 0.3f, kShut);
+    Check(c.update(two).orbitEnd == modelviewer::OrbitEnd::Other, "second hand joining reports Other");
+    (void)kOpen;
+}
+
 } // namespace
 
 int main() {
@@ -306,6 +435,9 @@ int main() {
     TestSeparationGuard();
     TestSmoothing();
     TestHandRelativePinch();
+    TestDoublePinch();
+    TestStackedPinch();
+    TestOrbitEnd();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

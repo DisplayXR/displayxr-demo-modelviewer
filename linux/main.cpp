@@ -148,6 +148,7 @@
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> orbit deltas (pure math, unit-tested)
+#include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "model_loader.h"
@@ -194,6 +195,9 @@ static modelviewer::HandTracking          g_handTracking;
 static modelviewer::HandGestureController g_handGestures;
 static modelviewer::HandRenderer          g_handRenderer;
 static float g_handRoll = 0.0f;          // model roll (two-hand twist); SPACE levels it
+// Fling inertia + the reset glide (docs/orbit-motion.md). Main thread only:
+// the window pump and the frame loop share it.
+static modelviewer::OrbitMotion g_orbitMotion;
 static bool  g_handsEverSeen = false;
 static const float kHandColorLeft[3]  = {0.30f, 0.75f, 1.00f};   // cyan
 static const float kHandColorRight[3] = {1.00f, 0.62f, 0.28f};   // amber
@@ -362,6 +366,30 @@ static double NowSec() {
         std::chrono::high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
 }
 
+//! Event time in seconds on a continuous clock for the fling samples. The
+//! window system's timestamp keeps a burst of events (pumped once per frame)
+//! correctly spaced; it is re-anchored to NowSec() whenever they drift apart.
+//! An event without one falls back to NowSec().
+template <typename Ev>
+static double OrbitEventTime(const Ev& ev) {
+    static double s_offset = 0.0;
+    static bool s_anchored = false;
+    const double now = NowSec();
+    if (ev.time_ms == 0) return now;
+    const double ts = ev.time_ms * 1e-3;
+    if (!s_anchored || std::fabs(ts + s_offset - now) > 0.5) {
+        s_offset = now - ts;
+        s_anchored = true;
+    }
+    return ts + s_offset;
+}
+
+static void LogFlingVerdict(const char* who) {
+    const modelviewer::FlingVerdict& v = g_orbitMotion.lastVerdict();
+    LOG_INFO("orbit: %s release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)", who,
+             v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
+}
+
 static void MarkUserInput(InputState& input) {
     input.lastInputTimeSec = NowSec();
     input.animationActive = false;
@@ -520,8 +548,9 @@ static void UpdateCameraMovement(InputState& state, float deltaTime, float displ
     // pose the auto-fit produced (windows/main.cpp:2670).
     if (state.resetViewRequested) {
         state.resetViewRequested = false;
-        g_handRoll = 0.0f;        // SPACE also levels the two-hand roll
-        g_handGestures.reset();
+        g_handRoll = 0.0f;        // SPACE also levels the two-hand roll (it glides there)
+        // Hand-gesture anchors are deltas and stay: resetting them would drop
+        // the swallow of a double pinch's second pinch (docs/orbit-motion.md).
         float pos[3] = {state.cameraPosX, state.cameraPosY, state.cameraPosZ};
         dxr::RigResetToInitial(state.viewParams, state.cameraMode, pos, state.yaw, state.pitch,
                                state.initialVirtualDisplayHeight);
@@ -1573,6 +1602,7 @@ static void ApplyAutoFitForLoadedScene() {
     g_input.viewParams.scaleFactor = g_fitZoom;
     g_input.initialVirtualDisplayHeight = g_fitVHeight;
     g_input.transitioning = false;
+    g_orbitMotion.stop();  // a new model frames at once: no coast carried over
 }
 
 // A bundled environment.hdr, when present next to the exe, becomes the IBL
@@ -2166,6 +2196,8 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
             }
             g_input.leftButton = true;
             g_input.dragging = true;
+            // A press on the model catches a coasting spin or a reset glide.
+            if (!g_orbitMotion.inputSuppressed()) g_orbitMotion.stop();
             g_input.dragStartX = g_input.mouseX;
             g_input.dragStartY = g_input.mouseY;
         } else if (ev.button == 3) {
@@ -2180,6 +2212,12 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
         if (ev.button == 1) {
             g_input.leftButton = false;
             g_input.dragging = false;
+            if (g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse) {
+                g_orbitMotion.endDrag(OrbitEventTime(ev), g_input.yaw, g_input.pitch);
+                LogFlingVerdict("mouse");
+            } else {
+                g_orbitMotion.cancelDrag();  // clears a reset-suppressed drag
+            }
         } else if (ev.button == 3) {
             g_input.rightButton = false;
         } else if (ev.button == 2) {
@@ -2194,6 +2232,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
             g_cursor.setPointerUV((float)ev.x / (float)g_windowW, (float)ev.y / (float)g_windowH);
         if (g_input.dragging) {
             MarkUserInput(g_input);
+            const float yawBefore = g_input.yaw, pitchBefore = g_input.pitch;
             const int dx = g_input.mouseX - g_input.dragStartX;
             const int dy = g_input.mouseY - g_input.dragStartY;
             g_input.yaw   -= dx * 0.005f;
@@ -2202,6 +2241,10 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
             if (g_input.pitch < -1.4f) g_input.pitch = -1.4f;
             g_input.dragStartX = g_input.mouseX;
             g_input.dragStartY = g_input.mouseY;
+            const double t = OrbitEventTime(ev);
+            if (!(g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse))
+                g_orbitMotion.beginDrag(modelviewer::OrbitSource::Mouse, t, yawBefore, pitchBefore);
+            g_orbitMotion.dragSample(t, g_input.yaw, g_input.pitch);
         }
         break;
 
@@ -2595,6 +2638,12 @@ int main(int argc, char** argv) {
     // Hand tracking: trackers on the session (inert without a provider) and
     // the hand mesh pipeline against the renderer's own render pass, so the
     // overlay hook draws it inside every view's tile after the opaque model.
+    {
+        modelviewer::OrbitMotionConfig ocfg;
+        ocfg.applyEnvironment();
+        g_orbitMotion.setConfig(ocfg);
+        g_orbitMotion.setPitchLimit(1.4f);   // the LMB drag's clamp
+    }
     g_handTracking.init(xr.instance, xr.systemId, xr.session, xr.hasHandTrackingExt);
     g_handTracking.setViewRigSpecVersion(xr.hasViewRigExt ? xr.viewRigSpecVersion : 0);
     if (g_handTracking.enabled()) {
@@ -2718,8 +2767,29 @@ int main(int argc, char** argv) {
             }
         }
 
-        // WASDQE / SPACE / C / the pose transition + auto-orbit.
+        // WASDQE / SPACE / C / the pose transition + auto-orbit. SPACE snaps
+        // g_input to the framed pose; the orbit motion then glides there from
+        // the pose that was on screen (docs/orbit-motion.md).
+        const bool orbitResetNow = g_input.resetViewRequested;
+        modelviewer::OrbitPose orbitFrom;
+        orbitFrom.yaw = g_input.yaw; orbitFrom.pitch = g_input.pitch; orbitFrom.roll = g_handRoll;
+        orbitFrom.zoom = g_input.viewParams.scaleFactor;
+        orbitFrom.pos[0] = g_input.cameraPosX; orbitFrom.pos[1] = g_input.cameraPosY;
+        orbitFrom.pos[2] = g_input.cameraPosZ;
         UpdateCameraMovement(g_input, dt, xr.displayHeightM);
+        {
+            modelviewer::OrbitPose cur;
+            cur.yaw = g_input.yaw; cur.pitch = g_input.pitch; cur.roll = g_handRoll;
+            cur.zoom = g_input.viewParams.scaleFactor;
+            cur.pos[0] = g_input.cameraPosX; cur.pos[1] = g_input.cameraPosY; cur.pos[2] = g_input.cameraPosZ;
+            if (orbitResetNow) g_orbitMotion.startReset(orbitFrom, cur);
+            if (g_orbitMotion.step(dt, cur)) {
+                g_input.yaw = cur.yaw; g_input.pitch = cur.pitch; g_handRoll = cur.roll;
+                g_input.viewParams.scaleFactor = cur.zoom;
+                g_input.cameraPosX = cur.pos[0]; g_input.cameraPosY = cur.pos[1]; g_input.cameraPosZ = cur.pos[2];
+                MarkUserInput(g_input);   // coasting/gliding parks auto-orbit until it settles
+            }
+        }
         g_modelRenderer.updateAnimation(dt);
 
         XrFrameState frameState;
@@ -2750,7 +2820,41 @@ int main(int argc, char** argv) {
                 for (int h = 0; h < 2; h++)
                     modelviewer::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
                 const modelviewer::HandGestureDelta hg = g_handGestures.update(hf);
-                if (hg.any()) {
+                // Orbit motion for the hands (docs/orbit-motion.md): a clean
+                // one-hand release may fling, a lost hand never does, a
+                // two-hand gesture catches any coast, a double pinch resets.
+                bool applyHands = hg.any();
+                {
+                    const double ht = NowSec();
+                    const bool handDrag = g_orbitMotion.dragging() &&
+                                          g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand;
+                    if (hg.orbitEnd == modelviewer::OrbitEnd::Released) {
+                        if (handDrag) {
+                            g_orbitMotion.endDrag(ht, g_input.yaw, g_input.pitch);
+                            LogFlingVerdict("pinch");
+                        } else {
+                            g_orbitMotion.cancelDrag();
+                        }
+                    } else if (hg.orbitEnd != modelviewer::OrbitEnd::None &&
+                               (handDrag || g_orbitMotion.inputSuppressed())) {
+                        g_orbitMotion.cancelDrag();
+                    }
+                    if (hg.doublePinch) {
+                        g_input.resetViewRequested = true;   // glides home next frame
+                        LOG_INFO("Hands: double pinch -> reset view");
+                    }
+                    if (hg.oneHandOrbit) {
+                        if (!(g_orbitMotion.dragging() &&
+                              g_orbitMotion.dragSource() == modelviewer::OrbitSource::Hand))
+                            g_orbitMotion.beginDrag(modelviewer::OrbitSource::Hand, ht, g_input.yaw, g_input.pitch);
+                    } else if (hg.twoHand && !g_orbitMotion.inputSuppressed()) {
+                        if (g_orbitMotion.dragging()) g_orbitMotion.cancelDrag();
+                        g_orbitMotion.stop();
+                    }
+                    // A glide owns the pose until the user grabs anew.
+                    if (g_orbitMotion.resetting()) applyHands = false;
+                }
+                if (applyHands) {
                     MarkUserInput(g_input);   // a pinch is user input: parks auto-orbit
                     g_input.yaw += hg.yaw;
                     g_input.pitch += hg.pitch;
@@ -2761,6 +2865,8 @@ int main(int argc, char** argv) {
                     if (sf < 0.1f) sf = 0.1f;
                     if (sf > 10.0f) sf = 10.0f;
                     g_input.viewParams.scaleFactor = sf;
+                    if (hg.oneHandOrbit && g_orbitMotion.dragging())
+                        g_orbitMotion.dragSample(NowSec(), g_input.yaw, g_input.pitch);
                 }
                 if (g_handTracking.anyActive() && !g_handsEverSeen) {
                     g_handsEverSeen = true;   // no HUD on this leg: the log is the hint
