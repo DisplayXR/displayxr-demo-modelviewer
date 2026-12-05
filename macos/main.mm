@@ -3386,7 +3386,7 @@ int main(int argc, char** argv) {
                                 } else {
                                     g_orbitMotion.cancelDrag();
                                 }
-                            } else if (hg.orbitEnd != modelviewer::OrbitEnd::None &&
+                            } else if (hg.orbitEnd != modelviewer::OrbitEnd::Ongoing &&
                                        (handDrag || g_orbitMotion.inputSuppressed())) {
                                 g_orbitMotion.cancelDrag();
                             }

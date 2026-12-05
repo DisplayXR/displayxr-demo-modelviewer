@@ -77,7 +77,7 @@ struct HandGestureFrame {
 
 //! Why the one-hand orbit of the previous frame is not continuing.
 enum class OrbitEnd {
-    None = 0,     //!< still orbiting, or there was no orbit
+    Ongoing = 0,  //!< still orbiting, or there was no orbit (not "None": X11 defines it)
     Released,     //!< the pinch opened with the hand tracked: may fling
     Lost,         //!< the hand lost tracking: never fling
     Other,        //!< became a two-hand gesture, a swallowed pinch, ...
@@ -91,7 +91,7 @@ struct HandGestureDelta {
     bool oneHandOrbit = false;  //!< exactly one hand pinched this frame
     bool twoHand = false;       //!< both hands pinched this frame
     bool doublePinch = false;   //!< a double pinch completed this frame (= reset)
-    OrbitEnd orbitEnd = OrbitEnd::None;
+    OrbitEnd orbitEnd = OrbitEnd::Ongoing;
     bool any() const { return oneHandOrbit || twoHand; }
 };
 
