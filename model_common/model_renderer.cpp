@@ -2467,14 +2467,18 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
 void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewProj[16]) {
     ub.backdrop[0] = 0.0f;
     if (backdropMode_ != BackdropMode::Wall || !turntableGeometry() || envIsHdri_ || !hasBBox_) return;
-    // The canvas on the display plane: unproject the top and bottom centre of
-    // the view and intersect z = 0. Its height is the display height (vH) in
-    // locate units; every view sees the same rectangle.
+    // The canvas on the display plane: unproject the top, bottom, right and
+    // left centres of the view and intersect z = 0; every view sees the same
+    // rectangle. The wall's unit is its SHORT side, so the wall sits at the
+    // same physical depth and the glow has the same physical size whether the
+    // device is held landscape or portrait (in landscape that is the display
+    // height, hence "vH" below and in the docs).
     const glm::mat4 ivp = glm::make_mat4(invViewProj);
-    float hit[2][2];
-    for (int i = 0; i < 2; ++i) {
-        const float ny = i == 0 ? 1.0f : -1.0f;
-        glm::vec4 p0 = ivp * glm::vec4(0.0f, ny, 0.25f, 1.0f), p1 = ivp * glm::vec4(0.0f, ny, 0.75f, 1.0f);
+    float hit[4][2];
+    for (int i = 0; i < 4; ++i) {
+        const float nx = i == 2 ? 1.0f : (i == 3 ? -1.0f : 0.0f);
+        const float ny = i == 0 ? 1.0f : (i == 1 ? -1.0f : 0.0f);
+        glm::vec4 p0 = ivp * glm::vec4(nx, ny, 0.25f, 1.0f), p1 = ivp * glm::vec4(nx, ny, 0.75f, 1.0f);
         if (std::fabs(p0.w) < 1.0e-12f || std::fabs(p1.w) < 1.0e-12f) return;
         const glm::vec3 a = glm::vec3(p0) / p0.w, b = glm::vec3(p1) / p1.w;
         const float dz = b.z - a.z;
@@ -2483,7 +2487,7 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
         hit[i][0] = a.x + (b.x - a.x) * t;
         hit[i][1] = a.y + (b.y - a.y) * t;
     }
-    const float vH = std::fabs(hit[0][1] - hit[1][1]);
+    const float vH = std::min(std::fabs(hit[0][1] - hit[1][1]), std::fabs(hit[2][0] - hit[3][0]));
     if (!(vH > 1.0e-6f) || !std::isfinite(vH)) return;
 
     // How far behind the glass the model can reach at this zoom, whatever way
