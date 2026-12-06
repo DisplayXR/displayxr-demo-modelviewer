@@ -54,9 +54,11 @@ cp "$ASSET" "$EXEDIR/sample.glb"
 if [ -n "$HDRI" ]; then cp "$HDRI" "$EXEDIR/environment.hdr"; else rm -f "$EXEDIR/environment.hdr"; fi
 
 pkill -f "$(basename "$EXE")" 2>/dev/null || true
+# BACKDROP=sky: the references were rendered against the sky, not the backdrop
+# wall (docs/backdrop.md).
 sleep 1
 LOG="$TMP/dxr_reference_capture.log"
-( env DXR_MODELVIEWER_DETERMINISTIC=1 $RUN > "$LOG" 2>&1 & )
+( env DXR_MODELVIEWER_DETERMINISTIC=1 DXR_MODELVIEWER_BACKDROP=sky $RUN > "$LOG" 2>&1 & )
 sleep "$WAIT"
 
 rm -f "$TMP/displayxr_atlas.png"

@@ -233,6 +233,14 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   the msm-adreno-tz governor drop the clock (it targets ~80% busy), which slows
   the runtime's own GPU work and can cost 2-4% fps. Measure GPU cost at a
   pinned clock (busy% x frame time at min_freq=max), never by fps.
+- **Backdrop wall (docs/backdrop.md).** In opaque mode the sky pass draws a
+  soft display-fixed wall about 1 display height behind the glass
+  (`skybox.frag` `backdropWall`, a ray/plane intersection per view, never depth
+  tested), tinted from the model's average albedo (`computeBackdropPalette` at
+  load). `DXR_MODELVIEWER_BACKDROP=wall|sky` (Android `debug.dxr.mv.backdrop`);
+  there is deliberately no off: the background is never black. A loaded HDRI,
+  `LightingMode::Scene` and a missing scene transform keep the sky. Capture
+  checks that assume the sky behind the model must pin `BACKDROP=sky`.
 - **IBL** is generated once at init from a procedural analytic sky (`sky.glsl`):
   BRDF LUT + irradiance cube + roughness-mipped prefiltered cube; split-sum in
   `pbr.frag`. The **skybox** samples the prefiltered cube at a high mip
