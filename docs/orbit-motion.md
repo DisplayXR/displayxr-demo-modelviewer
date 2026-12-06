@@ -88,9 +88,9 @@ component of `v_rel` is below `tan(20°)` of the other, it is zeroed: a mostly
 horizontal throw spins the turntable level, without a slow pitch drift.
 
 **No pitch limit.** Pitch is free on every leg: a vertical fling tumbles the
-model over continuously (`setPitchLimit(0)`). Windows gets there with the trackball (§7), which has no
-poles at all. macOS, Linux and Android keep the turntable (yaw, then pitch),
-whose composition has no singularity either, with two details:
+model over continuously (`setPitchLimit(0)`). Windows and Android get there with the trackball (§7), which has no
+poles at all. macOS and Linux keep the turntable (yaw, then pitch), which
+still has the §7 pole (tilted 90°, a horizontal drag is a roll), with two details:
 
 - While the model is upside down, a horizontal drag would turn it backwards on
   screen, so the yaw sign follows the pose at the start of each drag (latched,
@@ -227,11 +227,11 @@ leg.
   done for the user, 20 s after the last touch: glide home, then the turntable
   eases back in.
 
-## 7. Trackball orbit (Windows)
+## 7. Trackball orbit (Windows, Android)
 
 A turntable (yaw about the model's up axis, then pitch) keeps the model level
 but constrains the spin: near a pole a horizontal drag reads as a roll, and
-upside down it turns backwards. The Windows leg therefore applies the user's
+upside down it turns backwards. The Windows and Android legs therefore apply the user's
 rotation in **screen space**:
 
     orientation = turntable(yaw, pitch, roll) * trackball
@@ -255,5 +255,13 @@ rotation in **screen space**:
   elevation folds the trackball into the turntable pose and clears it.
 - What is given up: the model no longer levels itself. Only a reset (Space,
   double pinch, idle) straightens it.
+- **Android** has no pitch, roll or MCP: the model rotation is
+  `R(trackball) · RotY(spin)`, where `spin` is the turntable angle, frozen from
+  the first swipe. A reset (double tap, idle) sets `spin` to 0, hands the
+  difference to the trackball in the same frame and glides it home; the
+  turntable then eases back in from yaw 0. The model transform goes to the
+  renderer as the scene transform (`setSceneTransform`), not folded into the
+  view matrix, so the sky, the IBL and the lights stay put while the model
+  turns, as on the desktop legs.
 - The no-rig camera fallback (a runtime without `XR_DXR_view_rig`) ignores the
   trackball.
