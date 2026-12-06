@@ -218,16 +218,17 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   identically — don't change it here alone. `DXR_MODELVIEWER_CENTER=box`
   (Android `debug.dxr.mv.center box`) is the A/B fallback; every leg logs
   `Centering: robust|box ...` once per load.
-- **Experimental, opt-in, Windows leg only (default off, nothing changes without the env var):**
-  the screen plane above is set once per load from the rest pose, so a model that is deep along
-  one axis can sit behind the glass when turned side-on. Three switches try rules that hold at
-  every angle: `DXR_MODELVIEWER_SHIFT_ANGLE=<k>` (the slide follows the turn: k x the fit
-  extent's half-reach along the view axis at the current orientation, k = 1/3 keeps a third of
-  the depth in front), `DXR_MODELVIEWER_SHIFT_ANGLE_PCT=<q>` (the exact rule: the q-th
-  percentile of the surface's depth toward the viewer, recomputed when the orientation changes,
-  from 16,384 area-weighted surface points), and `DXR_MODELVIEWER_SHIFT_RADIAL=<k>` (a fixed
-  k x the horizontal radius about the pivot, whatever the yaw). Each logs one
-  `Screen-plane shift: ... (experimental)` line at load. Not ported to the other legs.
+- **The screen plane follows the turn (default on every leg).** A slide fixed at load is right
+  only at the rest pose: a model deep along one axis sits behind the glass once turned side-on.
+  So each frame the slide is k x the fit extent's half-reach along the view axis at the current
+  orientation (`modelviewer::ScreenPlaneShiftForTurn`, common/model_orbit.h), k = 1/3: about a
+  third of the depth in front of the glass, two thirds behind, at every angle.
+  `DXR_MODELVIEWER_SHIFT_ANGLE=<k>` sets k and `=off` restores the rest-pose p75 slide; box
+  framing (`DXR_MODELVIEWER_CENTER=box`) keeps its plain box-centre plane. Android applies the
+  same formula in its own transform (`build_splat_model`). Two experimental alternatives stay
+  opt-in on the Windows leg only: `DXR_MODELVIEWER_SHIFT_ANGLE_PCT=<q>` (the q-th percentile of
+  the surface's depth toward the viewer, from 16,384 area-weighted points) and
+  `DXR_MODELVIEWER_SHIFT_RADIAL=<k>` (a fixed k x the horizontal radius about the pivot).
 
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that

@@ -46,6 +46,7 @@
 #include <openxr/openxr.h>
 
 #include <cmath>
+#include <cstdlib>
 
 namespace modelviewer {
 
@@ -80,6 +81,37 @@ inline void BuildSceneTransform(float out[16], const XrPosef& orbit, float scale
     out[13] = -(m10 * cx + m11 * cy + m12 * cz);
     out[14] = -(m20 * cx + m21 * cy + m22 * cz) + s * screenPlaneShift;
     out[15] = 1.f;
+}
+
+//! THE SCREEN PLANE FOLLOWS THE TURN (the default on every leg). A slide fixed
+//! at load is right only at the rest pose: a model deep along one axis sits
+//! behind the glass once turned side-on. So each frame the slide is
+//! -k x the fit extent's reach along the view axis at the current orientation
+//! (the support function of the extent's ellipsoid, half sizes about the
+//! pivot), which keeps about a fraction k of the depth in front of the glass
+//! at every angle. k = 1/3 is the product rule.
+//!
+//! `DXR_MODELVIEWER_SHIFT_ANGLE` (Android `debug.dxr.mv.shift_angle`) sets k;
+//! `off` or a negative value restores the rest-pose slide. Returns < 0 for off.
+inline float TurnFollowingK(const char* value) {
+    if (value == nullptr || value[0] == '\0') return 1.f / 3.f;
+    if (value[0] == 'o' || value[0] == 'O' || value[0] == '-') return -1.f;
+    char* end = nullptr;
+    const float k = std::strtof(value, &end);
+    return (end == value) ? 1.f / 3.f : k;
+}
+
+//! The slide for BuildSceneTransform's `screenPlaneShift` at orientation `q`.
+//! `halfExtent` all zero (box framing, no surface stats) or k < 0 returns
+//! `restPoseShift`, the load-time slide.
+inline float ScreenPlaneShiftForTurn(const XrQuaternionf& q, const float halfExtent[3], float k,
+                                     float restPoseShift) {
+    if (k < 0.f || (halfExtent[0] <= 0.f && halfExtent[1] <= 0.f && halfExtent[2] <= 0.f)) return restPoseShift;
+    // Display z of a model point p about the pivot is (r02, r12, r22) . p.
+    const float dx = 2.f * (q.x * q.z + q.w * q.y), dy = 2.f * (q.y * q.z - q.w * q.x),
+                dz = 1.f - 2.f * (q.x * q.x + q.y * q.y);
+    const float a = halfExtent[0] * dx, b = halfExtent[1] * dy, c = halfExtent[2] * dz;
+    return -k * std::sqrt(a * a + b * b + c * c);
 }
 
 } // namespace modelviewer
