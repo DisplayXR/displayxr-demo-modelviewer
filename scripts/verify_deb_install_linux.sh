@@ -100,7 +100,9 @@ if [ -x "$LAUNCHER" ]; then
     echo "=== launch smoke (expected to exit: no display/GPU) ==="
     LOG="$(mktemp)"
     timeout 60 "$LAUNCHER" >"$LOG" 2>&1 || true
-    sed 's/^/    /' "$LOG" | head -20
+    # head first: with pipefail, `sed | head -20` fails with 141 (SIGPIPE) at
+    # random once the log is longer than 20 lines.
+    head -20 "$LOG" | sed 's/^/    /'
     if grep -E "error while loading shared libraries|symbol lookup error|version \`GLIBC[_0-9.]*' not found|version \`GLIBCXX[_0-9.]*' not found" "$LOG"; then
         echo "error: $PKG died in the dynamic loader on $PRETTY_NAME." >&2
         fail=1
