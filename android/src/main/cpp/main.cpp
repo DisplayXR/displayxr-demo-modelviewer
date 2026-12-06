@@ -342,6 +342,10 @@ float g_spin_ramp = 1.0f;             // android_main only: 0 -> 1 ease-in after
 // distance is auto-derived from the scene extent at load (bigger =
 // smaller/further); tune the multiplier in load_butterfly if needed.
 float g_scene_center[3] = {0.0f, 0.0f, 0.0f};
+// Robust pivot minus box centre (#192), zero under box framing. The animated
+// skeleton anchor is the box-centre analogue, so the per-frame pivot of a
+// skinned model is anchor + this (the Windows leg's g_robustDelta).
+float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
 // display space after the rotation and scaled with the model, puts the p75 depth
@@ -583,12 +587,12 @@ mat4_mul(const Mat4 &a, const Mat4 &b)
 // screen space, then push g_scene_push m in front.
 // M = Translate(0,0,-push) * R(tb) * RotY(angle) * ScaleY(flip?-1:1) * Scale * Translate(-center)
 Mat4
-build_splat_model(float angle, const Quat &tb)
+build_splat_model(float angle, const Quat &tb, const float pivot[3])
 {
 	Mat4 recenter = mat4_identity();
-	recenter.m[12] = -g_scene_center[0];
-	recenter.m[13] = -g_scene_center[1];
-	recenter.m[14] = -g_scene_center[2];
+	recenter.m[12] = -pivot[0];
+	recenter.m[13] = -pivot[1];
+	recenter.m[14] = -pivot[2];
 
 	Mat4 flip = mat4_identity();
 	if (g_flip_y) {
@@ -1341,9 +1345,11 @@ load_model_path(const char *path)
 			float rc[3], rext[3], zdp = 0.0f;
 			const char *how = "box (debug.dxr.mv.center=box)";
 			g_screen_shift = 0.0f;
+			g_robust_delta[0] = g_robust_delta[1] = g_robust_delta[2] = 0.0f;
 			if (!want_box) {
 				if (g_model.getCenteringFrame(kAutoFitFill, rc, rext, &zdp)) {
 					for (int i = 0; i < 3; ++i) {
+						g_robust_delta[i] = rc[i] - g_scene_center[i];
 						g_scene_center[i] = rc[i];
 						ext[i] = rext[i];
 					}
@@ -1817,11 +1823,22 @@ render_frame()
 				std::lock_guard<std::mutex> lk(g_orbit_mutex);
 				tb = g_tb;
 			}
-			const Mat4 splat_model =
-			    build_splat_model(g_spin_yaw.load(std::memory_order_relaxed), tb);
-			g_model.setSceneTransform(splat_model.m);
 			// Advance glTF animation (bind pose if the model has none). ~60 fps dt.
 			g_model.updateAnimation(1.0f / 60.0f);
+			// Pivot: a skinned model turns about its smoothed skeleton centroid
+			// (plus the robust offset), so it stays centred and at the screen
+			// plane while it animates, as on Windows. A static model has no
+			// anchor and keeps the load-time pivot.
+			float pivot[3] = {g_scene_center[0], g_scene_center[1], g_scene_center[2]};
+			{
+				float anchor[3];
+				if (g_model.getAnimatedAnchor(anchor)) {
+					for (int i = 0; i < 3; ++i) pivot[i] = anchor[i] + g_robust_delta[i];
+				}
+			}
+			const Mat4 splat_model =
+			    build_splat_model(g_spin_yaw.load(std::memory_order_relaxed), tb, pivot);
+			g_model.setSceneTransform(splat_model.m);
 
 			// ONE atlas swapchain (multiview-tiling invariant): acquire once, render
 			// each tile into its (cols×rows) layout offset, release once. All views
