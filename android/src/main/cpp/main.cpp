@@ -346,6 +346,12 @@ float g_scene_center[3] = {0.0f, 0.0f, 0.0f};
 // skeleton anchor is the box-centre analogue, so the per-frame pivot of a
 // skinned model is anchor + this (the Windows leg's g_robustDelta).
 float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
+// Per-angle depth split: the model's robust box (5th-95th percentile, half
+// sizes, model units), whose centre sits at pivot - g_robust_delta. Each frame
+// the box is measured along the view axis AS ROTATED and slid so one third of
+// its depth is in front of the glass and two thirds behind, at every angle.
+// Zero half sizes = no box (box framing or no stats): the fixed slide applies.
+float g_depth_half[3] = {0.0f, 0.0f, 0.0f};
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
 // display space after the rotation and scaled with the model, puts the p75 depth
@@ -619,8 +625,22 @@ build_splat_model(float angle, const Quat &tb, const float pivot[3])
 	Mat4 scale = mat4_identity();
 	scale.m[0] = sc; scale.m[5] = sc; scale.m[10] = sc;
 
+	// Depth slide along the view axis (+z is toward the viewer). Row 2 of the
+	// rotation gives each model axis's contribution to view depth.
+	float slide = g_screen_shift;
+	if (g_depth_half[0] > 0.0f || g_depth_half[1] > 0.0f || g_depth_half[2] > 0.0f) {
+		const Mat4 rot = mat4_mul(rottb, mat4_mul(roty, flip));
+		const float rz[3] = {rot.m[2], rot.m[6], rot.m[10]};
+		float centre_z = 0.0f, half_z = 0.0f;
+		for (int i = 0; i < 3; ++i) {
+			centre_z -= rz[i] * g_robust_delta[i];
+			half_z += std::fabs(rz[i]) * g_depth_half[i];
+		}
+		// Front at +2h/3, back at -4h/3: the box centre sits h/3 behind the glass.
+		slide = -centre_z - half_z / 3.0f;
+	}
 	Mat4 push = mat4_identity();
-	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * g_screen_shift;
+	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * slide;
 
 	// push * rottb * roty * flip * scale * recenter (orbit about the recentred origin)
 	return mat4_mul(push,
@@ -1346,6 +1366,7 @@ load_model_path(const char *path)
 			const char *how = "box (debug.dxr.mv.center=box)";
 			g_screen_shift = 0.0f;
 			g_robust_delta[0] = g_robust_delta[1] = g_robust_delta[2] = 0.0f;
+			g_depth_half[0] = g_depth_half[1] = g_depth_half[2] = 0.0f;
 			if (!want_box) {
 				if (g_model.getCenteringFrame(kAutoFitFill, rc, rext, &zdp)) {
 					for (int i = 0; i < 3; ++i) {
@@ -1354,7 +1375,8 @@ load_model_path(const char *path)
 						ext[i] = rext[i];
 					}
 					g_screen_shift = rc[2] - zdp;
-					how = "robust";
+					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * box_e[i];
+					how = "robust, depth split 1/3 front per angle";
 				} else {
 					how = "box (no surface stats)";
 				}
