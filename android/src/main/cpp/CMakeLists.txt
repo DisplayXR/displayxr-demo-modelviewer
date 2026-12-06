@@ -50,8 +50,8 @@ FetchContent_MakeAvailable(stb)
 # DxrSelectViewConfigType + DxrAliasInactiveViews (runtime #1486 / ADR-041)
 # come from displayxr-common — the ONE shared implementation every leg uses.
 # The header-only common/ dir is appended LAST to the include path so no local
-# header is shadowed. Its CMake runs only for displayxr::browser (below), with
-# the OpenXR-typed targets and the tests switched off.
+# header is shadowed. Only displayxr::browser's own CMake runs (below), never
+# the repo's top-level one.
 #
 # Pinned to a commit, not a tag: displayxr::browser is displayxr-common#98
 # (feat/browser-module), not tagged yet. Move this to v2.38.0 once it is tagged
@@ -60,7 +60,7 @@ FetchContent_MakeAvailable(stb)
 # case (ADR-066); >= v2.35.0: robust_frame.h (#92).
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    GIT_TAG        a25cdf221958d8969ba36928e196edee6c76e5c0)  # -> v2.38.0 once tagged
+    GIT_TAG        656774bb3697501ca1e04066989a8f607b3306c3)  # -> v2.38.0 once tagged
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
@@ -68,12 +68,11 @@ endif()
 
 # displayxr::browser: the content browser shared by the viewers (item, provider,
 # library, grid view, touch scrolling, thumbnail slots). Pure C++17, no UI
-# library, no graphics API, no OpenXR. EXCLUDE_FROM_ALL: only what the app
-# links is built; with DISPLAYXR_BUILD_MATH_OPENXR off the project fetches
-# nothing and defines no OpenXR-typed target.
-set(DISPLAYXR_BUILD_MATH_OPENXR OFF)
-set(DISPLAYXR_COMMON_BUILD_TESTS OFF)
-add_subdirectory(${displayxr_common_rules_SOURCE_DIR} ${displayxr_common_rules_BINARY_DIR} EXCLUDE_FROM_ALL)
+# library, no graphics API, no OpenXR, no dependency. Its CMakeLists.txt is
+# self-contained, so only that subdirectory is added; its public include root
+# holds only dxr_browser/ ("dxr_browser/<file>.h").
+add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/browser
+                 ${displayxr_common_rules_BINARY_DIR}/dxr_browser EXCLUDE_FROM_ALL)
 
 # ── In-app model browser (browser/) ────────────────────────────────────────
 # Dear ImGui at the media player's tag, Vulkan backend only: no platform backend,
@@ -201,7 +200,7 @@ set_target_properties(model_viewer_vk_android PROPERTIES
     LINK_FLAGS "-u ANativeActivity_onCreate")
 
 target_link_libraries(model_viewer_vk_android
-    displayxr::browser                          # "browser/<file>.h" (displayxr-common)
+    displayxr::browser                          # "dxr_browser/<file>.h" (displayxr-common)
     native_app_glue
     OpenXR::openxr_loader
     vulkan

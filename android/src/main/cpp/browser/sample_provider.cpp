@@ -56,8 +56,7 @@ SampleProvider::TakeItems(std::vector<dxr::browser::Item> &out)
 		item.title = models_[i].title;  // the tile's caption
 		item.uri = models_[i].file;     // the APK asset
 		item.kind = dxr::browser::ItemKind::Model;
-		item.sources = 1;  // bit 0: the "Samples" source
-		item.order = (int)i;
+		item.order = (int)i;  // the one source lists them in this order
 		if (assets_ != nullptr) {
 			if (AAsset *a = AAssetManager_open(assets_, models_[i].file.c_str(), AASSET_MODE_UNKNOWN)) {
 				item.bytes = (int64_t)AAsset_getLength(a);
