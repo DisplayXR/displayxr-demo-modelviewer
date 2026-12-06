@@ -2509,7 +2509,7 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
     // Feature period grows with depth (about 6x the disparity there), so a
     // crosstalk ghost falls inside a feature and reads as slight softening.
     const float period = 0.6f * dVH * vH;
-    const float sigma = 0.85f * vH;   // Leia's texture measures 0.55; widened to reach past the model
+    const float sigma = 0.85f * vH;   // the Leia viewer's texture measures 0.55; widened to reach past the model
 
     float e = 1.0f;
     if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((bdNowS() - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
