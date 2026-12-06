@@ -340,6 +340,15 @@ bool ModelRenderer::init(VkInstance instance,
         if (!k.empty()) fastStore_ = k[0] != '0';
         k = mvKnob("DXR_MODELVIEWER_EXTTEX", "debug.dxr.mv.exttex");
         if (!k.empty()) extTexAll_ = k[0] == '1';
+        // Backdrop (docs/backdrop.md): wall (default) or sky. No "off".
+        k = mvKnob("DXR_MODELVIEWER_BACKDROP", "debug.dxr.mv.backdrop");
+        if (k == "sky") backdropMode_ = BackdropMode::Sky;
+        else if (k == "wall") backdropMode_ = BackdropMode::Wall;
+        else if (!k.empty()) MV_LOG("ModelRenderer: BACKDROP=%s is not wall|sky, keeping the wall\n", k.c_str());
+        k = mvKnob("DXR_MODELVIEWER_BACKDROP_DEPTH", "debug.dxr.mv.backdrop_depth");
+        if (!k.empty()) backdropRestDepthVH_ = std::min(2.0f, std::max(0.3f, (float)std::atof(k.c_str())));
+        k = mvKnob("DXR_MODELVIEWER_BACKDROP_CONTRAST", "debug.dxr.mv.backdrop_contrast");
+        if (!k.empty()) backdropContrast_ = std::min(0.3f, std::max(0.0f, (float)std::atof(k.c_str())));
         if (!fastStore_ || extTexAll_)
             MV_LOG("ModelRenderer: A/B override — tile stores %s, material taps %s\n",
                    fastStore_ ? "minimal" : "ALL (tilestore=0)",
@@ -2029,6 +2038,7 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     // animations_/skins_ (set above) plus the still-intact CPU verts + indices.
     recomputeAnimatedBounds(md.vertices, md.indices);
     computeSurfaceStats(md.vertices, md.indices);
+    computeBackdropPalette(md.vertices, md.indices, md.textures);
 
     // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
     // geometry (before md's CPU arrays go out of scope), bind-pose transforms.
@@ -2289,6 +2299,189 @@ static float sceneAmbientScale() {
     return v;
 }
 
+// ── Backdrop wall (docs/backdrop.md) ─────────────────────────────────────────
+
+namespace {
+float bdSrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+void bdLinearToOklab(const float rgb[3], float lab[3]) {
+    const float l = std::cbrt(0.4122214708f * rgb[0] + 0.5363325363f * rgb[1] + 0.0514459929f * rgb[2]);
+    const float m = std::cbrt(0.2119034982f * rgb[0] + 0.6806995451f * rgb[1] + 0.1073969566f * rgb[2]);
+    const float s = std::cbrt(0.0883024619f * rgb[0] + 0.2817188376f * rgb[1] + 0.6299787005f * rgb[2]);
+    lab[0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+    lab[1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+    lab[2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+}
+double bdNowS() {
+    using namespace std::chrono;
+    return (double)duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() * 1e-6;
+}
+float bdClamp(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+}  // namespace
+
+// The wall's colour: the model's hue, most of its chroma removed, lightness
+// held in a mid-dark band and kept clear of the model's own average. The
+// average is the area-weighted base colour (factor x texel at the triangle
+// centroid) over a few thousand triangles; transmissive and near-transparent
+// surfaces are skipped. Unlit albedo, not a lit thumbnail, so it is stable
+// across lighting modes and costs no render.
+void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts,
+                                           const std::vector<uint32_t>& indices,
+                                           const std::vector<ModelTexture>& textures) {
+    double sum[3] = {0.0, 0.0, 0.0}, wsum = 0.0;
+    size_t totalTris = 0;
+    for (const ModelPrimitive& p : primitives_) totalTris += p.indexCount / 3;
+    const size_t stride = std::max<size_t>(1, totalTris / 4096);
+    size_t counter = 0;
+    for (const ModelPrimitive& p : primitives_) {
+        if (p.firstIndex >= indices.size()) continue;
+        const size_t count = std::min<size_t>(p.indexCount, indices.size() - p.firstIndex);
+        const ModelMaterial* mat =
+            (p.material >= 0 && (size_t)p.material < materials_.size()) ? &materials_[(size_t)p.material] : nullptr;
+        if (mat && mat->transmissionFactor > 0.5f) { counter += count / 3; continue; }
+        const ModelTexture* tex = nullptr;
+        if (mat && mat->baseColorTex >= 0 && (size_t)mat->baseColorTex < textures.size() &&
+            !textures[(size_t)mat->baseColorTex].rgba.empty())
+            tex = &textures[(size_t)mat->baseColorTex];
+        const float* M = p.modelMatrix;
+        for (size_t t = 0; t + 2 < count; t += 3, ++counter) {
+            if (counter % stride) continue;
+            const uint32_t i0 = indices[p.firstIndex + t], i1 = indices[p.firstIndex + t + 1],
+                           i2 = indices[p.firstIndex + t + 2];
+            if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
+            const ModelVertex &a = verts[i0], &b = verts[i1], &c = verts[i2];
+            // Area in the primitive's placed space (the 3x3 of its model matrix).
+            float e1[3], e2[3];
+            for (int k = 0; k < 3; ++k) {
+                const float d1[3] = {b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]};
+                const float d2[3] = {c.pos[0] - a.pos[0], c.pos[1] - a.pos[1], c.pos[2] - a.pos[2]};
+                e1[k] = M[k] * d1[0] + M[4 + k] * d1[1] + M[8 + k] * d1[2];
+                e2[k] = M[k] * d2[0] + M[4 + k] * d2[1] + M[8 + k] * d2[2];
+            }
+            const float cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2],
+                        cz = e1[0] * e2[1] - e1[1] * e2[0];
+            const float area = 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+            if (!(area > 0.0f)) continue;
+            float rgb[3] = {1.0f, 1.0f, 1.0f}, alpha = 1.0f;
+            if (mat) {
+                rgb[0] = mat->baseColorFactor[0]; rgb[1] = mat->baseColorFactor[1];
+                rgb[2] = mat->baseColorFactor[2]; alpha = mat->baseColorFactor[3];
+            }
+            if (tex) {
+                float u = (a.uv[0] + b.uv[0] + c.uv[0]) / 3.0f, v = (a.uv[1] + b.uv[1] + c.uv[1]) / 3.0f;
+                const ModelMaterial::UvTransform& x = mat->uvXf[MTS_BASE_COLOR];
+                u = u * x.scale[0] + x.offset[0];
+                v = v * x.scale[1] + x.offset[1];
+                u -= std::floor(u); v -= std::floor(v);
+                const int px = std::min(tex->width - 1, std::max(0, (int)(u * (float)tex->width)));
+                const int py = std::min(tex->height - 1, std::max(0, (int)(v * (float)tex->height)));
+                const uint8_t* q = &tex->rgba[((size_t)py * (size_t)tex->width + (size_t)px) * 4];
+                rgb[0] *= bdSrgbToLinear(q[0] / 255.0f);
+                rgb[1] *= bdSrgbToLinear(q[1] / 255.0f);
+                rgb[2] *= bdSrgbToLinear(q[2] / 255.0f);
+                alpha *= q[3] / 255.0f;
+            }
+            if (alpha < 0.1f) continue;
+            for (int k = 0; k < 3; ++k) sum[k] += (double)area * (double)bdClamp(rgb[k], 0.0f, 1.0f);
+            wsum += area;
+        }
+    }
+    float lab[3] = {0.45f, 0.0f, 0.0f};   // nothing sampled: a neutral mid-dark wall
+    float modelL = 0.0f, modelC = 0.0f;
+    if (wsum > 0.0) {
+        const float avg[3] = {(float)(sum[0] / wsum), (float)(sum[1] / wsum), (float)(sum[2] / wsum)};
+        float m[3];
+        bdLinearToOklab(avg, m);
+        modelL = m[0];
+        modelC = std::sqrt(m[1] * m[1] + m[2] * m[2]);
+        // Lightness: a mid-dark band, never black (crosstalk ghosts must land on
+        // a lit surround) and never bright (the model is the subject), and at
+        // least 0.10 away from the model's own average so the silhouette reads.
+        const float L = modelL >= 0.45f ? bdClamp(0.55f * modelL, 0.36f, modelL - 0.10f)
+                                        : bdClamp(modelL + 0.15f, 0.42f, 0.55f);
+        // Chroma: about a third of the model's, capped; a near-grey model gets a grey wall.
+        const float C = modelC < 0.02f ? 0.0f : std::min(0.35f * modelC, 0.04f);
+        const float k = modelC > 1.0e-6f ? C / modelC : 0.0f;
+        lab[0] = L; lab[1] = m[1] * k; lab[2] = m[2] * k;
+    }
+    // Ease from whatever is on screen now (a model switch must not pop).
+    const double now = bdNowS();
+    float cur[3];
+    float e = 1.0f;
+    if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((now - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
+    for (int k = 0; k < 3; ++k) cur[k] = backdropLabFrom_[k] + (backdropLabTo_[k] - backdropLabFrom_[k]) * e;
+    std::memcpy(backdropLabFrom_, cur, sizeof(cur));
+    std::memcpy(backdropLabTo_, lab, sizeof(lab));
+    backdropEaseStartS_ = now;
+    MV_LOG("Backdrop: %s - model average L=%.2f C=%.3f -> wall L=%.2f a=%.3f b=%.3f (rest depth %.2f vH, contrast %.0f%%)\n",
+           backdropMode_ == BackdropMode::Wall ? "wall" : "sky", modelL, modelC, lab[0], lab[1], lab[2],
+           backdropRestDepthVH_, backdropContrast_ * 100.0f);
+}
+
+// Per-view wall parameters. The wall is the plane z = -d in the locate space
+// (the display plane is z = 0 under the fixed rig), so each view intersects it
+// with its own rays and gets physically correct disparity and head parallax.
+// It is never depth tested, so it cannot cut or z-fight the model.
+void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewProj[16]) {
+    ub.backdrop[0] = 0.0f;
+    if (backdropMode_ != BackdropMode::Wall || !turntableGeometry() || envIsHdri_ || !hasBBox_) return;
+    // The canvas on the display plane: unproject the top and bottom centre of
+    // the view and intersect z = 0. Its height is the display height (vH) in
+    // locate units; every view sees the same rectangle.
+    const glm::mat4 ivp = glm::make_mat4(invViewProj);
+    float hit[2][2];
+    for (int i = 0; i < 2; ++i) {
+        const float ny = i == 0 ? 1.0f : -1.0f;
+        glm::vec4 p0 = ivp * glm::vec4(0.0f, ny, 0.25f, 1.0f), p1 = ivp * glm::vec4(0.0f, ny, 0.75f, 1.0f);
+        if (std::fabs(p0.w) < 1.0e-12f || std::fabs(p1.w) < 1.0e-12f) return;
+        const glm::vec3 a = glm::vec3(p0) / p0.w, b = glm::vec3(p1) / p1.w;
+        const float dz = b.z - a.z;
+        if (std::fabs(dz) < 1.0e-12f) return;
+        const float t = -a.z / dz;
+        hit[i][0] = a.x + (b.x - a.x) * t;
+        hit[i][1] = a.y + (b.y - a.y) * t;
+    }
+    const float vH = std::fabs(hit[0][1] - hit[1][1]);
+    if (!(vH > 1.0e-6f) || !std::isfinite(vH)) return;
+
+    // How far behind the glass the model can reach at this zoom, whatever way
+    // it is turned: its bounding sphere, swung about the locate origin.
+    const float* S = sceneXf_;
+    const float sf = std::sqrt(S[0] * S[0] + S[1] * S[1] + S[2] * S[2]);
+    const float bc[3] = {0.5f * (bboxMin_[0] + bboxMax_[0]), 0.5f * (bboxMin_[1] + bboxMax_[1]),
+                         0.5f * (bboxMin_[2] + bboxMax_[2])};
+    const float hd[3] = {0.5f * (bboxMax_[0] - bboxMin_[0]), 0.5f * (bboxMax_[1] - bboxMin_[1]),
+                         0.5f * (bboxMax_[2] - bboxMin_[2])};
+    const float cl[3] = {S[0] * bc[0] + S[4] * bc[1] + S[8] * bc[2] + S[12],
+                         S[1] * bc[0] + S[5] * bc[1] + S[9] * bc[2] + S[13],
+                         S[2] * bc[0] + S[6] * bc[1] + S[10] * bc[2] + S[14]};
+    const float rear = (std::sqrt(cl[0] * cl[0] + cl[1] * cl[1] + cl[2] * cl[2]) +
+                        sf * std::sqrt(hd[0] * hd[0] + hd[1] * hd[1] + hd[2] * hd[2])) / vH;
+    // The wall rests at its rest depth and only recedes when a zoomed-in model
+    // would reach it; past 2 display heights it stops, and before the model
+    // could get there its structure has faded to a plain gradient, so there is
+    // no disparity signal left to conflict with.
+    const float dVH = bdClamp(rear / 0.85f, backdropRestDepthVH_, 2.0f);
+    const float ft = bdClamp((rear - 1.2f) / 0.8f, 0.0f, 1.0f);
+    const float fade = 1.0f - ft * ft * (3.0f - 2.0f * ft);
+    // Feature period grows with depth (about 6x the disparity there), so a
+    // crosstalk ghost falls inside a feature and reads as slight softening.
+    const float period = 0.6f * dVH * vH;
+    const float sigma = 0.9f * vH;
+
+    float e = 1.0f;
+    if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((bdNowS() - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
+    const float es = e * e * (3.0f - 2.0f * e);
+    ub.backdrop[0] = 1.0f;
+    ub.backdrop[1] = dVH * vH;
+    ub.backdrop[2] = 1.0f / period;
+    ub.backdrop[3] = backdropContrast_ * fade;
+    for (int k = 0; k < 3; ++k)
+        ub.backdropTint[k] = backdropLabFrom_[k] + (backdropLabTo_[k] - backdropLabFrom_[k]) * es;
+    ub.backdropTint[3] = 1.0f / (2.0f * sigma * sigma);
+    ub.backdropCentre[0] = 0.5f * (hit[0][0] + hit[1][0]);
+    ub.backdropCentre[1] = 0.5f * (hit[0][1] + hit[1][1]);
+}
+
 void ModelRenderer::setSceneTransform(const float m[16]) {
     std::memcpy(sceneXf_, m, sizeof(sceneXf_));
     const glm::mat4 inv = glm::inverse(glm::make_mat4(m));
@@ -2336,6 +2529,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     // inverse(viewProj) for the skybox per-pixel ray reconstruction.
     glm::mat4 ivp = glm::inverse(glm::make_mat4(ub.viewProj));
     std::memcpy(ub.invViewProj, glm::value_ptr(ivp), 16 * sizeof(float));
+    fillBackdropUniforms(ub, ub.invViewProj);
 
     // View matrix with the Z row negated → positive Z = forward (matches
     // gs_renderer / the eye_display.z forward distance), used by the shader's

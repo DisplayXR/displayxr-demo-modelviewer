@@ -117,6 +117,19 @@ struct ModelRenderer {
     // A model that carries lights selects it on load; one that does not leaves
     // it for Sky. It is in the L cycle only while such a model is loaded.
     enum class LightingMode { Sky = 0, Studio = 1, NoLights = 2, Room = 3, Scene = 4 };
+
+    // ── Backdrop (docs/backdrop.md) ──────────────────────────────────────────
+    // What the opaque background is. Wall = a soft, display-fixed wall a little
+    // behind the glass, tinted from the model's average colour: it gives the
+    // model a room to stand in and a lit, low-contrast surround. Sky = the
+    // blurred environment at infinity (the look before the wall existed).
+    // There is deliberately no "off": the background is never black.
+    // The wall is drawn only where it has a meaning: opaque mode, a scene
+    // transform set (turntable legs), no loaded HDRI, not LightingMode::Scene.
+    // Everywhere else the sky is drawn, as before.
+    enum class BackdropMode { Wall = 0, Sky = 1 };
+    void         setBackdropMode(BackdropMode m) { backdropMode_ = m; }
+    BackdropMode backdropMode() const { return backdropMode_; }
     void         setLightingMode(LightingMode m);
     LightingMode lightingMode() const { return lightingMode_; }
     const char*  lightingModeName() const;
@@ -468,6 +481,12 @@ private:
         float sceneInfo[4];   // x = light count, y = Scene on, z = ambient scale,
                               // w = calibration: renderer radiance per unit of J/d^2
         float sceneLights[MV_MAX_SCENE_LIGHTS * MV_SCENE_LIGHT_VEC4S * 4];
+        // ── Backdrop wall (skybox.frag only; docs/backdrop.md). World = the
+        // locate space, where the display plane is z = 0.
+        float backdrop[4];       // x = 1 wall / 0 sky, y = wall depth behind the glass,
+                                 // z = 1 / mottle feature period, w = mottle amplitude
+        float backdropTint[4];   // OKLab L, a, b of the light pool's centre; w = 1 / (2 sigma^2)
+        float backdropCentre[4]; // xy = centre of the canvas on the display plane; zw unused
     };
 
     bool createRenderTargets();
@@ -981,6 +1000,20 @@ private:
     dxr::RobustFrame robustFrame_;
     void computeSurfaceStats(const std::vector<ModelVertex>& verts,
                              const std::vector<uint32_t>& indices);
+
+    // Backdrop wall state. The palette is computed at load from the model's
+    // area-weighted average base colour (computeBackdropPalette) and eased in
+    // over a model switch.
+    BackdropMode backdropMode_ = BackdropMode::Wall;
+    float backdropRestDepthVH_ = 1.0f;   // DXR_MODELVIEWER_BACKDROP_DEPTH (display heights)
+    float backdropContrast_ = 0.06f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
+    float backdropLabFrom_[3] = {0.45f, 0.0f, 0.0f};
+    float backdropLabTo_[3] = {0.45f, 0.0f, 0.0f};
+    double backdropEaseStartS_ = -1.0;   // steady-clock seconds; < 0 = settled
+    void computeBackdropPalette(const std::vector<ModelVertex>& verts,
+                                const std::vector<uint32_t>& indices,
+                                const std::vector<ModelTexture>& textures);
+    void fillBackdropUniforms(UniformBlock& ub, const float invViewProj[16]);
 
     // CPU ray cast (depth-aware cursor). Built in finalizeModel; its cluster
     // transforms follow primitives_[].modelMatrix and a CPU copy of the joint

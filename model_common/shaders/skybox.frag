@@ -7,9 +7,19 @@
 // the display's zero-disparity plane, where sharp high-contrast features (the
 // sun disk, hard gradients) cause lightfield cross-talk / ghosting. A soft sky
 // stays comfortable. Drawn (opaque mode only) behind the model, depth off.
+//
+// BACKDROP WALL (ubo.backdrop.x = 1, docs/backdrop.md). Instead of the sky, the
+// same fullscreen triangle draws a soft wall a little behind the glass: each
+// pixel's view ray is intersected with the plane z = -depth of the locate space
+// (display plane = z 0), so every view sees the wall from its own position and
+// it has real depth and head parallax. It is a light pool plus low-contrast,
+// low-frequency, APERIODIC mottle (a regular pattern would give false matches
+// between views), tinted from the model's average colour. Never depth tested,
+// so it cannot conflict with the model.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "tonemap.glsl"
+#include "scene_lights.glsl"
 
 layout(location = 0) in vec2 inUV;   // NDC [-1,1]
 
@@ -30,6 +40,11 @@ layout(set = 0, binding = 0) uniform UBO {
     vec4 hemiSky;
     vec4 hemiGround;
     vec4 sceneInfo;    // y = Scene mode on, z = the ambient scale pbr.frag dims the sky IBL by
+    vec4 sceneLights[MV_MAX_SCENE_LIGHTS * MV_SCENE_LIGHT_VEC4S];   // (unused here)
+    vec4 backdrop;       // x = 1 wall / 0 sky, y = wall depth behind the glass,
+                         // z = 1 / mottle feature period, w = mottle amplitude
+    vec4 backdropTint;   // OKLab L, a, b of the pool centre; w = 1 / (2 sigma^2)
+    vec4 backdropCentre; // xy = centre of the canvas on the display plane
 } ubo;
 layout(set = 2, binding = 1) uniform samplerCube prefilteredMap;
 
@@ -49,9 +64,58 @@ vec3 linearToSrgb(vec3 c) {
     return mix(hi, lo, vec3(lessThan(c, vec3(0.0031308))));
 }
 
+float bdHash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+// Smooth value noise in [-1, 1], quintic interpolation (no visible lattice).
+float bdNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = bdHash(i), b = bdHash(i + vec2(1.0, 0.0));
+    float c = bdHash(i + vec2(0.0, 1.0)), d = bdHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+vec3 bdOklabToLinear(vec3 lab) {
+    float l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    return vec3( 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+
+void backdropWall(vec3 world) {
+    vec3 cam = ubo.cameraPos.xyz;
+    vec3 ray = world - cam;
+    float pool = 0.75;
+    float mottle = 0.0;
+    if (ray.z < -1.0e-6) {
+        vec2 hit = cam.xy + ray.xy * ((-ubo.backdrop.y - cam.z) / ray.z) - ubo.backdropCentre.xy;
+        // Light pool behind the model: corners fall to 75% of the centre's lightness.
+        pool = 0.75 + 0.25 * exp(-dot(hit, hit) * ubo.backdropTint.w);
+        vec2 q = hit * ubo.backdrop.z;
+        mottle = 0.65 * bdNoise(q + vec2(11.3, 4.7)) + 0.35 * bdNoise(q / 2.3 + vec2(-3.1, 8.9));
+    }
+    vec3 lab = vec3(ubo.backdropTint.x * pool * (1.0 + ubo.backdrop.w * mottle), ubo.backdropTint.yz * pool);
+    // An authored DISPLAY colour: it does not go through the scene's tone curve.
+    vec3 lin = clamp(bdOklabToLinear(lab), 0.0, 1.0);
+    // One-code triangular dither against banding: the 8-bit intermediate holds
+    // LINEAR values under an sRGB swapchain, where this dark gradient has few codes.
+    float n = (bdHash(gl_FragCoord.xy) + bdHash(gl_FragCoord.xy + 17.0) - 1.0) / 255.0;
+    vec3 color = ubo.cameraPos.w > 0.5 ? linearToSrgb(lin) : lin;
+    outColor = vec4(color + n, 1.0);
+    // Scene-linear twin, so transmissive surfaces refract the wall: the value
+    // that the exposure brings back to the wall's display colour.
+    outSceneLinear = vec4(lin / max(ubo.tone.x, 1.0e-4), 1.0);
+}
+
 void main() {
     vec4 farp = ubo.invViewProj * vec4(inUV, 1.0, 1.0);
     vec3 world = farp.xyz / farp.w;
+    if (ubo.backdrop.x > 0.5) { backdropWall(world); return; }
     vec3 dir = normalize(world - ubo.cameraPos.xyz);
     // Blur the background: sample well up the roughness-mip chain.
     float lod = float(textureQueryLevels(prefilteredMap) - 1) * 0.6;
