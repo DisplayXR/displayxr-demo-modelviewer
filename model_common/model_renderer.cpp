@@ -2433,8 +2433,8 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
         // and no model gets a dark one. This is the pool's centre; the shader
         // lets it fall off towards the corners.
         const float L = bdClamp(0.92f * modelL, 0.50f, 0.82f);
-        // Chroma: most of the model's own hue, capped; a near-grey model gets a grey wall.
-        const float C = modelC < 0.02f ? 0.0f : std::min(0.7f * modelC, 0.07f);
+        // Chroma: nearly all of the model's own (the Leia tint), capped; a near-grey model gets a grey wall.
+        const float C = modelC < 0.02f ? 0.0f : std::min(0.9f * modelC, 0.10f);
         const float k = modelC > 1.0e-6f ? C / modelC : 0.0f;
         lab[0] = L; lab[1] = m[1] * k; lab[2] = m[2] * k;
     }
@@ -2501,7 +2501,7 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
     // Feature period grows with depth (about 6x the disparity there), so a
     // crosstalk ghost falls inside a feature and reads as slight softening.
     const float period = 0.6f * dVH * vH;
-    const float sigma = 0.6f * vH;
+    const float sigma = 0.7f * vH;
 
     float e = 1.0f;
     if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((bdNowS() - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);

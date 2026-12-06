@@ -90,19 +90,18 @@ vec3 bdOklabToLinear(vec3 lab) {
 void backdropWall(vec3 world) {
     vec3 cam = ubo.cameraPos.xyz;
     vec3 ray = world - cam;
-    float pool = 0.6;
+    float pool = 0.35;
     float mottle = 0.0;
     if (ray.z < -1.0e-6) {
         vec2 hit = cam.xy + ray.xy * ((-ubo.backdrop.y - cam.z) / ray.z) - ubo.backdropCentre.xy;
         // Light pool behind the model (the Leia viewer's radial glow): the
-        // corners fall to 60% of the centre's lightness.
-        pool = 0.6 + 0.4 * exp(-dot(hit, hit) * ubo.backdropTint.w);
+        // one smooth spot, falling to 35% of the centre's lightness far out.
+        pool = 0.35 + 0.65 * exp(-dot(hit, hit) * ubo.backdropTint.w);
         vec2 q = hit * ubo.backdrop.z;
-        // Three octaves fixed to the wall: broad clouds, mid mottle, and a fine
-        // grain. The grain is what gives the eyes something to fuse at the
-        // wall's depth; it is low amplitude, so its own ghost is not visible.
-        mottle = 0.45 * bdNoise(q + vec2(11.3, 4.7)) + 0.25 * bdNoise(q / 2.3 + vec2(-3.1, 8.9))
-               + 0.30 * bdNoise(q * 7.0 + vec2(5.9, -2.3));
+        // Fine grain only, fixed to the wall (the Leia viewer's film grain): it
+        // gives the eyes something to fuse at the wall's depth without drawing
+        // shapes. No broad octaves: those read as grey blobs behind the model.
+        mottle = 0.6 * bdNoise(q * 9.0 + vec2(11.3, 4.7)) + 0.4 * bdNoise(q * 23.0 + vec2(-3.1, 8.9));
     }
     vec3 lab = vec3(ubo.backdropTint.x * pool * (1.0 + ubo.backdrop.w * mottle), ubo.backdropTint.yz * pool);
     // An authored DISPLAY colour: it does not go through the scene's tone curve.
