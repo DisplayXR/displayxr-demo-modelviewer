@@ -2419,7 +2419,7 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
             wsum += area;
         }
     }
-    float lab[3] = {0.45f, 0.0f, 0.0f};   // nothing sampled: a neutral mid-dark wall
+    float lab[3] = {0.60f, 0.0f, 0.0f};   // nothing sampled: a neutral mid-grey wall
     float modelL = 0.0f, modelC = 0.0f;
     if (wsum > 0.0) {
         const float avg[3] = {(float)(sum[0] / wsum), (float)(sum[1] / wsum), (float)(sum[2] / wsum)};
@@ -2427,13 +2427,14 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
         bdLinearToOklab(avg, m);
         modelL = m[0];
         modelC = std::sqrt(m[1] * m[1] + m[2] * m[2]);
-        // Lightness: a mid-dark band, never black (crosstalk ghosts must land on
-        // a lit surround) and never bright (the model is the subject), and at
-        // least 0.10 away from the model's own average so the silhouette reads.
-        const float L = modelL >= 0.45f ? bdClamp(0.55f * modelL, 0.36f, modelL - 0.10f)
-                                        : bdClamp(modelL + 0.15f, 0.42f, 0.55f);
-        // Chroma: about a third of the model's, capped; a near-grey model gets a grey wall.
-        const float C = modelC < 0.02f ? 0.0f : std::min(0.35f * modelC, 0.04f);
+        // Lightness FOLLOWS the model (the Leia viewer's rule: tint = the model's
+        // average colour). Crosstalk shows as a ghost wherever the model and its
+        // surround differ a lot in brightness, so a light model gets a light wall
+        // and no model gets a dark one. This is the pool's centre; the shader
+        // lets it fall off towards the corners.
+        const float L = bdClamp(0.92f * modelL, 0.50f, 0.82f);
+        // Chroma: most of the model's own hue, capped; a near-grey model gets a grey wall.
+        const float C = modelC < 0.02f ? 0.0f : std::min(0.7f * modelC, 0.07f);
         const float k = modelC > 1.0e-6f ? C / modelC : 0.0f;
         lab[0] = L; lab[1] = m[1] * k; lab[2] = m[2] * k;
     }
@@ -2500,7 +2501,7 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
     // Feature period grows with depth (about 6x the disparity there), so a
     // crosstalk ghost falls inside a feature and reads as slight softening.
     const float period = 0.6f * dVH * vH;
-    const float sigma = 0.9f * vH;
+    const float sigma = 0.6f * vH;
 
     float e = 1.0f;
     if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((bdNowS() - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
