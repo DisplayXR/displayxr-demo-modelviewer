@@ -2,7 +2,18 @@
 
 The Model Viewer's Android leg opens models from an in-app browser: a full-window
 grid of the bundled samples, with "Other files..." for the system picker. It is the
-media player's browser, copied and trimmed.
+media player's browser, trimmed.
+
+## `displayxr::browser`: the shared part
+
+The parts that are not about one kind of content (the item and provider types, the
+library, the grid layout, touch scrolling with fling, the thumbnail slots) come from
+displayxr-common's content browser, `displayxr::browser` (`common/browser/`, namespace
+`dxr::browser`; see that repo's README, "Content browser"). It draws nothing:
+`GridView` says which tiles are on screen and where, `ThumbnailFeeder` hands each
+thumbnail to an upload callback, and this app paints with Dear ImGui into its own
+Vulkan atlas. `android/src/main/cpp/CMakeLists.txt` pins displayxr-common and links
+the target.
 
 ## `from_mediaplayer/`: verbatim copies, do not edit
 
@@ -24,11 +35,7 @@ done
 
 | File | What it does |
 |---|---|
-| `browser/MediaItem.h`, `browser/MediaProvider.h` | one item, and the interface a source implements |
-| `browser/MediaLibrary.{h,cpp}` | the items under declared sources, in order |
-| `browser/BrowserLayout.{h,cpp}` | the column rule and the grid layout |
-| `browser/TouchScroller.{h,cpp}` | drag, fling and tap under a finger |
-| `browser/ThumbnailAtlas.{h,cpp}`, `browser/ThumbnailCache.{h,cpp}` | thumbnails in one Vulkan atlas, LRU slots |
+| `browser/ThumbnailAtlas.{h,cpp}` | thumbnails in one Vulkan atlas, registered as ImGui textures |
 | `ui/ImGuiLayer.{h,cpp}` | Dear ImGui rendered into an OpenXR HUD swapchain, touch through `PushPointer` |
 | `ui/Icons.{h,cpp}`, `ui/UiText.{h,cpp}`, `ui/UiScale.h` | hand-drawn icons, text fitting, dp and UI scale |
 | `ColorPolicy.h`, `Log.h` | swapchain format helpers, the log interface |
@@ -42,18 +49,19 @@ The Inter SemiBold UI font (OFL-1.1) is copied from the player's
 
 | Shim | Stands in for | Why |
 |---|---|---|
-| `shim/media/MediaSource.h` | the player's `src/media/MediaSource.h` | `MediaLibrary.cpp` asks it which files open; here, `.glb` and `.gltf` |
 | `shim/ui/TransportUI.h` + `shim/transport_ui_shim.cpp` | the player's `src/ui/TransportUI.{h,cpp}` | `ImGuiLayer.cpp` and `Icons.cpp` use its style and type scale only; the bodies are the player's |
 | `shim/log_android.cpp` | the player's Android log implementation | `mp::Log` to logcat |
 
 ## The model viewer's own files
 
-- `sample_provider.{h,cpp}`: the one source, "Samples", a `MediaProvider` over the
+- `sample_provider.{h,cpp}`: the one source, "Samples", a `dxr::browser::ContentProvider` over the
   models in the APK's assets and their committed thumbnails (`assets/thumbs/*.png`,
   512 px, rendered headless in Blender by `scripts/sample_thumbs/`).
 - `model_browser.{h,cpp}`: the grid view, a trimmed copy of the player's touch
-  `MediaBrowser`: top bar with Back, the source name and "Other files...", the grid,
-  and a footer with the models' licences.
+  `MediaBrowser`: top bar with Back, the source name and "Other files...", the grid
+  (a `dxr::browser::GridView` fed by a `ThumbnailFeeder`), and a footer with the
+  models' licences. Which files open (`.glb`, `.gltf`) is its `Library::SetSupported`
+  callback.
 - `browser_hud.{h,cpp}`: the HUD swapchain and layer, its command buffers, the JNI
   facing calls, and the flat-mode borrow while the browser shows.
 

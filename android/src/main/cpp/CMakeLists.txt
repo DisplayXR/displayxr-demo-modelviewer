@@ -46,27 +46,43 @@ FetchContent_Declare(stb
     GIT_TAG        master)
 FetchContent_MakeAvailable(stb)
 
-# ── displayxr-common (header-only rules: dxr_view_config.h) ───────────────
+# ── displayxr-common (header-only rules: dxr_view_config.h; displayxr::browser) ──
 # DxrSelectViewConfigType + DxrAliasInactiveViews (runtime #1486 / ADR-041)
 # come from displayxr-common — the ONE shared implementation every leg uses.
-# Sources only: don't run its CMake (the STATIC lib carries desktop platform
-# sources); the header-only common/ dir is appended LAST to the include path
-# so no local header is shadowed.
+# The header-only common/ dir is appended LAST to the include path so no local
+# header is shadowed. Its CMake runs only for displayxr::browser (below), with
+# the OpenXR-typed targets and the tests switched off.
+#
+# Pinned to a commit, not a tag: displayxr::browser is displayxr-common#98
+# (feat/browser-module), not tagged yet. Move this to v2.38.0 once it is tagged
+# (and put GIT_SHALLOW TRUE back: a shallow clone needs a tag or branch name).
+# >= v2.38.0: displayxr::browser; >= v2.37.0: mode_table.h live table + worst
+# case (ADR-066); >= v2.35.0: robust_frame.h (#92).
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    GIT_TAG        v2.37.0   # >= v2.37.0: mode_table.h live table + worst case (ADR-066); >= v2.35.0: robust_frame.h (#92)
-    GIT_SHALLOW    TRUE)
+    GIT_TAG        a25cdf221958d8969ba36928e196edee6c76e5c0)  # -> v2.38.0 once tagged
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
 endif()
 
+# displayxr::browser: the content browser shared by the viewers (item, provider,
+# library, grid view, touch scrolling, thumbnail slots). Pure C++17, no UI
+# library, no graphics API, no OpenXR. EXCLUDE_FROM_ALL: only what the app
+# links is built; with DISPLAYXR_BUILD_MATH_OPENXR off the project fetches
+# nothing and defines no OpenXR-typed target.
+set(DISPLAYXR_BUILD_MATH_OPENXR OFF)
+set(DISPLAYXR_COMMON_BUILD_TESTS OFF)
+add_subdirectory(${displayxr_common_rules_SOURCE_DIR} ${displayxr_common_rules_BINARY_DIR} EXCLUDE_FROM_ALL)
+
 # ── In-app model browser (browser/) ────────────────────────────────────────
 # Dear ImGui at the media player's tag, Vulkan backend only: no platform backend,
 # touch is fed through ImGuiLayer::PushPointer (the runtime's overlay covers the
 # window, so the NativeActivity input queue never sees a touch). The browser's
-# generic pieces are copied verbatim from the player under browser/from_mediaplayer/
-# (see browser/README.md); browser/shim/ supplies the few player headers they include.
+# generic pieces (library, grid, scrolling, thumbnail slots) are displayxr::browser
+# from displayxr-common; the player's drawing pieces (ImGui layer, icons, text, the
+# Vulkan thumbnail atlas) are copied verbatim under browser/from_mediaplayer/ (see
+# browser/README.md); browser/shim/ supplies the few player headers they include.
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG        v1.91.5
@@ -95,11 +111,7 @@ set(MV_BROWSER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/browser")
 set(MV_FROM_PLAYER "${MV_BROWSER_DIR}/from_mediaplayer")
 set(MV_BROWSER_SOURCES
     # Verbatim from the media player (do not edit; see browser/README.md).
-    ${MV_FROM_PLAYER}/browser/BrowserLayout.cpp
-    ${MV_FROM_PLAYER}/browser/MediaLibrary.cpp
     ${MV_FROM_PLAYER}/browser/ThumbnailAtlas.cpp
-    ${MV_FROM_PLAYER}/browser/ThumbnailCache.cpp
-    ${MV_FROM_PLAYER}/browser/TouchScroller.cpp
     ${MV_FROM_PLAYER}/ui/Icons.cpp
     ${MV_FROM_PLAYER}/ui/ImGuiLayer.cpp
     ${MV_FROM_PLAYER}/ui/UiText.cpp
@@ -176,8 +188,8 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${stb_SOURCE_DIR}                           # stb_truetype.h (button bar)
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
     ${MV_BROWSER_DIR}                           # browser_hud.h, model_browser.h, sample_provider.h
-    ${MV_FROM_PLAYER}                           # the player's copies: "browser/...", "ui/...", "Log.h"
-    ${MV_BROWSER_DIR}/shim                      # "media/MediaSource.h", "ui/TransportUI.h"
+    ${MV_FROM_PLAYER}                           # the player's copies: "browser/ThumbnailAtlas.h", "ui/...", "Log.h"
+    ${MV_BROWSER_DIR}/shim                      # "ui/TransportUI.h"
     ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends  # Dear ImGui + the Vulkan backend
     ${MV_UI_FONT_INCLUDE_DIR}                   # ui_font.h
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
@@ -189,6 +201,7 @@ set_target_properties(model_viewer_vk_android PROPERTIES
     LINK_FLAGS "-u ANativeActivity_onCreate")
 
 target_link_libraries(model_viewer_vk_android
+    displayxr::browser                          # "browser/<file>.h" (displayxr-common)
     native_app_glue
     OpenXR::openxr_loader
     vulkan

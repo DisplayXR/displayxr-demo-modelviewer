@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // ModelBrowser: the in-app model browser's view — a trimmed copy of the media player's
-// touch grid (src/browser/MediaBrowser.cpp in displayxr-demo-mediaplayer), built on the
-// player's generic pieces copied verbatim under from_mediaplayer/ (MediaLibrary,
-// GridLayout, TouchScroller, ThumbnailAtlas, ThumbnailCache, Icons, UiText).
+// touch grid (src/browser/MediaBrowser.cpp in displayxr-demo-mediaplayer). The generic
+// parts come from displayxr-common's shared content browser, displayxr::browser
+// (Library, GridView = layout + scroll + hit testing, ThumbnailFeeder = the thumbnail
+// slots); what draws them is the player's, copied under from_mediaplayer/
+// (ThumbnailAtlas, Icons, UiText) and Dear ImGui.
 //
 // What it keeps from the player: an opaque full-window page, a top bar with Back and
 // the source's name, square tiles in a grid that scrolls and flings under a finger,
@@ -15,11 +17,10 @@
 // Render thread only, between ImGuiLayer::BeginFrame and ImGuiLayer::RenderToHud.
 #pragma once
 
-#include "browser/MediaLibrary.h"
-#include "browser/BrowserLayout.h"
+#include "browser/grid_view.h"
+#include "browser/library.h"
+#include "browser/thumbnail_feeder.h"
 #include "browser/ThumbnailAtlas.h"
-#include "browser/ThumbnailCache.h"
-#include "browser/TouchScroller.h"
 
 #include <vulkan/vulkan.h>
 
@@ -54,21 +55,17 @@ public:
 private:
 	enum class Target { None, Grid, Back, OtherFiles };
 
-	void PumpThumbnails(size_t first, size_t end);
-
 	SampleProvider *provider_ = nullptr;
 	std::string credits_;
-	mp::browser::MediaLibrary library_;
-	mp::browser::GridLayout grid_;
-	mp::browser::TouchScroller scroller_;
+	dxr::browser::Library library_;
+	dxr::browser::GridView grid_;
+	dxr::browser::ThumbnailFeeder feeder_;
 	mp::browser::ThumbnailAtlas atlas_;
-	mp::browser::ThumbnailCache cache_;
-	std::vector<size_t> shown_;     // the source's items, in order (indices into the library)
-	std::vector<int64_t> asked_;    // items the provider had no thumbnail for: not asked again
+	std::vector<size_t> shown_;  // the source's items, in order (indices into the library)
+	std::vector<dxr::browser::VisibleTile> tiles_;
+	std::vector<int64_t> visibleIds_;
 	bool wasDown_ = false;
 	Target pressed_ = Target::None;
-	float pressX_ = 0.0f, pressY_ = 0.0f;
-	long pressedTile_ = -1;  // the tile under a grid press, -1 none
 	bool ready_ = false;
 };
 

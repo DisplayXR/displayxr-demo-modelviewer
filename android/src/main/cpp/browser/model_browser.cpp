@@ -13,6 +13,7 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace mvbrowser {
@@ -46,11 +47,14 @@ struct FontScope {
 
 bool Inside(float x, float y, ImVec2 a, ImVec2 b) { return x >= a.x && y >= a.y && x < b.x && y < b.y; }
 
-// The tile's caption: the model's title, without the file extension.
-std::string TitleOf(const SampleProvider *provider, const mp::browser::MediaItem &item)
+// The formats the Android leg loads: .glb and .gltf, any case (see CMakeLists.txt).
+bool Opens(const dxr::browser::Item &item)
 {
-	const SampleModel *m = provider ? provider->Model(item.id) : nullptr;
-	return m ? m->title : item.name;
+	const size_t dot = item.name.rfind('.');
+	if (dot == std::string::npos) return false;
+	std::string ext = item.name.substr(dot + 1);
+	for (char &c : ext) c = (char)std::tolower((unsigned char)c);
+	return ext == "glb" || ext == "gltf";
 }
 
 } // namespace
@@ -65,14 +69,14 @@ ModelBrowser::Init(VkPhysicalDevice physicalDevice, VkDevice device, uint32_t fr
 		LOG_ERROR("browser: thumbnail atlas init failed");
 		return false;
 	}
-	cache_.Reset(kSlots);
-	mp::browser::Source samples;
-	samples.kind = mp::browser::SourceKind::All;
+	feeder_.Reset(kSlots);
+	dxr::browser::Source samples;
 	samples.name = "Samples";
 	samples.bit = 0;
-	samples.mode = mp::browser::SourceMode::Flat;
+	samples.mode = dxr::browser::SourceMode::Flat;
 	samples.byOrder = true;
 	library_.SetSources({samples});
+	library_.SetSupported(Opens);
 	ready_ = true;
 	Reset();
 	return true;
@@ -89,46 +93,18 @@ ModelBrowser::Shutdown()
 void
 ModelBrowser::Reset()
 {
-	scroller_.SetOffset(0.0f);
+	grid_.Cancel();
+	grid_.SetOffset(0.0f);
 	pressed_ = Target::None;
 	wasDown_ = false;
 	if (provider_ == nullptr) return;
 	provider_->Refresh();
-	std::vector<mp::browser::MediaItem> items;
+	std::vector<dxr::browser::Item> items;
 	if (provider_->TakeItems(items)) {
 		library_.SetItems(std::move(items));
 		shown_ = library_.Sources().empty()
 		             ? std::vector<size_t>()
-		             : library_.Query(library_.Sources()[0], mp::browser::ViewOptions());
-	}
-}
-
-void
-ModelBrowser::PumpThumbnails(size_t first, size_t end)
-{
-	std::vector<mp::browser::ThumbnailRequest> wanted;
-	for (size_t p = first; p < end && p < shown_.size(); ++p) {
-		const int64_t id = library_.Items()[shown_[p]].id;
-		if (cache_.Contains(id) || std::find(asked_.begin(), asked_.end(), id) != asked_.end()) continue;
-		mp::browser::ThumbnailRequest r;
-		r.id = id;
-		r.maxEdge = kTile;
-		wanted.push_back(r);
-	}
-	if (wanted.empty()) return;
-	provider_->WantThumbnails(wanted);
-	mp::browser::Thumbnail t;
-	for (size_t n = 0; n < kUploadsPerFrame && provider_->TakeThumbnail(t); ++n) {
-		if (t.width == 0 || t.height == 0) {
-			asked_.push_back(t.id);  // none to be had: the tile keeps its placeholder
-			continue;
-		}
-		int slot = -1;
-		if (!cache_.Assign(t.id, slot)) break;
-		if (!atlas_.Upload(slot, t.rgba.data(), t.width, t.height)) {
-			cache_.Remove(t.id);
-			break;
-		}
+		             : library_.Query(library_.Sources()[0], dxr::browser::ViewOptions());
 	}
 }
 
@@ -136,7 +112,7 @@ ModelBrowser::Action
 ModelBrowser::Build(float hudW, float hudH, double now)
 {
 	if (!ready_) return Action::None;
-	cache_.NextFrame();
+	feeder_.NextFrame();
 	ImDrawList *dl = ImGui::GetBackgroundDrawList();
 	const ImGuiIO &io = ImGui::GetIO();
 
@@ -177,21 +153,18 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 	// The grid: the player's column rule, then capped so five models make big tiles.
 	const float dp = Dp(1.0f);
 	const float widthDp = (hudW - 2.0f * margin) / dp;
-	int columns = mp::browser::GridColumns(widthDp);
-	float tile = std::floor((hudW - 2.0f * margin - gutter * (float)(columns - 1)) / (float)columns);
-	const float maxTile = std::round(Dp(kMaxTileDp));
-	if (tile > maxTile) tile = maxTile;
+	const int columns = dxr::browser::GridColumns(widthDp);
+	const float tile = dxr::browser::GridView::TileWidth(hudW - 2.0f * margin, columns, gutter, std::round(Dp(kMaxTileDp)));
 	float captionH = 0.0f;
 	{
 		FontScope f(TextStyle::Row);
 		captionH = std::round(ImGui::GetFontSize() + Dp(16.0f));
 	}
-	grid_.Build({shown_.size()}, false, columns, tile, gutter, 0.0f, tile + captionH);
 	const float rowW = std::min((float)columns, (float)std::max<size_t>(1, shown_.size())) * (tile + gutter) - gutter;
-	const float gridX = std::round((hudW - rowW) * 0.5f);
-	const float gridY = gridTop + std::round(Dp(8.0f));
-	scroller_.SetSlop(Dp(8.0f));
-	scroller_.SetLimit(std::max(0.0f, grid_.Height() + Dp(8.0f) - viewH));
+	grid_.SetViewport(0.0f, gridTop, hudW, viewH);
+	grid_.SetPadding(std::round((hudW - rowW) * 0.5f), std::round(Dp(8.0f)), 0.0f);  // a short row is centred
+	grid_.SetSlop(Dp(8.0f));
+	grid_.Build({shown_.size()}, false, columns, tile, gutter, 0.0f, tile + captionH);
 
 	// ── Pointer (ImGuiLayer::PushPointer feeds io; one finger) ──
 	Action action = Action::None;
@@ -199,31 +172,25 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 	const bool valid = ImGui::IsMousePosValid(&io.MousePos);
 	const float mx = io.MousePos.x, my = io.MousePos.y;
 	if (down && !wasDown_ && valid) {
-		pressX_ = mx;
-		pressY_ = my;
 		if (Inside(mx, my, backA, backB)) {
 			pressed_ = Target::Back;
 		} else if (Inside(mx, my, otherA, otherB)) {
 			pressed_ = Target::OtherFiles;
-		} else if (my >= gridTop && my < gridBottom) {
+		} else if (grid_.Press(mx, my, now)) {
 			pressed_ = Target::Grid;
-			scroller_.Press(mx, my, now);
-			size_t p = 0;
-			pressedTile_ = grid_.TileAt(mx - gridX, my - gridY + scroller_.Offset(), p) && p < shown_.size()
-			                   ? (long)p
-			                   : -1;
 		} else {
 			pressed_ = Target::None;
 		}
 	} else if (down && valid && pressed_ == Target::Grid) {
-		scroller_.Move(mx, my, now);
+		grid_.Move(mx, my, now);
 	} else if (!down && wasDown_) {
 		if (pressed_ == Target::Grid) {
-			if (scroller_.Release(now) && pressedTile_ >= 0 && (size_t)pressedTile_ < shown_.size()) {
-				provider_->Open(library_.Items()[shown_[(size_t)pressedTile_]].id);
+			// No long-press menu here: a held tile is just a tap (TakeLongPress is never called).
+			size_t p = 0;
+			if (grid_.Release(now, p) && p < shown_.size()) {
+				provider_->Open(library_.Items()[shown_[p]].id);
 				action = Action::Picked;
 			}
-			pressedTile_ = -1;
 		} else if (pressed_ == Target::Back && (!valid || Inside(mx, my, backA, backB))) {
 			action = Action::Close;
 		} else if (pressed_ == Target::OtherFiles && (!valid || Inside(mx, my, otherA, otherB))) {
@@ -232,37 +199,39 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 		pressed_ = Target::None;
 	}
 	wasDown_ = down;
-	scroller_.Update(now);
-	(void)scroller_.TakeLongPress(now);  // no long-press menu here: a held tile is just a tap
+	grid_.Update(now);
 
 	// ── Draw ──
 	dl->AddRectFilled(ImVec2(0, 0), ImVec2(hudW, hudH), kPage);
 
 	// Grid first, clipped to its band, so it scrolls under the bars.
 	dl->PushClipRect(ImVec2(0.0f, gridTop), ImVec2(hudW, gridBottom), true);
-	size_t first = 0, end = 0;
-	grid_.Range(scroller_.Offset(), scroller_.Offset() + viewH, first, end);
-	PumpThumbnails(first, end);
+	grid_.Visible(tiles_);
+	visibleIds_.clear();
+	for (const dxr::browser::VisibleTile &t : tiles_) {
+		if (t.position < shown_.size()) visibleIds_.push_back(library_.Items()[shown_[t.position]].id);
+	}
+	feeder_.Pump(*provider_, visibleIds_, kTile, kUploadsPerFrame,
+	             [this](int slot, const dxr::browser::Thumbnail &t) {
+		             return atlas_.Upload(slot, t.rgba.data(), t.width, t.height);  // false: next frame
+	             });
 	const float rounding = std::round(Dp(12.0f));
-	for (size_t p = first; p < end && p < shown_.size(); ++p) {
-		float tx = 0.0f, ty = 0.0f;
-		if (!grid_.TilePos(p, tx, ty)) continue;
-		const ImVec2 a(gridX + tx, gridY + ty - scroller_.Offset());
+	for (const dxr::browser::VisibleTile &t : tiles_) {
+		if (t.position >= shown_.size()) continue;
+		const ImVec2 a(t.x, t.y);
 		const ImVec2 b(a.x + tile, a.y + tile);
-		const mp::browser::MediaItem &item = library_.Items()[shown_[p]];
+		const dxr::browser::Item &item = library_.Items()[shown_[t.position]];
 		dl->AddRectFilled(a, b, kTileBg, rounding);
 		int slot = -1;
 		mp::browser::ThumbnailAtlas::Thumb thumb;
-		if (cache_.Use(item.id, slot) && atlas_.Get(slot, thumb)) {
+		if (feeder_.Use(item.id, slot) && atlas_.Get(slot, thumb)) {
 			dl->AddImageRounded(thumb.texture, a, b, thumb.uv0, thumb.uv1, IM_COL32_WHITE, rounding);
 		} else {
 			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), tile * 0.4f, kDim);
 		}
-		if (pressed_ == Target::Grid && scroller_.Pressed() && !scroller_.Dragging() && pressedTile_ == (long)p) {
-			dl->AddRectFilled(a, b, kPressed, rounding);
-		}
+		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
-		const std::string caption = mp::ui::FitText(TitleOf(provider_, item), tile);
+		const std::string caption = mp::ui::FitText(item.Caption(), tile);
 		const ImVec2 size = ImGui::CalcTextSize(caption.c_str());
 		dl->AddText(ImVec2(std::round(a.x + (tile - size.x) * 0.5f), std::round(b.y + (captionH - size.y) * 0.5f)),
 		            kText, caption.c_str());
