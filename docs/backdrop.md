@@ -75,7 +75,7 @@ Transparent mode draws nothing, as before.
 | Desktop env | Android prop | Default | Meaning |
 |---|---|---|---|
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
-| `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.0 | rest depth behind the glass, vH (0.3 to 2.0) |
+| `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.08 | rest depth behind the glass, vH (0.3 to 2.0) |
 | `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.05 | grain amplitude (0 to 0.3) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
