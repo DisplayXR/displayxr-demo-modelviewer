@@ -1012,7 +1012,7 @@ private:
     // over a model switch.
     BackdropMode backdropMode_ = BackdropMode::Wall;
     float backdropRestDepthVH_ = 1.0f;   // DXR_MODELVIEWER_BACKDROP_DEPTH (display heights)
-    float backdropContrast_ = 0.06f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
+    float backdropContrast_ = 0.14f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
     float backdropLabFrom_[3] = {0.45f, 0.0f, 0.0f};
     float backdropLabTo_[3] = {0.45f, 0.0f, 0.0f};
     double backdropEaseStartS_ = -1.0;   // steady-clock seconds; < 0 = settled

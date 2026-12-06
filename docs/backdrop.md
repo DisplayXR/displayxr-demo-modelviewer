@@ -15,9 +15,11 @@ and a lit, low-contrast surround. The background is never black.
   zoom with the model.
 - **Never depth tested.** It is drawn first, with depth test and write off, so
   it cannot cut into the model or z-fight it at any trackball angle or zoom.
-- **A light pool plus soft mottle.** Lightness falls from the pool's centre to
-  75% at the corners (Gaussian, sigma 0.9 display heights). On top, two octaves
-  of smooth value noise, at most 6% around the local lightness. The mottle is
+- **A light pool plus visible structure.** Lightness falls from the pool's centre to
+  60% at the corners (Gaussian, sigma 0.6 display heights), like the radial glow
+  of the Leia viewer's background. On top, three octaves of smooth value noise
+  fixed to the wall (broad clouds, mottle, fine grain), at most 14% around the
+  local lightness. The mottle is
   aperiodic on purpose: a regular grid or dot pattern gives false matches
   between views.
 - **Feature size grows with depth.** The mottle's period is `0.6 x d`, about
@@ -46,10 +48,12 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
   at the triangle centroid) over about 4,000 triangles. Transmissive and
   near-transparent surfaces are skipped. It is unlit albedo, so it does not
   change with the lighting mode.
-- In OKLab: the hue is kept; chroma is cut to 35% and capped at 0.04 (below
-  0.02 the wall is grey); lightness is held between 0.36 and 0.55 and at least
-  0.10 away from the model's own average. A black model gets a mid-dark wall,
-  a white one a mid-grey wall.
+- In OKLab: the hue is kept; chroma is cut to 70% and capped at 0.07 (below
+  0.02 the wall is grey); the pool's centre lightness follows the model's
+  (92% of it), held between 0.50 and 0.82. The wall is close to the model in
+  brightness on purpose: crosstalk shows as a ghost where the model and its
+  surround differ a lot, so a white model gets a light wall and no model gets
+  a dark one. (v0.42.0 did the opposite and put a white helmet on dark grey.)
 - A model switch eases the colour over 0.4 s.
 
 The wall is an authored display colour: it does not go through the scene's
@@ -73,7 +77,7 @@ Transparent mode draws nothing, as before.
 |---|---|---|---|
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
 | `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.0 | rest depth behind the glass, vH (0.3 to 2.0) |
-| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.06 | mottle amplitude (0 to 0.3) |
+| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.14 | structure amplitude (0 to 0.3) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
 
