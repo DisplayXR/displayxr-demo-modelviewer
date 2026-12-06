@@ -10,7 +10,7 @@
 // TakePick().
 #pragma once
 
-#include "browser/provider.h"
+#include "dxr_browser/provider.h"
 
 #include <android/asset_manager.h>
 

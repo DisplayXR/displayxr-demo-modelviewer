@@ -17,9 +17,9 @@
 // Render thread only, between ImGuiLayer::BeginFrame and ImGuiLayer::RenderToHud.
 #pragma once
 
-#include "browser/grid_view.h"
-#include "browser/library.h"
-#include "browser/thumbnail_feeder.h"
+#include "dxr_browser/grid_view.h"
+#include "dxr_browser/library.h"
+#include "dxr_browser/thumbnail_feeder.h"
 #include "browser/ThumbnailAtlas.h"
 
 #include <vulkan/vulkan.h>
@@ -63,7 +63,6 @@ private:
 	mp::browser::ThumbnailAtlas atlas_;
 	std::vector<size_t> shown_;  // the source's items, in order (indices into the library)
 	std::vector<dxr::browser::VisibleTile> tiles_;
-	std::vector<int64_t> visibleIds_;
 	bool wasDown_ = false;
 	Target pressed_ = Target::None;
 	bool ready_ = false;

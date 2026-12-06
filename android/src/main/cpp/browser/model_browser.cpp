@@ -70,13 +70,9 @@ ModelBrowser::Init(VkPhysicalDevice physicalDevice, VkDevice device, uint32_t fr
 		return false;
 	}
 	feeder_.Reset(kSlots);
-	dxr::browser::Source samples;
-	samples.name = "Samples";
-	samples.bit = 0;
-	samples.mode = dxr::browser::SourceMode::Flat;
-	samples.byOrder = true;
-	library_.SetSources({samples});
+	library_.SetDefaultSource("Samples", true);  // one source, in the provider's order
 	library_.SetSupported(Opens);
+	grid_.SetCentered(true);  // a short row (five samples, wide tiles) sits centred
 	ready_ = true;
 	Reset();
 	return true;
@@ -93,8 +89,7 @@ ModelBrowser::Shutdown()
 void
 ModelBrowser::Reset()
 {
-	grid_.Cancel();
-	grid_.SetOffset(0.0f);
+	grid_.Reset();
 	pressed_ = Target::None;
 	wasDown_ = false;
 	if (provider_ == nullptr) return;
@@ -160,9 +155,8 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 		FontScope f(TextStyle::Row);
 		captionH = std::round(ImGui::GetFontSize() + Dp(16.0f));
 	}
-	const float rowW = std::min((float)columns, (float)std::max<size_t>(1, shown_.size())) * (tile + gutter) - gutter;
 	grid_.SetViewport(0.0f, gridTop, hudW, viewH);
-	grid_.SetPadding(std::round((hudW - rowW) * 0.5f), std::round(Dp(8.0f)), 0.0f);  // a short row is centred
+	grid_.SetPadding(0.0f, std::round(Dp(8.0f)), 0.0f);  // left: ignored, the grid is centred
 	grid_.SetSlop(Dp(8.0f));
 	grid_.Build({shown_.size()}, false, columns, tile, gutter, 0.0f, tile + captionH);
 
@@ -207,14 +201,17 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 	// Grid first, clipped to its band, so it scrolls under the bars.
 	dl->PushClipRect(ImVec2(0.0f, gridTop), ImVec2(hudW, gridBottom), true);
 	grid_.Visible(tiles_);
-	visibleIds_.clear();
-	for (const dxr::browser::VisibleTile &t : tiles_) {
-		if (t.position < shown_.size()) visibleIds_.push_back(library_.Items()[shown_[t.position]].id);
-	}
-	feeder_.Pump(*provider_, visibleIds_, kTile, kUploadsPerFrame,
-	             [this](int slot, const dxr::browser::Thumbnail &t) {
-		             return atlas_.Upload(slot, t.rgba.data(), t.width, t.height);  // false: next frame
-	             });
+	feeder_.Pump(
+	    *provider_, tiles_,
+	    [this](size_t position, int64_t &id) {
+		    if (position >= shown_.size()) return false;
+		    id = library_.Items()[shown_[position]].id;
+		    return true;
+	    },
+	    kTile, kUploadsPerFrame,
+	    [this](int slot, const dxr::browser::Thumbnail &t) {
+		    return atlas_.Upload(slot, t.rgba.data(), t.width, t.height);  // false: next frame
+	    });
 	const float rounding = std::round(Dp(12.0f));
 	for (const dxr::browser::VisibleTile &t : tiles_) {
 		if (t.position >= shown_.size()) continue;

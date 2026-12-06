@@ -12,8 +12,9 @@ displayxr-common's content browser, `displayxr::browser` (`common/browser/`, nam
 `dxr::browser`; see that repo's README, "Content browser"). It draws nothing:
 `GridView` says which tiles are on screen and where, `ThumbnailFeeder` hands each
 thumbnail to an upload callback, and this app paints with Dear ImGui into its own
-Vulkan atlas. `android/src/main/cpp/CMakeLists.txt` pins displayxr-common and links
-the target.
+Vulkan atlas. `android/src/main/cpp/CMakeLists.txt` pins displayxr-common, adds only
+`common/browser/` (its own self-contained CMake) and links the target; its headers are
+included as `"dxr_browser/<file>.h"`.
 
 ## `from_mediaplayer/`: verbatim copies, do not edit
 
@@ -60,8 +61,9 @@ The Inter SemiBold UI font (OFL-1.1) is copied from the player's
 - `model_browser.{h,cpp}`: the grid view, a trimmed copy of the player's touch
   `MediaBrowser`: top bar with Back, the source name and "Other files...", the grid
   (a `dxr::browser::GridView` fed by a `ThumbnailFeeder`), and a footer with the
-  models' licences. Which files open (`.glb`, `.gltf`) is its `Library::SetSupported`
-  callback.
+  models' licences. The one source is the library's default source, named "Samples"
+  and kept in the provider's order; which files open (`.glb`, `.gltf`) is its
+  `Library::SetSupported` callback.
 - `browser_hud.{h,cpp}`: the HUD swapchain and layer, its command buffers, the JNI
   facing calls, and the flat-mode borrow while the browser shows.
 
