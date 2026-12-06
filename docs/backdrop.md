@@ -15,13 +15,12 @@ and a lit, low-contrast surround. The background is never black.
   zoom with the model.
 - **Never depth tested.** It is drawn first, with depth test and write off, so
   it cannot cut into the model or z-fight it at any trackball angle or zoom.
-- **One smooth spot plus fine grain.** Lightness falls from the spot's centre to
-  35% far out (Gaussian, sigma 0.7 display heights), like the radial glow
-  of the Leia viewer's background. On top, a fine two-octave grain fixed to
-  the wall, at most 10% around the
-  local lightness. The mottle is
-  aperiodic on purpose: a regular grid or dot pattern gives false matches
-  between views.
+- **The Leia viewer's glow, reproduced.** A single Gaussian spot behind the
+  model (sigma 0.55 display heights): 0.33 at the centre, 0.063 far out, the
+  values of that app's `Background_Gradient` texture as its quad shows it,
+  about 1.08 display heights behind the glass. A fine two-octave grain fixed
+  to the wall (5%) stands in for the texture's film grain and carries the
+  wall's disparity.
 - **Feature size grows with depth.** The mottle's period is `0.6 x d`, about
   six times the disparity at the wall, so a crosstalk ghost falls inside a
   feature and reads as slight softening.
@@ -48,12 +47,12 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
   at the triangle centroid) over about 4,000 triangles. Transmissive and
   near-transparent surfaces are skipped. It is unlit albedo, so it does not
   change with the lighting mode.
-- In OKLab: the hue is kept; chroma is cut to 90% and capped at 0.10 (below
-  0.02 the wall is grey); the pool's centre lightness follows the model's
-  (92% of it), held between 0.50 and 0.82. The wall is close to the model in
-  brightness on purpose: crosstalk shows as a ghost where the model and its
-  surround differ a lot, so a white model gets a light wall and no model gets
-  a dark one. (v0.42.0 did the opposite and put a white helmet on dark grey.)
+- The tint is the Leia viewer's rule (`ApplyTintBackground.cs`): the average
+  colour in sRGB, scaled up with its hue kept until the smallest channel is at
+  least 0.26. The wall is glow x 2 x tint, computed in sRGB as that app does.
+  So the centre is about two thirds of the tint and the far edge about an
+  eighth: a coloured spot in a dim surround, never black.
+  (The Leia viewer averages a lit render; this averages albedo.)
 - A model switch eases the colour over 0.4 s.
 
 The wall is an authored display colour: it does not go through the scene's
@@ -77,7 +76,7 @@ Transparent mode draws nothing, as before.
 |---|---|---|---|
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
 | `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.0 | rest depth behind the glass, vH (0.3 to 2.0) |
-| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.10 | grain amplitude (0 to 0.3) |
+| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.05 | grain amplitude (0 to 0.3) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
 

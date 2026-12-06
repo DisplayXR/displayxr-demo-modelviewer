@@ -87,25 +87,25 @@ vec3 bdOklabToLinear(vec3 lab) {
                 -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
 }
 
+// The Leia viewer's default background, reproduced: its glow texture
+// (Background_Gradient: 0.063 far out, 0.33 at the centre, Gaussian) times
+// 2 * tint, computed in sRGB as that app does (gamma colour space), on a wall
+// about one display height behind the glass, with a fine film grain.
 void backdropWall(vec3 world) {
     vec3 cam = ubo.cameraPos.xyz;
     vec3 ray = world - cam;
-    float pool = 0.35;
-    float mottle = 0.0;
+    float glow = 0.063;
+    float grain = 0.0;
     if (ray.z < -1.0e-6) {
         vec2 hit = cam.xy + ray.xy * ((-ubo.backdrop.y - cam.z) / ray.z) - ubo.backdropCentre.xy;
-        // Light pool behind the model (the Leia viewer's radial glow): the
-        // one smooth spot, falling to 35% of the centre's lightness far out.
-        pool = 0.35 + 0.65 * exp(-dot(hit, hit) * ubo.backdropTint.w);
+        glow = 0.063 + 0.267 * exp(-dot(hit, hit) * ubo.backdropTint.w);
         vec2 q = hit * ubo.backdrop.z;
-        // Fine grain only, fixed to the wall (the Leia viewer's film grain): it
-        // gives the eyes something to fuse at the wall's depth without drawing
-        // shapes. No broad octaves: those read as grey blobs behind the model.
-        mottle = 0.6 * bdNoise(q * 9.0 + vec2(11.3, 4.7)) + 0.4 * bdNoise(q * 23.0 + vec2(-3.1, 8.9));
+        // Fixed to the wall, so it carries the wall's disparity.
+        grain = 0.6 * bdNoise(q * 25.0 + vec2(11.3, 4.7)) + 0.4 * bdNoise(q * 60.0 + vec2(-3.1, 8.9));
     }
-    vec3 lab = vec3(ubo.backdropTint.x * pool * (1.0 + ubo.backdrop.w * mottle), ubo.backdropTint.yz * pool);
+    vec3 srgb = clamp(2.0 * ubo.backdropTint.xyz * glow * (1.0 + ubo.backdrop.w * grain), 0.0, 1.0);
     // An authored DISPLAY colour: it does not go through the scene's tone curve.
-    vec3 lin = clamp(bdOklabToLinear(lab), 0.0, 1.0);
+    vec3 lin = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, srgb));
     // One-code triangular dither against banding: the 8-bit intermediate holds
     // LINEAR values under an sRGB swapchain, where this dark gradient has few codes.
     float n = (bdHash(gl_FragCoord.xy) + bdHash(gl_FragCoord.xy + 17.0) - 1.0) / 255.0;

@@ -1011,10 +1011,10 @@ private:
     // area-weighted average base colour (computeBackdropPalette) and eased in
     // over a model switch.
     BackdropMode backdropMode_ = BackdropMode::Wall;
-    float backdropRestDepthVH_ = 1.0f;   // DXR_MODELVIEWER_BACKDROP_DEPTH (display heights)
-    float backdropContrast_ = 0.10f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
-    float backdropLabFrom_[3] = {0.45f, 0.0f, 0.0f};
-    float backdropLabTo_[3] = {0.45f, 0.0f, 0.0f};
+    float backdropRestDepthVH_ = 1.08f;  // DXR_MODELVIEWER_BACKDROP_DEPTH (display heights)
+    float backdropContrast_ = 0.05f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
+    float backdropLabFrom_[3] = {0.5f, 0.5f, 0.5f};
+    float backdropLabTo_[3] = {0.5f, 0.5f, 0.5f};
     double backdropEaseStartS_ = -1.0;   // steady-clock seconds; < 0 = settled
     void computeBackdropPalette(const std::vector<ModelVertex>& verts,
                                 const std::vector<uint32_t>& indices,
