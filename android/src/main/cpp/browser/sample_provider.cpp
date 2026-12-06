@@ -1,0 +1,115 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+#include "sample_provider.h"
+
+#include "Log.h"
+
+#include "stb_image.h"  // the implementation is in stb_impl.cpp
+
+#include <algorithm>
+#include <cstring>
+
+namespace mvbrowser {
+
+namespace {
+
+// Item ids are the model's index + 1 (0 reads as "no item" in places).
+int64_t IdOf(size_t index) { return (int64_t)index + 1; }
+
+std::string Stem(const std::string &file)
+{
+	const size_t dot = file.rfind('.');
+	return dot == std::string::npos ? file : file.substr(0, dot);
+}
+
+} // namespace
+
+SampleProvider::SampleProvider(AAssetManager *assets, std::vector<SampleModel> models)
+    : assets_(assets), models_(std::move(models))
+{}
+
+const SampleModel *
+SampleProvider::Model(int64_t id) const
+{
+	if (id < 1 || id > (int64_t)models_.size()) return nullptr;
+	return &models_[(size_t)(id - 1)];
+}
+
+int
+SampleProvider::TakePick()
+{
+	const int p = pick_;
+	pick_ = -1;
+	return p;
+}
+
+bool
+SampleProvider::TakeItems(std::vector<mp::browser::MediaItem> &out)
+{
+	if (!itemsPending_) return false;
+	itemsPending_ = false;
+	out.clear();
+	for (size_t i = 0; i < models_.size(); ++i) {
+		mp::browser::MediaItem item;
+		item.id = IdOf(i);
+		item.name = models_[i].file;
+		item.sources = 1;  // bit 0: the "Samples" source
+		item.order = (int)i;
+		item.width = item.height = 512;
+		if (assets_ != nullptr) {
+			if (AAsset *a = AAssetManager_open(assets_, models_[i].file.c_str(), AASSET_MODE_UNKNOWN)) {
+				item.bytes = (int64_t)AAsset_getLength(a);
+				AAsset_close(a);
+			}
+		}
+		out.push_back(std::move(item));
+	}
+	return true;
+}
+
+void
+SampleProvider::WantThumbnails(const std::vector<mp::browser::ThumbnailRequest> &wanted)
+{
+	wanted_.clear();
+	for (const auto &w : wanted) wanted_.push_back(w.id);
+}
+
+bool
+SampleProvider::TakeThumbnail(mp::browser::Thumbnail &out)
+{
+	if (wanted_.empty()) return false;
+	const int64_t id = wanted_.front();
+	wanted_.pop_front();
+	out = mp::browser::Thumbnail();
+	out.id = id;
+	const SampleModel *m = Model(id);
+	if (m == nullptr || assets_ == nullptr) return true;  // 0 x 0: no thumbnail
+	const std::string path = "thumbs/" + Stem(m->file) + ".png";
+	AAsset *a = AAssetManager_open(assets_, path.c_str(), AASSET_MODE_BUFFER);
+	if (a == nullptr) {
+		LOG_WARN("browser: no thumbnail %s", path.c_str());
+		return true;
+	}
+	int w = 0, h = 0, n = 0;
+	stbi_uc *px = stbi_load_from_memory((const stbi_uc *)AAsset_getBuffer(a), (int)AAsset_getLength(a),
+	                                    &w, &h, &n, 4);
+	AAsset_close(a);
+	if (px == nullptr || w <= 0 || h <= 0) {
+		LOG_WARN("browser: could not decode %s", path.c_str());
+		if (px != nullptr) stbi_image_free(px);
+		return true;
+	}
+	out.width = (uint32_t)w;
+	out.height = (uint32_t)h;
+	out.rgba.assign(px, px + (size_t)w * (size_t)h * 4);
+	stbi_image_free(px);
+	return true;
+}
+
+void
+SampleProvider::Open(int64_t id)
+{
+	if (Model(id) != nullptr) pick_ = (int)(id - 1);
+}
+
+} // namespace mvbrowser
