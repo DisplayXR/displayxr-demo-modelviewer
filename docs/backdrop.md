@@ -16,8 +16,9 @@ and a lit, low-contrast surround. The background is never black.
 - **Never depth tested.** It is drawn first, with depth test and write off, so
   it cannot cut into the model or z-fight it at any trackball angle or zoom.
 - **The Leia viewer's glow, reproduced.** A single Gaussian spot behind the
-  model (sigma 0.55 display heights): 0.33 at the centre, 0.063 far out, the
-  values of that app's `Background_Gradient` texture as its quad shows it,
+  model (sigma 0.85 display heights): 0.50 at the centre, 0.30 far out. That
+  app's `Background_Gradient` texture measures 0.33 / 0.063 / sigma 0.55; those
+  exact values read too dark on the panel, so the shape is kept and lifted,
   about 1.08 display heights behind the glass. A fine two-octave grain fixed
   to the wall (5%) stands in for the texture's film grain and carries the
   wall's disparity.
@@ -50,8 +51,8 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
 - The tint is the Leia viewer's rule (`ApplyTintBackground.cs`): the average
   colour in sRGB, scaled up with its hue kept until the smallest channel is at
   least 0.26. The wall is glow x 2 x tint, computed in sRGB as that app does.
-  So the centre is about two thirds of the tint and the far edge about an
-  eighth: a coloured spot in a dim surround, never black.
+  The brightest channel is capped at 0.75. So the centre is about the tint
+  itself and the far edge about 60% of it: a coloured spot in a lit surround.
   (The Leia viewer averages a lit render; this averages albedo.)
 - A model switch eases the colour over 0.4 s.
 
