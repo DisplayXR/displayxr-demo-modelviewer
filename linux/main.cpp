@@ -420,6 +420,10 @@ static float g_robustDelta[3] = {0.0f, 0.0f, 0.0f};
 // turntable turns about g_fitCenter (the pivot) and this puts the p75 depth on
 // the glass (common/model_orbit.h).
 static float g_screenPlaneShift = 0.0f;
+// The screen plane follows the turn (common/model_orbit.h): half the fit extent about the
+// pivot and k (1/3 by default, DXR_MODELVIEWER_SHIFT_ANGLE). Zero / negative = rest-pose slide.
+static float g_turnHalf[3] = {0.0f, 0.0f, 0.0f};
+static float g_turnK = -1.0f;
 
 // Rig position for this frame: a pinned axis tracks the smoothed animated
 // centroid; an unpinned axis stays at the user-driven camera position.
@@ -1564,6 +1568,12 @@ static void ApplyAutoFitForLoadedScene() {
         const char* how = modelviewer::ApplyCentering(
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
             g_fitFill, center, extent, g_robustDelta, &g_screenPlaneShift);
+        {
+            const bool robust = how[0] == 'r';
+            g_turnK = robust ? modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE")) : -1.0f;
+            for (int i = 0; i < 3; ++i) g_turnHalf[i] = robust ? 0.5f * extent[i] : 0.0f;
+            if (g_turnK >= 0.0f) LOG_INFO("Screen-plane shift: follows the turn, k=%.3f", g_turnK);
+        }
         LOG_INFO("Centering: %s - box centre=(%.3f, %.3f, %.3f) extent=(%.3f, %.3f, %.3f) -> "
                  "pivot=(%.3f, %.3f, %.3f) screen-plane z=%.3f fit extent=(%.3f, %.3f, %.3f)",
                  how, boxCenter[0], boxCenter[1], boxCenter[2], boxExtent[0], boxExtent[1], boxExtent[2],
@@ -2949,7 +2959,7 @@ int main(int argc, char** argv) {
             {
                 float sceneXf[16];
                 modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
-                                                 g_screenPlaneShift);
+                                                 modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
                 g_modelRenderer.setSceneTransform(sceneXf);
             }
             const XrPosef cameraPose = modelviewer::OrbitRigPose();
