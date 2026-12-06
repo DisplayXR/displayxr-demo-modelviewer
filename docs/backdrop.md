@@ -15,10 +15,10 @@ and a lit, low-contrast surround. The background is never black.
   zoom with the model.
 - **Never depth tested.** It is drawn first, with depth test and write off, so
   it cannot cut into the model or z-fight it at any trackball angle or zoom.
-- **A light pool plus visible structure.** Lightness falls from the pool's centre to
-  60% at the corners (Gaussian, sigma 0.6 display heights), like the radial glow
-  of the Leia viewer's background. On top, three octaves of smooth value noise
-  fixed to the wall (broad clouds, mottle, fine grain), at most 14% around the
+- **One smooth spot plus fine grain.** Lightness falls from the spot's centre to
+  35% far out (Gaussian, sigma 0.7 display heights), like the radial glow
+  of the Leia viewer's background. On top, a fine two-octave grain fixed to
+  the wall, at most 10% around the
   local lightness. The mottle is
   aperiodic on purpose: a regular grid or dot pattern gives false matches
   between views.
@@ -48,7 +48,7 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
   at the triangle centroid) over about 4,000 triangles. Transmissive and
   near-transparent surfaces are skipped. It is unlit albedo, so it does not
   change with the lighting mode.
-- In OKLab: the hue is kept; chroma is cut to 70% and capped at 0.07 (below
+- In OKLab: the hue is kept; chroma is cut to 90% and capped at 0.10 (below
   0.02 the wall is grey); the pool's centre lightness follows the model's
   (92% of it), held between 0.50 and 0.82. The wall is close to the model in
   brightness on purpose: crosstalk shows as a ghost where the model and its
@@ -77,7 +77,7 @@ Transparent mode draws nothing, as before.
 |---|---|---|---|
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
 | `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.0 | rest depth behind the glass, vH (0.3 to 2.0) |
-| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.14 | structure amplitude (0 to 0.3) |
+| `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.10 | grain amplitude (0 to 0.3) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
 
