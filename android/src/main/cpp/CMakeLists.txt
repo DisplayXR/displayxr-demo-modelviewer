@@ -61,6 +61,56 @@ if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
 endif()
 
+# ── In-app model browser (browser/) ────────────────────────────────────────
+# Dear ImGui at the media player's tag, Vulkan backend only: no platform backend,
+# touch is fed through ImGuiLayer::PushPointer (the runtime's overlay covers the
+# window, so the NativeActivity input queue never sees a touch). The browser's
+# generic pieces are copied verbatim from the player under browser/from_mediaplayer/
+# (see browser/README.md); browser/shim/ supplies the few player headers they include.
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.91.5
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(imgui)
+set(MV_IMGUI_SOURCES
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+
+# The UI font (Inter SemiBold, OFL-1.1, android/third_party/fonts/inter) compiled in as
+# ui_font.h, the way the player's cmake/UiFont.cmake does it: no font file in the APK.
+set(MV_UI_FONT "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/fonts/inter/Inter-SemiBold.ttf")
+set(MV_UI_FONT_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/ui_font")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MV_UI_FONT}")
+file(READ "${MV_UI_FONT}" _mv_ui_font_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _mv_ui_font_bytes "${_mv_ui_font_hex}")
+string(REPEAT "0x..," 32 _mv_ui_font_row)
+string(REGEX REPLACE "(${_mv_ui_font_row})" "\\1\n" _mv_ui_font_bytes "${_mv_ui_font_bytes}")
+file(CONFIGURE OUTPUT "${MV_UI_FONT_INCLUDE_DIR}/ui_font.h" @ONLY
+     CONTENT "static const unsigned char kUiFontTtf[] = {\n${_mv_ui_font_bytes}};\n")
+
+set(MV_BROWSER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/browser")
+set(MV_FROM_PLAYER "${MV_BROWSER_DIR}/from_mediaplayer")
+set(MV_BROWSER_SOURCES
+    # Verbatim from the media player (do not edit; see browser/README.md).
+    ${MV_FROM_PLAYER}/browser/BrowserLayout.cpp
+    ${MV_FROM_PLAYER}/browser/MediaLibrary.cpp
+    ${MV_FROM_PLAYER}/browser/ThumbnailAtlas.cpp
+    ${MV_FROM_PLAYER}/browser/ThumbnailCache.cpp
+    ${MV_FROM_PLAYER}/browser/TouchScroller.cpp
+    ${MV_FROM_PLAYER}/ui/Icons.cpp
+    ${MV_FROM_PLAYER}/ui/ImGuiLayer.cpp
+    ${MV_FROM_PLAYER}/ui/UiText.cpp
+    # Shims for the player headers the copies include.
+    ${MV_BROWSER_DIR}/shim/log_android.cpp
+    ${MV_BROWSER_DIR}/shim/transport_ui_shim.cpp
+    # The model viewer's own browser.
+    ${MV_BROWSER_DIR}/browser_hud.cpp
+    ${MV_BROWSER_DIR}/model_browser.cpp
+    ${MV_BROWSER_DIR}/sample_provider.cpp)
+
 # ── PBR/IBL shaders → SPIR-V header arrays ────────────────────────────────
 # Compiled from the SHARED model_common/shaders. var name = <name>_<stage>_data,
 # header = <name>.<stage>.h (matches the #includes in model_renderer.cpp).
@@ -113,6 +163,8 @@ add_library(model_viewer_vk_android SHARED
     ${MODEL_COMMON}/model_loader_material.cpp
     ${MODEL_COMMON}/model_vulkan_utils.cpp
     ${MODEL_COMMON}/orbit_motion.cpp            # fling inertia + reset glide (docs/orbit-motion.md)
+    ${MV_BROWSER_SOURCES}
+    ${MV_IMGUI_SOURCES}
     ${SHADER_HEADERS})
 
 target_include_directories(model_viewer_vk_android PRIVATE
@@ -123,7 +175,15 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${glm_SOURCE_DIR}                           # glm/ (header-only)
     ${stb_SOURCE_DIR}                           # stb_truetype.h (button bar)
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
-    ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h (displayxr-common, LAST)
+    ${MV_BROWSER_DIR}                           # browser_hud.h, model_browser.h, sample_provider.h
+    ${MV_FROM_PLAYER}                           # the player's copies: "browser/...", "ui/...", "Log.h"
+    ${MV_BROWSER_DIR}/shim                      # "media/MediaSource.h", "ui/TransportUI.h"
+    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends  # Dear ImGui + the Vulkan backend
+    ${MV_UI_FONT_INCLUDE_DIR}                   # ui_font.h
+    ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
+
+# The copied ImGuiLayer builds WITH ImGui but without the player's SDL / X11 backends.
+target_compile_definitions(model_viewer_vk_android PRIVATE MEDIAPLAYER_WITH_IMGUI=1)
 
 set_target_properties(model_viewer_vk_android PROPERTIES
     LINK_FLAGS "-u ANativeActivity_onCreate")

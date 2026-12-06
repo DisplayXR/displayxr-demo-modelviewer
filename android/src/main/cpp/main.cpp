@@ -46,6 +46,7 @@
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "hud_bar.h"
+#include "browser_hud.h"   // in-app model browser (browser/README.md)
 #include "model_renderer.h"
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 
@@ -318,13 +319,23 @@ std::atomic<bool> g_scene_loaded{false};
 // Bundled glTF models (shipped in src/main/assets/, byte-copied out of the APK
 // at load). Double-tap cycles to the next one. To add a model: drop the .glb in
 // assets/ and add its filename here — no other code change needed.
-// v1 ships the demo's bundled sample.glb (same asset the macOS/Windows legs
-// use). Double-tap re-frames it. Additional models can be added here with
-// their assets/ filenames (+ license attribution) in a follow-up.
+// They are also the in-app browser's "Samples" (browser/), which shows each with
+// assets/thumbs/<stem>.png and kModelTitles[i] as its caption. Licences: the
+// browser's footer (kSampleCredits) and docs/CREDITS.md.
 const char *const kModels[] = {
-    "sample.glb",
+    "sample.glb", "Fox.glb", "CesiumMan.glb", "BoxAnimated.glb", "AnimatedMorphCube.glb",
+};
+const char *const kModelTitles[] = {
+    "Damaged Helmet", "Fox", "Cesium Man", "Box Animated", "Animated Morph Cube",
 };
 constexpr int kModelCount = (int)(sizeof(kModels) / sizeof(kModels[0]));
+static_assert(sizeof(kModelTitles) == sizeof(kModels), "one title per bundled model");
+const char *const kSampleCredits =
+    "Models from the Khronos glTF Sample Assets. Damaged Helmet: (c) 2018 ctxwing, CC BY 4.0, "
+    "based on (c) 2016 theblueturtle_, CC BY-NC 4.0. Fox: model by PixelMannen, CC0; rigging and "
+    "animation by tomkranis, CC BY 4.0; glTF conversion by AsoboStudio and scurest, CC BY 4.0. "
+    "Cesium Man and Box Animated: (c) 2017 Cesium, CC BY 4.0. Animated Morph Cube: (c) 2017 "
+    "Microsoft, CC0.";
 std::atomic<int> g_model_index{0};    // which model is loaded
 std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
 // Double-tap = reset the viewpoint to the initial framing (pitch 0, fit zoom,
@@ -1966,7 +1977,7 @@ render_frame()
 	}
 	XrCompositionLayerWindowSpaceDXR bar_layer = {};
 	bool bar_active = false;
-	if (ui_alpha > 0.0f && g_hud_bar.ready && rendered &&
+	if (ui_alpha > 0.0f && g_hud_bar.ready && rendered && !mvbrowser::showing() &&
 	    !g_ws_layer_unsupported.load(std::memory_order_relaxed)) {
 		char mode_label[80];
 		const uint32_t cur = g_rmode_current.load(std::memory_order_relaxed);
@@ -2031,24 +2042,30 @@ render_frame()
 	projection_layer.space = g_app_space;
 	projection_layer.viewCount = submitted_view_count;
 	projection_layer.views = projection_views;
-	const XrCompositionLayerBaseHeader *layers[2] = {
-	    reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection_layer),
-	    reinterpret_cast<const XrCompositionLayerBaseHeader *>(&bar_layer)};
+	// The in-app browser (browser_hud.h): a full-window layer, last so it covers the rest.
+	XrCompositionLayerWindowSpaceDXR browser_layer = {};
+	const bool browser_active = rendered && mvbrowser::render(&browser_layer);
+	const XrCompositionLayerBaseHeader *layers[3] = {
+	    reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection_layer)};
+	uint32_t layer_count = 1;
+	if (bar_active) layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&bar_layer);
+	if (browser_active) layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&browser_layer);
 
 	XrFrameEndInfo end_info = {};
 	end_info.type = XR_TYPE_FRAME_END_INFO;
 	end_info.displayTime = frame_state.predictedDisplayTime;
 	end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-	end_info.layerCount = rendered ? (bar_active ? 2 : 1) : 0;
+	end_info.layerCount = rendered ? layer_count : 0;
 	end_info.layers = rendered ? layers : nullptr;
 	res = xrEndFrame(g_session, &end_info);
-	if (res == XR_ERROR_LAYER_INVALID && bar_active) {
+	if (res == XR_ERROR_LAYER_INVALID && (bar_active || browser_active)) {
 		// The runtime's window-space gate doesn't accept this session (Android
 		// OOP — see the runtime issue on verify_window_space_layer). Disable
 		// the button UI for this run and resubmit the frame without the bar so
 		// frame discipline is preserved.
 		g_ws_layer_unsupported.store(true, std::memory_order_relaxed);
 		g_ui_visible.store(false, std::memory_order_relaxed);
+		if (browser_active) mvbrowser::disable();
 		LOGW("window-space layer rejected by the runtime — button UI disabled this session");
 		end_info.layerCount = 1;
 		res = xrEndFrame(g_session, &end_info);
@@ -2108,6 +2125,7 @@ destroy_all()
 		g_model_ready = false;
 	}
 	hud_bar_destroy(g_hud_bar);
+	mvbrowser::hud_destroy();
 	if (g_session != XR_NULL_HANDLE) {
 		xrDestroySession(g_session);
 		g_session = XR_NULL_HANDLE;
@@ -2175,6 +2193,22 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				hud_bar_init(g_hud_bar, g_session, g_vk_phys_device, g_vk_device,
 				             g_vk_queue, g_vk_queue_family, g_swapchain_format,
 				             kBarTexW, kBarTexH);
+			}
+			if (ok) {
+				// The in-app model browser (non-fatal: without it Open goes to the picker).
+				mvbrowser::HudInit bi;
+				bi.session = g_session;
+				bi.instance = g_vk_instance;
+				bi.physical_device = g_vk_phys_device;
+				bi.device = g_vk_device;
+				bi.queue = g_vk_queue;
+				bi.queue_family = g_vk_queue_family;
+				bi.window = app->window;
+				bi.density_dpi = AConfiguration_getDensity(app->config);
+				bi.assets = app->activity->assetManager;
+				for (int i = 0; i < kModelCount; ++i) bi.models.push_back({kModels[i], kModelTitles[i]});
+				bi.credits = kSampleCredits;
+				mvbrowser::hud_init(bi);
 			}
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
 		}
@@ -2469,6 +2503,40 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelPath(
 	}
 }
 
+// ── In-app model browser JNI (browser/browser_hud.h); UI thread ─────────────
+
+// Open: show the browser. False when it is unavailable — launch the picker instead.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserOpen(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return mvbrowser::request_show() ? JNI_TRUE : JNI_FALSE;
+}
+
+// True while the browser shows: touches go to it, not to the orbit.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserShowing(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return mvbrowser::showing() ? JNI_TRUE : JNI_FALSE;
+}
+
+// One touch for the browser, window fractions; action = MotionEvent.getActionMasked().
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserTouch(
+    JNIEnv * /*env*/, jobject /*thiz*/, jint action, jfloat fx, jfloat fy)
+{
+	mvbrowser::push_touch((int)action, (float)fx, (float)fy);
+}
+
+// Back: true if it closed the browser, false to let the system handle it.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserBack(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return mvbrowser::request_back() ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" void
 android_main(struct android_app *app)
 {
@@ -2545,7 +2613,11 @@ android_main(struct android_app *app)
 					if (fy >= kBarYFrac && fy <= kBarYFrac + bar_h) {
 						if (fx >= kOpenBtnX && fx <= kOpenBtnX + kOpenBtnW) {
 							LOGI("UI: Open tapped");
-							g_open_picker_request.store(true, std::memory_order_relaxed);
+							if (mvbrowser::request_show()) {
+								g_ui_visible.store(false, std::memory_order_relaxed);
+							} else {
+								g_open_picker_request.store(true, std::memory_order_relaxed);
+							}
 						} else if (fx >= kModeBtnX && fx <= kModeBtnX + kModeBtnW) {
 							LOGI("UI: Mode tapped");
 							g_cycle_mode_request.store(true, std::memory_order_relaxed);
@@ -2718,6 +2790,25 @@ android_main(struct android_app *app)
 			// Service a pending model switch (future button UI) on this thread,
 			// where the Vulkan device is valid. load_model_index waits for GPU
 			// idle.
+			// The in-app browser: a picked sample loads through the same request as
+			// any switch; "Other files..." opens today's system picker; the flat
+			// mode is borrowed while it shows.
+			{
+				const int pick = mvbrowser::take_pick();
+				if (pick >= 0 && pick < kModelCount) g_load_request.store(pick, std::memory_order_relaxed);
+				if (mvbrowser::take_other_files()) g_open_picker_request.store(true, std::memory_order_relaxed);
+				int32_t flat = -1;
+				for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
+					if (!m.hardwareDisplay3D && m.viewCount == 1 && m.isRequestable) {
+						flat = (int32_t)m.modeIndex;
+						break;
+					}
+				}
+				mvbrowser::update_mode_borrow(g_rmode_current.load(std::memory_order_relaxed), flat,
+				                              [](uint32_t mode) {
+					                              if (g_pfnReqMode != nullptr) g_pfnReqMode(g_session, mode);
+				                              });
+			}
 			const int req = g_load_request.exchange(-1, std::memory_order_relaxed);
 			if (req >= 0) {
 				// Reset orientation/zoom so the new model auto-frames cleanly.

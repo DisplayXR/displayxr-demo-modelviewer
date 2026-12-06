@@ -106,6 +106,19 @@ class MainActivity : NativeActivity() {
     // Clip name / "Paused"; empty = model has no animations (hide the button).
     private external fun nativeGetAnimLabel(): String
 
+    // ── In-app model browser (native, browser/browser_hud.h) ────────────────
+    // Open → show the browser; false when it is unavailable (use the picker).
+    private external fun nativeBrowserOpen(): Boolean
+
+    // True while the browser shows: touches go to it, not to the orbit.
+    private external fun nativeBrowserShowing(): Boolean
+
+    // One touch for the browser, in window fractions.
+    private external fun nativeBrowserTouch(action: Int, fx: Float, fy: Float)
+
+    // Back: true if it closed the browser.
+    private external fun nativeBrowserBack(): Boolean
+
     // First installed runtime package, preferring out_of_process. Null if none.
     private val installedRuntime: String? by lazy {
         RUNTIME_PACKAGES.firstOrNull {
@@ -146,6 +159,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (routeTouchToBrowser(event)) return true
         gestureDetector.onTouchEvent(event) // tap → menu, double-tap → re-frame
         // Any touch on the scene re-arms the bar's 5 s idle timer (touches on
         // the bar's buttons land in its own window and re-arm via onClick).
@@ -159,6 +173,53 @@ class MainActivity : NativeActivity() {
             // Native lib not bound yet — ignore until it is.
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    // While the browser shows, every touch is its own (one finger, the first): no
+    // orbit, no taps for the bar. Coordinates are fractions of the WINDOW (decorView),
+    // as in the media player, so they map 1:1 onto the full-window browser layer.
+    private var browserTouchActive = false
+
+    private fun routeTouchToBrowser(event: MotionEvent): Boolean {
+        val showing = try { nativeBrowserShowing() } catch (_: Throwable) { false }
+        if (!showing && !browserTouchActive) return false
+        val decor = window?.decorView
+        val w = (decor?.width ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = (decor?.height ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> 0
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1
+            MotionEvent.ACTION_MOVE -> 2
+            else -> -1 // a second finger: ignored
+        }
+        if (action < 0) return true
+        // A press that began on the browser is finished on it, even if it closed meanwhile.
+        if (action == 0) {
+            if (!showing) return false
+            browserTouchActive = true
+            hideButtonBar()
+        }
+        if (!browserTouchActive) return true
+        if (action == 1) browserTouchActive = false
+        try {
+            nativeBrowserTouch(action, event.getX(0) / w.toFloat(), event.getY(0) / h.toFloat())
+        } catch (_: Throwable) {
+        }
+        return true
+    }
+
+    // Open (either bar): the in-app browser, else the system picker.
+    private fun openModel() {
+        val shown = try { nativeBrowserOpen() } catch (_: Throwable) { false }
+        if (shown) hideButtonBar() else launchModelPicker()
+    }
+
+    // Back closes the browser first; otherwise the default behaviour.
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val handled = try { nativeBrowserBack() } catch (_: Throwable) { false }
+        @Suppress("DEPRECATION")
+        if (!handled) super.onBackPressed()
     }
 
     // Watch native bring-up just until it resolves: if the runtime can't be
@@ -298,7 +359,7 @@ class MainActivity : NativeActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { marginEnd = (10 * density).toInt() }
-        bar.addView(makePill("Open") { launchModelPicker() }, pillLp)
+        bar.addView(makePill("Open") { openModel() }, pillLp)
         modeButton = makePill("Mode") {
             try { nativeCycleMode() } catch (_: Throwable) {}
             scheduleLabelRefresh()
