@@ -88,17 +88,18 @@ vec3 bdOklabToLinear(vec3 lab) {
 }
 
 // The Leia viewer's default background, reproduced: its glow texture
-// (Background_Gradient: 0.063 far out, 0.33 at the centre, Gaussian) times
+// (Background_Gradient, a Gaussian spot; lifted here from 0.063..0.33 to
+// 0.30..0.50 and widened, because the original read too dark on the panel) times
 // 2 * tint, computed in sRGB as that app does (gamma colour space), on a wall
 // about one display height behind the glass, with a fine film grain.
 void backdropWall(vec3 world) {
     vec3 cam = ubo.cameraPos.xyz;
     vec3 ray = world - cam;
-    float glow = 0.063;
+    float glow = 0.30;
     float grain = 0.0;
     if (ray.z < -1.0e-6) {
         vec2 hit = cam.xy + ray.xy * ((-ubo.backdrop.y - cam.z) / ray.z) - ubo.backdropCentre.xy;
-        glow = 0.063 + 0.267 * exp(-dot(hit, hit) * ubo.backdropTint.w);
+        glow = 0.30 + 0.20 * exp(-dot(hit, hit) * ubo.backdropTint.w);
         vec2 q = hit * ubo.backdrop.z;
         // Fixed to the wall, so it carries the wall's disparity.
         grain = 0.6 * bdNoise(q * 25.0 + vec2(11.3, 4.7)) + 0.4 * bdNoise(q * 60.0 + vec2(-3.1, 8.9));

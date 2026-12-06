@@ -2442,6 +2442,9 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
             if (mn < 1.0e-3f) { lab[0] = lab[1] = lab[2] = floorS; }
             else for (int k = 0; k < 3; ++k) lab[k] = std::min(1.0f, lab[k] * floorS / mn);
         }
+        // Cap the brightest channel (hue kept) so a white model's wall stays below white.
+        const float mx = std::max(lab[0], std::max(lab[1], lab[2]));
+        if (mx > 0.75f) for (int k = 0; k < 3; ++k) lab[k] *= 0.75f / mx;
     }
     // Ease from whatever is on screen now (a model switch must not pop).
     const double now = bdNowS();
@@ -2506,7 +2509,7 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
     // Feature period grows with depth (about 6x the disparity there), so a
     // crosstalk ghost falls inside a feature and reads as slight softening.
     const float period = 0.6f * dVH * vH;
-    const float sigma = 0.55f * vH;   // measured from the Leia glow texture on its quad
+    const float sigma = 0.85f * vH;   // Leia's texture measures 0.55; widened to reach past the model
 
     float e = 1.0f;
     if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((bdNowS() - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
