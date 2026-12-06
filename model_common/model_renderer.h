@@ -998,6 +998,12 @@ private:
 
     // getCenteringFrame() input, from computeSurfaceStats at load.
     dxr::RobustFrame robustFrame_;
+    // EXPERIMENTAL (used only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): area-weighted surface points (xyz), kept for a per-orientation
+    // percentile of depth (the all-angle screen plane).
+    std::vector<float> protoPts_;
+public:
+    const std::vector<float>& protoSurfacePoints() const { return protoPts_; }
+private:
     void computeSurfaceStats(const std::vector<ModelVertex>& verts,
                              const std::vector<uint32_t>& indices);
 

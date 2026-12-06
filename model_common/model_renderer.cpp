@@ -2232,6 +2232,40 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
         sampler.addTriangles(verts[0].pos, sizeof(ModelVertex), verts.size(),
                              indices.data() + p.firstIndex, count, p.modelMatrix);
     }
+    // EXPERIMENTAL (read only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): an area-weighted point set (16,384 points, fixed seed).
+    protoPts_.clear();
+    {
+        struct T { float a[3], b[3], c[3]; };
+        std::vector<T> tris; std::vector<double> cum; double total = 0.0;
+        for (const ModelPrimitive& p : primitives_) {
+            if (p.firstIndex >= indices.size()) continue;
+            const size_t count = std::min<size_t>(p.indexCount, indices.size() - p.firstIndex);
+            const float* m = p.modelMatrix;
+            for (size_t ii = 0; ii + 2 < count; ii += 3) {
+                T t; const uint32_t id[3] = {indices[p.firstIndex + ii], indices[p.firstIndex + ii + 1], indices[p.firstIndex + ii + 2]};
+                if (id[0] >= verts.size() || id[1] >= verts.size() || id[2] >= verts.size()) continue;
+                float* dst[3] = {t.a, t.b, t.c};
+                for (int v = 0; v < 3; ++v) { const float* q = verts[id[v]].pos;
+                    for (int r = 0; r < 3; ++r) dst[v][r] = m[r] * q[0] + m[4 + r] * q[1] + m[8 + r] * q[2] + m[12 + r]; }
+                const float e1[3] = {t.b[0]-t.a[0], t.b[1]-t.a[1], t.b[2]-t.a[2]}, e2[3] = {t.c[0]-t.a[0], t.c[1]-t.a[1], t.c[2]-t.a[2]};
+                const float cx = e1[1]*e2[2]-e1[2]*e2[1], cy = e1[2]*e2[0]-e1[0]*e2[2], cz = e1[0]*e2[1]-e1[1]*e2[0];
+                const double area = 0.5 * std::sqrt((double)cx*cx + (double)cy*cy + (double)cz*cz);
+                if (!(area > 0.0) || !std::isfinite(area)) continue;
+                total += area; tris.push_back(t); cum.push_back(total);
+            }
+        }
+        if (!tris.empty() && total > 0.0) {
+            uint64_t s = 0x9E3779B97F4A7C15ull;
+            auto rnd = [&]() { s = s * 6364136223846793005ull + 1442695040888963407ull; return (double)(s >> 11) * (1.0 / 9007199254740992.0); };
+            const int N = 16384; protoPts_.reserve((size_t)N * 3);
+            for (int k = 0; k < N; ++k) {
+                const size_t ti = (size_t)(std::lower_bound(cum.begin(), cum.end(), rnd() * total) - cum.begin());
+                const T& t = tris[std::min(ti, tris.size() - 1)];
+                float u = (float)rnd(), v = (float)rnd(); if (u + v > 1.0f) { u = 1.0f - u; v = 1.0f - v; }
+                for (int i = 0; i < 3; ++i) protoPts_.push_back(t.a[i] + u * (t.b[i] - t.a[i]) + v * (t.c[i] - t.a[i]));
+            }
+        }
+    }
     if (!sampler.compute(robustFrame_)) return;
     const dxr::RobustFrame& f = robustFrame_;
     MV_LOG("surface stats (%d area-weighted samples over %zu tris): median=(%.3f, %.3f, %.3f) "
