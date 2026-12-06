@@ -346,12 +346,14 @@ float g_scene_center[3] = {0.0f, 0.0f, 0.0f};
 // skeleton anchor is the box-centre analogue, so the per-frame pivot of a
 // skinned model is anchor + this (the Windows leg's g_robustDelta).
 float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
-// Per-angle depth split: the model's robust box (5th-95th percentile, half
-// sizes, model units), whose centre sits at pivot - g_robust_delta. Each frame
-// the box is measured along the view axis AS ROTATED and slid so one third of
-// its depth is in front of the glass and two thirds behind, at every angle.
-// Zero half sizes = no box (box framing or no stats): the fixed slide applies.
+// Per-angle depth split (the Windows leg's DXR_MODELVIEWER_SHIFT_ANGLE rule,
+// PR #210, k = 1/3): half the FIT extent about the pivot, model units. Each
+// frame the glass goes k x the extent's reach along the view axis in front of
+// the pivot (the support function of the extent's ellipsoid), so about a
+// third of the depth is in front at every angle.
+// Zero half sizes = no extent (box framing or no stats): the fixed slide applies.
 float g_depth_half[3] = {0.0f, 0.0f, 0.0f};
+const float kDepthFrontK = 1.0f / 3.0f;
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
 // display space after the rotation and scaled with the model, puts the p75 depth
@@ -631,13 +633,12 @@ build_splat_model(float angle, const Quat &tb, const float pivot[3])
 	if (g_depth_half[0] > 0.0f || g_depth_half[1] > 0.0f || g_depth_half[2] > 0.0f) {
 		const Mat4 rot = mat4_mul(rottb, mat4_mul(roty, flip));
 		const float rz[3] = {rot.m[2], rot.m[6], rot.m[10]};
-		float centre_z = 0.0f, half_z = 0.0f;
+		float reach2 = 0.0f;
 		for (int i = 0; i < 3; ++i) {
-			centre_z -= rz[i] * g_robust_delta[i];
-			half_z += std::fabs(rz[i]) * g_depth_half[i];
+			const float t = rz[i] * g_depth_half[i];
+			reach2 += t * t;
 		}
-		// Front at +2h/3, back at -4h/3: the box centre sits h/3 behind the glass.
-		slide = -centre_z - half_z / 3.0f;
+		slide = -kDepthFrontK * std::sqrt(reach2);
 	}
 	Mat4 push = mat4_identity();
 	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * slide;
@@ -1375,8 +1376,8 @@ load_model_path(const char *path)
 						ext[i] = rext[i];
 					}
 					g_screen_shift = rc[2] - zdp;
-					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * box_e[i];
-					how = "robust, depth split 1/3 front per angle";
+					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * rext[i];
+					how = "robust, screen plane follows the turn (k=1/3)";
 				} else {
 					how = "box (no surface stats)";
 				}
