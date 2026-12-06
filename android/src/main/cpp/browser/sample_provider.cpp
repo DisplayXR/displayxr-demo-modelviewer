@@ -44,18 +44,20 @@ SampleProvider::TakePick()
 }
 
 bool
-SampleProvider::TakeItems(std::vector<mp::browser::MediaItem> &out)
+SampleProvider::TakeItems(std::vector<dxr::browser::Item> &out)
 {
 	if (!itemsPending_) return false;
 	itemsPending_ = false;
 	out.clear();
 	for (size_t i = 0; i < models_.size(); ++i) {
-		mp::browser::MediaItem item;
+		dxr::browser::Item item;
 		item.id = IdOf(i);
 		item.name = models_[i].file;
+		item.title = models_[i].title;  // the tile's caption
+		item.uri = models_[i].file;     // the APK asset
+		item.kind = dxr::browser::ItemKind::Model;
 		item.sources = 1;  // bit 0: the "Samples" source
 		item.order = (int)i;
-		item.width = item.height = 512;
 		if (assets_ != nullptr) {
 			if (AAsset *a = AAssetManager_open(assets_, models_[i].file.c_str(), AASSET_MODE_UNKNOWN)) {
 				item.bytes = (int64_t)AAsset_getLength(a);
@@ -68,19 +70,19 @@ SampleProvider::TakeItems(std::vector<mp::browser::MediaItem> &out)
 }
 
 void
-SampleProvider::WantThumbnails(const std::vector<mp::browser::ThumbnailRequest> &wanted)
+SampleProvider::WantThumbnails(const std::vector<dxr::browser::ThumbnailRequest> &wanted)
 {
 	wanted_.clear();
 	for (const auto &w : wanted) wanted_.push_back(w.id);
 }
 
 bool
-SampleProvider::TakeThumbnail(mp::browser::Thumbnail &out)
+SampleProvider::TakeThumbnail(dxr::browser::Thumbnail &out)
 {
 	if (wanted_.empty()) return false;
 	const int64_t id = wanted_.front();
 	wanted_.pop_front();
-	out = mp::browser::Thumbnail();
+	out = dxr::browser::Thumbnail();
 	out.id = id;
 	const SampleModel *m = Model(id);
 	if (m == nullptr || assets_ == nullptr) return true;  // 0 x 0: no thumbnail
