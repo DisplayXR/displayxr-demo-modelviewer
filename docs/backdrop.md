@@ -4,6 +4,10 @@ What the viewer draws behind the model in opaque mode: a soft wall a little
 behind the glass, tinted from the model. It gives the model a room to stand in
 and a lit, low-contrast surround. The background is never black.
 
+**Portrait.** "Display height" in this document means the canvas's short side. In
+landscape that is the height. In portrait it is the width, so the wall keeps the same
+physical depth and the glow the same physical size when the device is turned.
+
 ## What it is
 
 - **A plane behind the display, fixed to the display.** The wall is the plane
