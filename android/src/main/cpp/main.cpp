@@ -366,8 +366,8 @@ bool g_flip_y = false;  // glTF is Y-up already (the butterfly point cloud was u
 // Slow turntable spin about Y (radians/frame). 0 = static. Auto-spin runs until
 // the user first drags with one finger, then they control the orientation.
 float g_spin_speed = 0.01f;  // rad per turntable frame (android_main iteration)
-std::atomic<float> g_user_yaw{0.0f};    // single-finger horizontal drag → yaw
-std::atomic<float> g_user_pitch{0.0f};  // single-finger vertical drag → pitch
+// True once the user turned the model: the turntable stops advancing and
+// g_spin_yaw holds where it was.
 std::atomic<bool> g_user_rotated{false};
 
 // Orbit motion (docs/orbit-motion.md): a one-finger swipe released while still
@@ -378,11 +378,71 @@ std::atomic<bool> g_user_rotated{false};
 std::mutex g_orbit_mutex;
 modelviewer::OrbitMotion g_orbit;
 bool g_orbit_reset_to_turntable = false;  // under g_orbit_mutex
-// Free pitch: no clamp, a drag or a fling tumbles the model through the poles.
-// While it is upside down a horizontal drag would turn it backwards on screen,
-// so the yaw sign follows the pose at the start of each drag (latched at
-// ACTION_DOWN). Touch thread only.
-bool g_touch_yaw_flip = false;
+// Trackball orbit (docs/orbit-motion.md §7, the Windows leg's rule). A drag or
+// a fling does not move a yaw / pitch pair: it turns g_tb, a rotation applied in
+// SCREEN space on top of the turntable angle,
+//   model rotation = R(g_tb) * RotY(g_spin_yaw)
+// so a horizontal swipe always turns the model about the screen's up axis and a
+// vertical one about its right axis, whatever the model's current tilt. (Yaw
+// then pitch has a pole: tilted 90 degrees, a horizontal swipe is a roll.)
+// g_tb_u / g_tb_v are the summed drag angles (about screen-up / screen-right),
+// the plane OrbitMotion samples the fling in and coasts in; g_tb_w is the third
+// rotation-vector component while a reset glides the trackball home. All under
+// g_orbit_mutex.
+struct Quat { float x, y, z, w; };
+Quat g_tb = {0.0f, 0.0f, 0.0f, 1.0f};
+float g_tb_u = 0.0f, g_tb_v = 0.0f, g_tb_w = 0.0f;
+
+// a * b: b first, then a.
+Quat
+quat_mul(const Quat &a, const Quat &b)
+{
+	return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+	        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+	        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+	        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// Rotation vector (axis * angle, radians) -> unit quaternion.
+Quat
+quat_from_rotvec(float x, float y, float z)
+{
+	const float angle = std::sqrt(x * x + y * y + z * z);
+	if (angle < 1.0e-7f) return {0.0f, 0.0f, 0.0f, 1.0f};
+	const float k = std::sin(0.5f * angle) / angle;
+	return {x * k, y * k, z * k, std::cos(0.5f * angle)};
+}
+
+// Unit quaternion -> rotation vector, the short way (angle <= pi).
+void
+quat_to_rotvec(Quat q, float out[3])
+{
+	if (q.w < 0.0f) q = {-q.x, -q.y, -q.z, -q.w};
+	const float s = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+	if (s < 1.0e-7f) { out[0] = out[1] = out[2] = 0.0f; return; }
+	const float k = 2.0f * std::atan2(s, q.w) / s;
+	out[0] = q.x * k; out[1] = q.y * k; out[2] = q.z * k;
+}
+
+// Turn the trackball by screen-space angles: d_u about screen-up (finger moved
+// right = positive), d_v about screen-right (finger moved down = positive).
+// Caller holds g_orbit_mutex.
+void
+tb_rotate(float d_u, float d_v)
+{
+	Quat q = quat_mul(quat_from_rotvec(d_v, d_u, 0.0f), g_tb);
+	const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+	if (n > 0.0f) q = {q.x / n, q.y / n, q.z / n, q.w / n};
+	g_tb = q;
+}
+
+// Caller holds g_orbit_mutex.
+void
+tb_clear()
+{
+	g_tb = {0.0f, 0.0f, 0.0f, 1.0f};
+	g_tb_u = g_tb_v = g_tb_w = 0.0f;
+}
 // Idle reset (kiosk, docs/orbit-motion.md §6): this long after the last touch
 // the view glides home as a double tap would, and the turntable resumes.
 // debug.dxr.mv.idle_reset_s, 0 = off.
@@ -518,11 +578,12 @@ mat4_mul(const Mat4 &a, const Mat4 &b)
 	return r;
 }
 
-// Splat model transform (same for both eyes): recenter on the scene centroid,
-// optional Y-flip, turntable spin about Y, then push g_scene_push m in front.
-// M = Translate(0,0,-push) * RotY(angle) * ScaleY(flip?-1:1) * Translate(-center)
+// Model transform (same for every view): recenter on the pivot, scale,
+// optional Y-flip, turntable spin about Y, the user's trackball rotation in
+// screen space, then push g_scene_push m in front.
+// M = Translate(0,0,-push) * R(tb) * RotY(angle) * ScaleY(flip?-1:1) * Scale * Translate(-center)
 Mat4
-build_splat_model(float angle)
+build_splat_model(float angle, const Quat &tb)
 {
 	Mat4 recenter = mat4_identity();
 	recenter.m[12] = -g_scene_center[0];
@@ -539,12 +600,16 @@ build_splat_model(float angle)
 	roty.m[0] = c;  roty.m[2] = -s;
 	roty.m[8] = s;  roty.m[10] = c;
 
-	// Single-finger vertical drag tilts the model (pitch about X).
-	const float p = g_user_pitch.load(std::memory_order_relaxed);
-	const float pc = std::cos(p), ps = std::sin(p);
-	Mat4 rotx = mat4_identity();
-	rotx.m[5] = pc;  rotx.m[9] = -ps;
-	rotx.m[6] = ps;  rotx.m[10] = pc;
+	// The trackball: one-finger drags and flings, in screen space.
+	Mat4 rottb = mat4_identity();
+	{
+		const float xx = tb.x * tb.x, yy = tb.y * tb.y, zz = tb.z * tb.z;
+		const float xy = tb.x * tb.y, xz = tb.x * tb.z, yz = tb.y * tb.z;
+		const float wx = tb.w * tb.x, wy = tb.w * tb.y, wz = tb.w * tb.z;
+		rottb.m[0] = 1.0f - 2.0f * (yy + zz); rottb.m[4] = 2.0f * (xy - wz);        rottb.m[8] = 2.0f * (xz + wy);
+		rottb.m[1] = 2.0f * (xy + wz);        rottb.m[5] = 1.0f - 2.0f * (xx + zz); rottb.m[9] = 2.0f * (yz - wx);
+		rottb.m[2] = 2.0f * (xz - wy);        rottb.m[6] = 2.0f * (yz + wx);        rottb.m[10] = 1.0f - 2.0f * (xx + yy);
+	}
 
 	const float sc = g_scene_scale.load(std::memory_order_relaxed);
 	Mat4 scale = mat4_identity();
@@ -553,9 +618,9 @@ build_splat_model(float angle)
 	Mat4 push = mat4_identity();
 	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * g_screen_shift;
 
-	// push * rotx * roty * flip * scale * recenter (orbit about the recentred origin)
+	// push * rottb * roty * flip * scale * recenter (orbit about the recentred origin)
 	return mat4_mul(push,
-	    mat4_mul(rotx, mat4_mul(roty, mat4_mul(flip, mat4_mul(scale, recenter)))));
+	    mat4_mul(rottb, mat4_mul(roty, mat4_mul(flip, mat4_mul(scale, recenter)))));
 }
 
 // ─── OpenXR-Android bring-up (reused verbatim from cube_handle_vk_android) ─
@@ -1740,12 +1805,21 @@ render_frame()
 				if (tile_w > max_tw) tile_w = max_tw;
 				if (tile_h > max_th) tile_h = max_th;
 			}
-			// Splat model (recenter + flip + spin + push) — same for both eyes.
-			const float yaw =
-			    g_user_rotated.load(std::memory_order_relaxed)
-			        ? g_user_yaw.load(std::memory_order_relaxed)
-			        : g_spin_yaw.load(std::memory_order_relaxed);
-			const Mat4 splat_model = build_splat_model(yaw);
+			// Model transform (recenter + scale + spin + trackball + push), the
+			// same for every view. It goes to the renderer as the SCENE transform,
+			// not folded into the view matrix: the renderer then moves the
+			// geometry only and keeps the sky, the IBL and the lights in the
+			// world, so the model turns inside a fixed environment (desktop #178).
+			// Folded into the view it turned the whole world with the model, which
+			// on screen is the camera orbiting, reflections frozen on the surface.
+			Quat tb;
+			{
+				std::lock_guard<std::mutex> lk(g_orbit_mutex);
+				tb = g_tb;
+			}
+			const Mat4 splat_model =
+			    build_splat_model(g_spin_yaw.load(std::memory_order_relaxed), tb);
+			g_model.setSceneTransform(splat_model.m);
 			// Advance glTF animation (bind pose if the model has none). ~60 fps dt.
 			g_model.updateAnimation(1.0f / 60.0f);
 
@@ -1780,7 +1854,6 @@ render_frame()
 					const uint32_t tile_y = (i / cols) * tile_h;
 
 					Mat4 viewM = view_matrix_from_pose(views[i].pose);
-					Mat4 evM = mat4_mul(viewM, splat_model);  // apply splat model
 					Mat4 projM;
 					if (g_has_view_rig) {
 						// Render-ready off-axis FOV from the rig — pass it through
@@ -1800,7 +1873,7 @@ render_frame()
 					    g_views[0].images[img_idx].image, g_swapchain_format,
 					    g_views[0].width, g_views[0].height,
 					    tile_x, tile_y, tile_w, tile_h,
-					    evM.m, projM.m);
+					    viewM.m, projM.m);
 
 					projection_views[i].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
 					projection_views[i].pose = views[i].pose;
@@ -2186,22 +2259,18 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	}
 	pinch_last = 0.0f;  // <2 fingers
 
-	// ── one finger: drag to orbit (horizontal = yaw, vertical = pitch) ──
+	// ── one finger: drag to orbit (trackball: horizontal = about screen-up,
+	// vertical = about screen-right) ──
 	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f;
 	if (action == kDown) {
 		drag_x = x0;
 		drag_y = y0;
 		drag_valid = true;
 		drag_travel_px = 0.0f;
-		// Seed user yaw from the turntable angle so the first drag doesn't snap.
-		if (!g_user_rotated.load(std::memory_order_relaxed)) {
-			g_user_yaw.store(g_spin_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
-		}
 		// A finger on the glass catches a coasting spin (a tap stops it dead).
 		// A reset glide is only interrupted once the finger actually drags
 		// (below): the second tap of the double tap lands here too.
 		if (g_orbit.coasting()) g_orbit.stop();
-		g_touch_yaw_flip = std::cos(g_user_pitch.load(std::memory_order_relaxed)) < 0.0f;
 	} else if (action == kMove && !drag_valid) {
 		/*
 		 * Re-arm mid-gesture instead of waiting for a fresh ACTION_DOWN.
@@ -2226,27 +2295,30 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		drag_x = x0;
 		drag_y = y0;
 		drag_travel_px += std::sqrt(dx * dx + dy * dy);
-		const float yawBefore = g_user_yaw.load(std::memory_order_relaxed);
-		const float pitchBefore = g_user_pitch.load(std::memory_order_relaxed);
-		g_user_yaw.store(yawBefore + (g_touch_yaw_flip ? -dx : dx) * kYawPerPx, std::memory_order_relaxed);
-		const float pitch = pitchBefore + dy * kPitchPerPx;  // free: no clamp
-		g_user_pitch.store(pitch, std::memory_order_relaxed);
-		g_user_rotated.store(true, std::memory_order_relaxed);
+		const float d_u = dx * kYawPerPx, d_v = dy * kPitchPerPx;
 		// Fling samples. The touch thread receives events as they arrive (not in
 		// per-frame bursts), so the handling time spaces them correctly — and
 		// this matters here: android_main renders at 10-20 fps (#168).
 		const double t = orbit_now_s();
 		if (!g_orbit.dragging() && drag_travel_px > kOrbitSlopPx) {
 			const bool wasGliding = g_orbit.resetting();
-			g_orbit.beginDrag(modelviewer::OrbitSource::Touch, t, yawBefore, pitchBefore);
+			g_orbit.beginDrag(modelviewer::OrbitSource::Touch, t, g_tb_u, g_tb_v);
 			if (wasGliding && !g_orbit.resetting()) g_orbit_reset_to_turntable = false;  // user took over
 		}
-		g_orbit.dragSample(t, g_user_yaw.load(std::memory_order_relaxed), pitch);
+		// While a reset glide still owns the trackball (the finger has not
+		// travelled past the slop), the glide's rotation vector is the state:
+		// leave it alone. Otherwise the swipe turns the model in screen space.
+		if (!g_orbit.resetting()) {
+			tb_rotate(d_u, d_v);
+			g_tb_u += d_u;
+			g_tb_v += d_v;
+			g_user_rotated.store(true, std::memory_order_relaxed);
+		}
+		g_orbit.dragSample(t, g_tb_u, g_tb_v);
 	} else if (action == kUp) {
 		drag_valid = false;
 		if (g_orbit.dragging() && g_orbit.dragSource() == modelviewer::OrbitSource::Touch) {
-			g_orbit.endDrag(orbit_now_s(), g_user_yaw.load(std::memory_order_relaxed),
-			                g_user_pitch.load(std::memory_order_relaxed));
+			g_orbit.endDrag(orbit_now_s(), g_tb_u, g_tb_v);
 			const modelviewer::FlingVerdict &v = g_orbit.lastVerdict();
 			LOGI("orbit: touch release -> %s: %s (%.2f rad/s, peak %.2f, travel %.2f rad)",
 			     v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
@@ -2514,10 +2586,9 @@ android_main(struct android_app *app)
 						std::lock_guard<std::mutex> lk(g_orbit_mutex);
 						g_orbit.stop();  // a new model frames at once
 						g_orbit_reset_to_turntable = false;
+						tb_clear();
 					}
 					g_user_rotated.store(false, std::memory_order_relaxed);
-					g_user_yaw.store(0.0f, std::memory_order_relaxed);
-					g_user_pitch.store(0.0f, std::memory_order_relaxed);
 					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
 					g_spin_ramp = 1.0f;
 					load_model_path(path.c_str());
@@ -2541,14 +2612,21 @@ android_main(struct android_app *app)
 					g_reset_view_request.store(true, std::memory_order_relaxed);
 				}
 				if (g_reset_view_request.exchange(false, std::memory_order_relaxed)) {
+					// The turntable jumps to its target (yaw 0) now and the
+					// trackball takes up the difference, so the picture does not
+					// move; the trackball's rotation vector then glides to zero:
+					// one rotation about one axis, the short way.
+					const float spin = g_spin_yaw.load(std::memory_order_relaxed);
+					const Quat q_from = quat_mul(g_tb, quat_from_rotvec(0.0f, spin, 0.0f));
+					float rv[3];
+					quat_to_rotvec(q_from, rv);
+					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
+					g_tb = quat_from_rotvec(rv[0], rv[1], rv[2]);
+					g_tb_v = rv[0]; g_tb_u = rv[1]; g_tb_w = rv[2];
 					modelviewer::OrbitPose from, to;
-					from.yaw = g_user_rotated.load(std::memory_order_relaxed)
-					               ? g_user_yaw.load(std::memory_order_relaxed)
-					               : g_spin_yaw.load(std::memory_order_relaxed);
-					from.pitch = g_user_pitch.load(std::memory_order_relaxed);
+					from.pitch = rv[0]; from.yaw = rv[1]; from.roll = rv[2];
 					from.zoom = g_scene_scale.load(std::memory_order_relaxed);
 					to.zoom = g_fit_scale;
-					g_user_yaw.store(from.yaw, std::memory_order_relaxed);
 					g_user_rotated.store(true, std::memory_order_relaxed);
 					g_orbit.startReset(from, to);
 					g_orbit_reset_to_turntable = true;
@@ -2561,18 +2639,29 @@ android_main(struct android_app *app)
 				if (orbit_dt > 0.1f) orbit_dt = 0.1f;
 				if (g_user_rotated.load(std::memory_order_relaxed)) {
 					modelviewer::OrbitPose cur;
-					cur.yaw = g_user_yaw.load(std::memory_order_relaxed);
-					cur.pitch = g_user_pitch.load(std::memory_order_relaxed);
+					// The motion runs on the trackball: a coast adds screen-space
+					// angles, a reset glide drives its rotation vector to zero.
+					cur.yaw = g_tb_u;
+					cur.pitch = g_tb_v;
+					cur.roll = g_tb_w;
 					cur.zoom = g_scene_scale.load(std::memory_order_relaxed);
+					const bool gliding = g_orbit.resetting();
 					if (g_orbit.step(orbit_dt, cur)) {
-						g_user_yaw.store(cur.yaw, std::memory_order_relaxed);
-						g_user_pitch.store(cur.pitch, std::memory_order_relaxed);
+						if (gliding) {
+							g_tb = quat_from_rotvec(cur.pitch, cur.yaw, cur.roll);
+							g_tb_w = cur.roll;
+						} else {
+							tb_rotate(cur.yaw - g_tb_u, cur.pitch - g_tb_v);
+						}
+						g_tb_u = cur.yaw;
+						g_tb_v = cur.pitch;
 						g_scene_scale.store(cur.zoom, std::memory_order_relaxed);
 					}
 					if (g_orbit_reset_to_turntable && !g_orbit.resetting()) {
-						// Landed: the turntable takes over from exactly here.
+						// Landed: the trackball is home and the turntable takes
+						// over from yaw 0.
 						g_orbit_reset_to_turntable = false;
-						g_spin_yaw.store(g_user_yaw.load(std::memory_order_relaxed), std::memory_order_relaxed);
+						tb_clear();
 						g_spin_ramp = 0.0f;
 						g_user_rotated.store(false, std::memory_order_relaxed);
 					}
@@ -2596,10 +2685,9 @@ android_main(struct android_app *app)
 					std::lock_guard<std::mutex> lk(g_orbit_mutex);
 					g_orbit.stop();
 					g_orbit_reset_to_turntable = false;
+					tb_clear();
 				}
 				g_user_rotated.store(false, std::memory_order_relaxed);
-				g_user_yaw.store(0.0f, std::memory_order_relaxed);
-				g_user_pitch.store(0.0f, std::memory_order_relaxed);
 				g_spin_yaw.store(0.0f, std::memory_order_relaxed);
 				g_spin_ramp = 1.0f;
 				load_model_index(app, req);
