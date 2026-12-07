@@ -37,6 +37,7 @@ const ImU32 kText = IM_COL32(235, 240, 247, 255);
 const ImU32 kDim = IM_COL32(150, 158, 170, 255);
 const ImU32 kPill = IM_COL32(255, 255, 255, 20);
 const ImU32 kPillPressed = IM_COL32(51, 166, 255, 90);
+const ImU32 kBadge = IM_COL32(0, 0, 0, 150);  // over a thumbnail, so dark and see-through
 
 struct FontScope {
 	explicit FontScope(TextStyle style) { ImGui::PushFont(mp::ui::StyleFont(style)); }
@@ -225,6 +226,22 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 			dl->AddImageRounded(thumb.texture, a, b, thumb.uv0, thumb.uv1, IM_COL32_WHITE, rounding);
 		} else {
 			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), tile * 0.4f, kDim);
+		}
+		if ((item.tags & kTagAnimated) != 0) {
+			// "Animated" pill in the tile's top-left corner: a play mark and the word.
+			FontScope fs(TextStyle::Small);
+			const char *kAnimated = "Animated";
+			const ImVec2 textSize = ImGui::CalcTextSize(kAnimated);
+			const float inset = std::round(Dp(8.0f));
+			const float pad = std::round(Dp(8.0f));
+			const float glyph = std::round(Dp(18.0f));
+			const float h = std::round(std::max(glyph, textSize.y) + Dp(8.0f));
+			const ImVec2 pa(a.x + inset, a.y + inset);
+			const ImVec2 pb(pa.x + pad + glyph + Dp(4.0f) + textSize.x + pad, pa.y + h);
+			dl->AddRectFilled(pa, pb, kBadge, h * 0.5f);
+			mp::ui::DrawGlyph(dl, Glyph::Play, ImVec2(pa.x + pad + glyph * 0.5f, (pa.y + pb.y) * 0.5f), glyph, kText);
+			dl->AddText(ImVec2(std::round(pa.x + pad + glyph + Dp(4.0f)), std::round(pa.y + (h - textSize.y) * 0.5f)),
+			            kText, kAnimated);
 		}
 		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
