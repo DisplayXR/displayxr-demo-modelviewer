@@ -11,7 +11,7 @@
 # The committed thumbnails (android/src/main/assets/thumbs/) were made with Blender 4.5:
 #   render_thumbs.py -- raw android/src/main/assets/sample.glb@0,10 assets/Fox.glb@-55,15 \
 #       assets/CesiumMan.glb@35,10 assets/BoxAnimated.glb@30,20 assets/AnimatedMorphCube.glb@30,20
-#   python3 frame_thumbs.py raw android/src/main/assets/thumbs
+#   python3 frame_thumbs.py raw android/src/main/assets/thumbs android/src/main/assets/*.glb
 import bpy, sys, os, math
 from mathutils import Vector
 
