@@ -6,6 +6,8 @@
 
 #include "Log.h"
 
+#include "dxr_browser/grid_3d.h"
+
 #include "stb_image.h"  // the implementation is in each leg's stb TU
 
 #include <algorithm>
@@ -24,7 +26,38 @@ std::string LowerExt(const std::string &name)
 	return ext;
 }
 
+// Rows [y, y + h) of columns [x, x + w) of a fullW-wide RGBA picture.
+void CopyRegion(const stbi_uc *px, uint32_t fullW, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                std::vector<uint8_t> &out)
+{
+	out.resize((size_t)w * h * 4);
+	for (uint32_t r = 0; r < h; ++r) {
+		const stbi_uc *src = px + ((size_t)(y + r) * fullW + x) * 4;
+		std::copy(src, src + (size_t)w * 4, out.begin() + (size_t)r * w * 4);
+	}
+}
+
 } // namespace
+
+bool
+IsPairThumbnail(const std::string &uri)
+{
+	const size_t dot = uri.rfind('.');
+	const std::string stem = dot == std::string::npos ? uri : uri.substr(0, dot);
+	return stem.size() > 4 && stem.compare(stem.size() - 4, 4, "_2x1") == 0;
+}
+
+bool
+ModelProvider::TakeSecondView(int64_t id, dxr::browser::Thumbnail &out)
+{
+	for (auto it = seconds_.begin(); it != seconds_.end(); ++it) {
+		if (it->id != id) continue;
+		out = std::move(*it);
+		seconds_.erase(it);
+		return true;
+	}
+	return false;
+}
 
 int64_t
 ModelItemId(const ModelEntry &entry)
@@ -212,6 +245,30 @@ ModelProvider::TakeThumbnail(dxr::browser::Thumbnail &out)
 	if (px == nullptr || w <= 0 || h <= 0) {
 		LOG_WARN("browser: could not decode %s", e->thumb.c_str());
 		if (px != nullptr) stbi_image_free(px);
+		return true;
+	}
+	// A view pair: the left half is the thumbnail, the right half the second view (the
+	// same region of the other half, dxr::browser::OtherViewRegion).
+	uint32_t ox = 0, oy = 0;
+	const uint32_t half = (uint32_t)w / 2;
+	if (IsPairThumbnail(e->thumb) &&
+	    dxr::browser::OtherViewRegion(dxr::browser::PairPacking::SideBySide, (uint32_t)w, (uint32_t)h, 0, 0, half,
+	                                  (uint32_t)h, ox, oy)) {
+		out.width = half;
+		out.height = (uint32_t)h;
+		out.flags = kThumbPair;
+		CopyRegion(px, (uint32_t)w, 0, 0, half, (uint32_t)h, out.rgba);
+		dxr::browser::Thumbnail second;
+		second.id = id;
+		second.width = half;
+		second.height = (uint32_t)h;
+		CopyRegion(px, (uint32_t)w, ox, oy, half, (uint32_t)h, second.rgba);
+		stbi_image_free(px);
+		// One waiting second view per item, and only a few: the view takes them the frame
+		// it uploads the first.
+		for (auto it = seconds_.begin(); it != seconds_.end();) it = it->id == id ? seconds_.erase(it) : it + 1;
+		if (seconds_.size() >= 16) seconds_.erase(seconds_.begin());
+		seconds_.push_back(std::move(second));
 		return true;
 	}
 	out.width = (uint32_t)w;
