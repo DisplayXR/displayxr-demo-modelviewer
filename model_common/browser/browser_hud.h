@@ -8,10 +8,15 @@
 //     from_mediaplayer/), with its own command buffers and fences, because the model
 //     renderer records and submits its own;
 //   - the browser view (model_browser.h) over a ModelProvider (model_provider.h);
-//   - the flat-mode borrow: while the browser shows, the panel is asked for its 2D mode
-//     so the page reads cleanly, and the previous mode is handed back on close unless
-//     something else changed the mode meanwhile. The panel is never left dark: the
-//     projection layer keeps rendering under the page.
+//   - the mode borrow: while the browser shows, the panel is asked for its 2D mode so the
+//     page reads cleanly, or for its 3D mode while the page's "2D | 3D" switch is on 3D;
+//     the mode in force before is handed back on close (or a pick) unless something else
+//     changed the mode meanwhile. The switch is remembered between openings and launches
+//     (browser_view.txt in HudInit::state_dir); a fresh install starts in 2D;
+//   - the 3D grid's projection pass (render_grid_3d): with the switch on 3D, the leg hands
+//     the browser its projection image instead of rendering the model, and the tiles are
+//     drawn there, a view pair per tile (model_browser.h, grid_3d_renderer.h). The panel is
+//     never left dark: the projection layer keeps rendering under the page.
 //
 // Android creates the HUD at bring-up at the window's size (HudInit::width/height) and
 // feeds touches; desktop creates it on the first show and follows the window's size
@@ -67,6 +72,9 @@ struct HudInit {
 	bool async = false;
 	// Desktop: the recents and folders (Add folder..., the cross on a folder). Not owned.
 	DesktopPlaces *places = nullptr;
+	// Where browser_view.txt (the page's remembered settings) lives: the app's data
+	// directory on Android. Empty: `places`' directory (desktop), else nothing is kept.
+	std::string state_dir;
 };
 
 // Bring the browser up. Non-fatal: false leaves the app as it was (Open goes straight to the
@@ -103,17 +111,29 @@ void add_folder(const std::string &path);
 // Desktop: a model was opened (any way): it goes to the top of Recent.
 void note_opened(const std::string &path);
 
-// Render thread, between xrBeginFrame and xrEndFrame: when showing, draw this frame and fill
+// Render thread, between xrBeginFrame and xrEndFrame, BEFORE the projection is rendered
+// (render_grid_3d draws what this call laid out): when showing, draw this frame and fill
 // `layer` (returns true). The layer goes last, over the projection and every other layer.
 // `width` x `height`: the window's size in pixels (0 x 0 = keep the HUD's size); a change
 // remakes the HUD's swapchain. `ui_scale`: as in HudInit (0 = unchanged).
 bool render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width = 0, uint32_t height = 0,
             float ui_scale = 0.0f);
 
-// Every frame, on the thread that requests modes: the flat-mode borrow. `active` is the
-// current rendering-mode index, `flat` the requestable 2D mode (or -1 when there is none),
-// `request` asks for a mode.
-void update_mode_borrow(uint32_t active, int32_t flat, const std::function<void(uint32_t mode)> &request);
+// Render thread, after render() and in place of the model's render, with the projection
+// swapchain image acquired: when the browser shows with its 3D grid on, draw the grid into
+// `image` (atlas_width x atlas_height, `format`), views 0..view_count-1 at render_width x
+// render_height tiles in `tile_columns` columns, wait for it, and return true; the caller
+// then submits the projection as usual and skips the model. False: nothing was drawn,
+// render the frame as usual. One view is fine (the first pictures, flat).
+bool render_grid_3d(VkImage image, VkFormat format, uint32_t atlas_width, uint32_t atlas_height,
+                    uint32_t render_width, uint32_t render_height, uint32_t tile_columns, uint32_t view_count);
+
+// Every frame, on the thread that requests modes: the mode borrow. `active` is the current
+// rendering-mode index, `flat` the requestable 2D mode and `mode3d` the requestable 3D mode
+// (-1 when there is none; no 3D mode hides the page's "2D | 3D" switch), `request` asks for
+// a mode.
+void update_mode_borrow(uint32_t active, int32_t flat, int32_t mode3d,
+                        const std::function<void(uint32_t mode)> &request);
 
 // The runtime rejected the layer: stop showing it this session (Open falls back to the
 // caller's dialog).

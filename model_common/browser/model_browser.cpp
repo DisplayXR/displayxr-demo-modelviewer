@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace mvbrowser {
 
@@ -33,6 +34,7 @@ constexpr int kDeskSlots = 48;       // ... and on desktop, where more tiles fit
 constexpr uint32_t kTile = 512;      // the committed thumbnails' edge, px
 constexpr size_t kUploadsPerFrame = 4;
 constexpr float kMaxTileDp = 280.0f;  // a few big tiles read better than a row of small ones
+constexpr float kFade3D = 3.0f;       // dp / design px: the 3D tiles' border, faded to the page
 
 // The player's browser palette (MediaBrowser.cpp), opaque page.
 const ImU32 kPage = IM_COL32(13, 15, 20, 255);
@@ -73,6 +75,42 @@ struct DeskFont {
 float Round(float v) { return std::floor(v + 0.5f); }
 
 bool Inside(float x, float y, ImVec2 a, ImVec2 b) { return x >= a.x && y >= a.y && x < b.x && y < b.y; }
+
+// An ImGui texture id as the opaque 64-bit handle Grid3DFrame carries (the Vulkan backend's
+// ids are descriptor sets).
+uint64_t TextureKey(ImTextureID id)
+{
+	static_assert(sizeof(ImTextureID) <= sizeof(uint64_t), "ImTextureID wider than 64 bits");
+	uint64_t v = 0;
+	std::memcpy(&v, &id, sizeof(id));
+	return v;
+}
+
+// The "2D | 3D" switch: a pill of two segments at `a`, each `segW` x `h`. `pressed`: the
+// segment held (0, 1, or -1), `hovered` likewise. The player's segmented chips
+// (MediaBrowser.cpp's ChipRow): an outline, the chosen segment filled and in the accent.
+void DrawModeSwitch(ImDrawList *dl, ImVec2 a, float segW, float h, bool on3D, int pressed, int hovered,
+                    float stroke)
+{
+	const ImU32 kOutline = IM_COL32(255, 255, 255, 110);
+	const ImU32 kChosen = IM_COL32(51, 166, 255, 64);
+	const float r = h * 0.5f;
+	const ImVec2 b(a.x + 2.0f * segW, a.y + h);
+	const int chosen = on3D ? 1 : 0;
+	for (int k = 0; k < 2; ++k) {
+		const ImVec2 sa(a.x + segW * (float)k, a.y), sb(sa.x + segW, b.y);
+		const ImDrawFlags corners = k == 0 ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight;
+		if (k == chosen) dl->AddRectFilled(sa, sb, kChosen, r, corners);
+		else if (k == pressed) dl->AddRectFilled(sa, sb, kPressed, r, corners);
+		else if (k == hovered) dl->AddRectFilled(sa, sb, kHoverFill, r, corners);
+		const char *label = k == 0 ? "2D" : "3D";
+		const ImVec2 size = ImGui::CalcTextSize(label);
+		dl->AddText(ImVec2(std::round(sa.x + (segW - size.x) * 0.5f), std::round(sa.y + (h - size.y) * 0.5f)),
+		            k == chosen ? kAccent : kText, label);
+	}
+	dl->AddRect(a, b, kOutline, r, 0, stroke);
+	dl->AddLine(ImVec2(a.x + segW, a.y), ImVec2(a.x + segW, b.y), kOutline, stroke);
+}
 
 // The formats the Android leg loads: .glb and .gltf, any case (android CMakeLists.txt).
 bool OpensOnTouch(const dxr::browser::Item &item)
@@ -117,11 +155,14 @@ ModelBrowser::Init(VkPhysicalDevice physicalDevice, VkDevice device, uint32_t fr
 	provider_ = provider;
 	look_ = look;
 	const int slots = look_ == Look::Desktop ? kDeskSlots : kSlots;
-	if (!atlas_.Initialize(physicalDevice, device, kTile, (uint32_t)slots, framesInFlight)) {
+	// Twice the slots: the second half holds the pairs' second views, for the 3D grid.
+	if (!atlas_.Initialize(physicalDevice, device, kTile, (uint32_t)slots * 2, framesInFlight)) {
 		LOG_ERROR("browser: thumbnail atlas init failed");
 		return false;
 	}
+	slots_ = slots;
 	feeder_.Reset(slots);
+	second_.Reset(slots);
 	library_.SetDefaultSource("Samples", true);  // one source, in the provider's order
 	if (look_ == Look::Touch) {
 		library_.SetSupported(OpensOnTouch);
@@ -193,6 +234,7 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 	if (!ready_) return Action::None;
 	TakeList();  // a listing that finished on the provider's worker
 	feeder_.NextFrame();
+	second_.NextFrame();
 	return look_ == Look::Desktop ? BuildDesktop(hudW, hudH, now) : BuildTouch(hudW, hudH, now);
 }
 
@@ -208,19 +250,97 @@ ModelBrowser::PumpThumbnails(size_t uploads)
 	    },
 	    kTile, uploads,
 	    [this](int slot, const dxr::browser::Thumbnail &t) {
-		    return atlas_.Upload(slot, t.rgba.data(), t.width, t.height);  // false: next frame
+		    if (!atlas_.Upload(slot, t.rgba.data(), t.width, t.height)) return false;  // next frame
+		    // A pair: keep its second view for the 3D grid (a new first view means a new
+		    // second one: the old upload goes).
+		    dxr::browser::Thumbnail second;
+		    if ((t.flags & kThumbPair) != 0 && provider_->TakeSecondView(t.id, second)) {
+			    if (secondData_.size() >= (size_t)slots_ * 2) secondData_.clear();  // bounded; re-read on demand
+			    secondData_[t.id] = std::move(second);
+			    second_.Remove(t.id);
+		    }
+		    return true;
 	    });
+	if (grid3D_) PumpSecondViews();
+}
+
+void
+ModelBrowser::PumpSecondViews()
+{
+	for (const dxr::browser::VisibleTile &t : tiles_) {
+		if (t.position >= shown_.size()) continue;
+		const int64_t id = library_.Items()[shown_[t.position]].id;
+		if (second_.Contains(id)) continue;
+		auto it = secondData_.find(id);
+		if (it == secondData_.end()) continue;
+		int slot = -1;
+		if (!second_.Assign(id, slot)) break;  // every slot drawn this frame
+		const dxr::browser::Thumbnail &v = it->second;
+		if (!atlas_.Upload(slots_ + slot, v.rgba.data(), v.width, v.height)) {
+			second_.Remove(id);  // this frame's upload budget is spent
+			break;
+		}
+	}
+}
+
+void
+ModelBrowser::BeginFrame3D(float hudW, float hudH, float x0, float y0, float x1, float y1, float fade)
+{
+	frame3D_.active = grid3D_;
+	frame3D_.uiW = hudW;
+	frame3D_.uiH = hudH;
+	frame3D_.clip[0] = x0;
+	frame3D_.clip[1] = y0;
+	frame3D_.clip[2] = x1;
+	frame3D_.clip[3] = y1;
+	const ImVec4 page = ImGui::ColorConvertU32ToFloat4(kPage);
+	frame3D_.background[0] = page.x;
+	frame3D_.background[1] = page.y;
+	frame3D_.background[2] = page.z;
+	frame3D_.fade = fade;
+	frame3D_.tiles.clear();
+}
+
+bool
+ModelBrowser::AddPairTile(const dxr::browser::Item &item, float ax, float ay, float bx, float by)
+{
+	if (!grid3D_) return false;
+	int slot = -1;
+	mp::browser::ThumbnailAtlas::Thumb first;
+	if (!feeder_.Use(item.id, slot) || !atlas_.Get(slot, first)) return false;
+	dxr::browser::PairTile p;
+	p.x0 = ax;
+	p.y0 = ay;
+	p.x1 = bx;
+	p.y1 = by;
+	p.texture[0] = TextureKey(first.texture);
+	p.uv[0] = dxr::browser::UvRect{first.uv0.x, first.uv0.y, first.uv1.x, first.uv1.y};
+	// The second view; a single picture (or one not uploaded yet) shows in every view, flat.
+	mp::browser::ThumbnailAtlas::Thumb second;
+	if (second_.Use(item.id, slot) && atlas_.Get(slots_ + slot, second)) {
+		p.texture[1] = TextureKey(second.texture);
+		p.uv[1] = dxr::browser::UvRect{second.uv0.x, second.uv0.y, second.uv1.x, second.uv1.y};
+	} else {
+		p.texture[1] = p.texture[0];
+		p.uv[1] = p.uv[0];
+	}
+	// The pairs are authored for the panel: no shift (dxr::browser::AuthoredDepth()), so the
+	// crops stay the slots' own.
+	frame3D_.tiles.push_back(p);
+	return true;
 }
 
 void
 ModelBrowser::DrawTilePicture(ImDrawList *dl, const dxr::browser::Item &item, float ax, float ay, float bx, float by,
-                              float rounding, bool desktop)
+                              float rounding, bool desktop, bool pictureOnPage)
 {
 	const ImVec2 a(ax, ay), b(bx, by);
-	dl->AddRectFilled(a, b, desktop ? kSurface : kTileBg, rounding);
+	if (pictureOnPage) dl->AddRectFilled(a, b, desktop ? kSurface : kTileBg, rounding);
 	int slot = -1;
 	mp::browser::ThumbnailAtlas::Thumb thumb;
-	if (feeder_.Use(item.id, slot) && atlas_.Get(slot, thumb)) {
+	if (!pictureOnPage) {
+		// The projection layer draws it (Frame3D()).
+	} else if (feeder_.Use(item.id, slot) && atlas_.Get(slot, thumb)) {
 		dl->AddImageRounded(thumb.texture, a, b, thumb.uv0, thumb.uv1, IM_COL32_WHITE, rounding);
 	} else if (desktop) {
 		DrawModelGlyph(dl, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (bx - ax) * 0.36f, kTextFaint);
@@ -266,6 +386,17 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	const ImVec2 otherA(hudW - margin - pillW, top + (barH - pillH) * 0.5f);
 	const ImVec2 otherB(hudW - margin, otherA.y + pillH);
 
+	// "2D | 3D", left of it: 36 dp tall, hit 48 dp (the player's chip metrics).
+	const float switchH = std::round(Dp(36.0f));
+	const float segW = std::round(Dp(56.0f));
+	const ImVec2 switchA(otherA.x - std::round(Dp(12.0f)) - 2.0f * segW, top + std::round((barH - switchH) * 0.5f));
+	const float hitPad = std::round((button - switchH) * 0.5f);
+	auto switchSegment = [&](float x, float y) {
+		if (!toggleShown_ || y < switchA.y - hitPad || y >= switchA.y + switchH + hitPad) return -1;
+		if (x < switchA.x || x >= switchA.x + 2.0f * segW) return -1;
+		return x < switchA.x + segW ? 0 : 1;
+	};
+
 	const float gridTop = top + barH;
 	const float gridBottom = hudH - mp::ui::g_systemBarBottom;
 	const float viewH = std::max(0.0f, gridBottom - gridTop);
@@ -295,6 +426,8 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 			pressed_ = Target::Back;
 		} else if (Inside(mx, my, otherA, otherB)) {
 			pressed_ = Target::OtherFiles;
+		} else if (switchSegment(mx, my) >= 0) {
+			pressed_ = switchSegment(mx, my) == 0 ? Target::Show2D : Target::Show3D;
 		} else if (grid_.Press(mx, my, now)) {
 			pressed_ = Target::Grid;
 		} else {
@@ -314,6 +447,11 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 			action = Action::Close;
 		} else if (pressed_ == Target::OtherFiles && (!valid || Inside(mx, my, otherA, otherB))) {
 			action = Action::OtherFiles;
+		} else if (pressed_ == Target::Show2D || pressed_ == Target::Show3D) {
+			// Released on the segment it went down on (or the finger left the screen).
+			const bool want3D = pressed_ == Target::Show3D;
+			const bool same = !valid || switchSegment(mx, my) == (want3D ? 1 : 0);
+			if (same && want3D != grid3D_) action = Action::Toggle3D;
 		}
 		pressed_ = Target::None;
 	}
@@ -321,7 +459,9 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	grid_.Update(now);
 
 	// ── Draw ──
-	dl->AddRectFilled(ImVec2(0, 0), ImVec2(hudW, hudH), kPage);
+	// In 3D, once the projection layer shows the grid, the band is left see-through.
+	if (!seeThrough_) dl->AddRectFilled(ImVec2(0, 0), ImVec2(hudW, hudH), kPage);
+	BeginFrame3D(hudW, hudH, 0.0f, gridTop, hudW, gridBottom, std::round(Dp(kFade3D)));
 
 	// Grid first, clipped to its band, so it scrolls under the bars.
 	dl->PushClipRect(ImVec2(0.0f, gridTop), ImVec2(hudW, gridBottom), true);
@@ -333,7 +473,8 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 		const ImVec2 a(t.x, t.y);
 		const ImVec2 b(a.x + tile, a.y + tile);
 		const dxr::browser::Item &item = library_.Items()[shown_[t.position]];
-		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, false);
+		const bool paired = AddPairTile(item, a.x, a.y, b.x, b.y);
+		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, false, !(paired && seeThrough_));
 		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
 		const std::string caption = mp::ui::FitText(item.Caption(), tile);
@@ -362,6 +503,11 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 		dl->AddText(ImVec2(std::round(otherA.x + Dp(16.0f) + Dp(24.0f) + Dp(8.0f)), std::round(otherA.y + (pillH - h) * 0.5f)),
 		            kText, kOther);
 	}
+	if (toggleShown_) {
+		FontScope f(TextStyle::Row);
+		const int held = pressed_ == Target::Show2D ? 0 : pressed_ == Target::Show3D ? 1 : -1;
+		DrawModeSwitch(dl, switchA, segW, switchH, grid3D_, held, -1, std::max(1.0f, std::round(Dp(1.0f))));
+	}
 
 	// Under the system bar: the page, not the grid.
 	dl->AddRectFilled(ImVec2(0.0f, gridBottom), ImVec2(hudW, hudH), kPage);
@@ -385,7 +531,9 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(kPage));
+	// In 3D, once the projection layer shows the grid, the window is see-through behind the
+	// grid (the header and the sidebar paint their own panels).
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(seeThrough_ ? IM_COL32(0, 0, 0, 0) : kPage));
 	ImGui::Begin("##model_browser", nullptr,
 	             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
 	                 ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav |
@@ -468,6 +616,27 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		            hovered ? kText : kTextDim, kOther);
 		if (hovered) ImGui::SetTooltip("Choose a file with the system's file dialog");
 		if (clicked) action = Action::OtherFiles;
+	}
+	if (toggleShown_) {
+		// "2D | 3D", left of Other files...
+		DeskFont f(DeskText::Body);
+		const float segW = Round(Px(44.0f));
+		const ImVec2 a(otherX - Round(Px(10.0f)) - 2.0f * segW, Round((headerH - btn) * 0.5f));
+		int held = -1, over = -1;
+		for (int k = 0; k < 2; ++k) {
+			ImGui::SetCursorScreenPos(ImVec2(a.x + segW * (float)k, a.y));
+			ImGui::PushID(k);
+			const bool clicked = ImGui::InvisibleButton("##grid_mode", ImVec2(segW, btn));
+			ImGui::PopID();
+			if (ImGui::IsItemActive()) held = k;
+			if (ImGui::IsItemHovered()) {
+				over = k;
+				ImGui::SetTooltip("%s", k == 0 ? "Flat thumbnails" : "Thumbnails in 3D");
+			}
+			if (clicked && (k == 1) != grid3D_) action = Action::Toggle3D;
+		}
+		DrawModeSwitch(dl, a, segW, btn, grid3D_, held, over, std::max(1.0f, Round(Px(1.0f))));
+		otherX = a.x;
 	}
 	{
 		const dxr::browser::Source *s =
@@ -588,6 +757,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 	grid_.Update(now);
 
 	dl->PushClipRect(gmin, gmax, true);
+	BeginFrame3D(hudW, hudH, gmin.x, gmin.y, gmax.x, gmax.y, Round(Px(kFade3D)));
 	grid_.Visible(tiles_);
 	PumpThumbnails(kUploadsPerFrame);
 	for (const dxr::browser::VisibleTile &t : tiles_) {
@@ -595,7 +765,8 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const ImVec2 a(t.x, t.y);
 		const ImVec2 b(a.x + tile, a.y + tile);
 		const dxr::browser::Item &item = library_.Items()[shown_[t.position]];
-		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, true);
+		const bool paired = AddPairTile(item, a.x, a.y, b.x, b.y);
+		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, true, !(paired && seeThrough_));
 		const bool hovered = haveHover && hoverTile == t.position;
 		const bool pressed = hovered && havePressTile_ && pressTile_ == t.position && io.MouseDown[0];
 		if (pressed) {

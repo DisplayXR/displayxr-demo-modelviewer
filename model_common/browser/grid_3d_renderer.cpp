@@ -13,17 +13,7 @@
 #include <cstring>
 #include <vector>
 
-#if defined(__ANDROID__)
-#include <android/log.h>
-#define G3_LOG(...) __android_log_print(ANDROID_LOG_INFO, "ModelViewer", __VA_ARGS__)
-#else
-#include <cstdio>
-#define G3_LOG(...)                                                                                                    \
-	do {                                                                                                           \
-		std::fprintf(stderr, __VA_ARGS__);                                                                     \
-		std::fprintf(stderr, "\n");                                                                            \
-	} while (0)
-#endif
+#include "Log.h"  // from_mediaplayer: the leg's log
 
 namespace mvbrowser {
 
@@ -97,7 +87,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 	rpci.dependencyCount = 1;
 	rpci.pDependencies = &dep;
 	if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) != VK_SUCCESS) {
-		G3_LOG("grid 3D: vkCreateRenderPass failed");
+		LOG_WARN("browser: 3D grid: vkCreateRenderPass failed");
 		return false;
 	}
 
@@ -113,7 +103,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 	dslci.bindingCount = 1;
 	dslci.pBindings = &b;
 	if (vkCreateDescriptorSetLayout(device_, &dslci, nullptr, &setLayout_) != VK_SUCCESS) {
-		G3_LOG("grid 3D: vkCreateDescriptorSetLayout failed");
+		LOG_WARN("browser: 3D grid: vkCreateDescriptorSetLayout failed");
 		return false;
 	}
 	VkPushConstantRange pc = {};
@@ -126,7 +116,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 	plci.pushConstantRangeCount = 1;
 	plci.pPushConstantRanges = &pc;
 	if (vkCreatePipelineLayout(device_, &plci, nullptr, &pipeLayout_) != VK_SUCCESS) {
-		G3_LOG("grid 3D: vkCreatePipelineLayout failed");
+		LOG_WARN("browser: 3D grid: vkCreatePipelineLayout failed");
 		return false;
 	}
 
@@ -142,7 +132,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 	VkShaderModule vert = makeModule(grid_3d_vert_data, sizeof(grid_3d_vert_data));
 	VkShaderModule frag = makeModule(grid_3d_frag_data, sizeof(grid_3d_frag_data));
 	if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE) {
-		G3_LOG("grid 3D: shader module creation failed");
+		LOG_WARN("browser: 3D grid: shader module creation failed");
 		if (vert) vkDestroyShaderModule(device_, vert, nullptr);
 		if (frag) vkDestroyShaderModule(device_, frag, nullptr);
 		return false;
@@ -216,7 +206,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 	vkDestroyShaderModule(device_, vert, nullptr);
 	vkDestroyShaderModule(device_, frag, nullptr);
 	if (r != VK_SUCCESS) {
-		G3_LOG("grid 3D: vkCreateGraphicsPipelines failed: %d", (int)r);
+		LOG_WARN("browser: 3D grid: vkCreateGraphicsPipelines failed: %d", (int)r);
 		return false;
 	}
 
@@ -246,7 +236,7 @@ Grid3DRenderer::init(VkPhysicalDevice phys, VkDevice device, VkFormat format, ui
 		if (vkMapMemory(device_, buf.memory, 0, bytes, 0, &p) != VK_SUCCESS) return false;
 		buf.mapped = (Instance *)p;
 	}
-	G3_LOG("grid 3D ready (%u instance buffers, %s target)", bufferCount_, srgbTarget_ ? "sRGB" : "UNORM");
+	LOG_INFO("browser: 3D grid ready (%u instance buffers, %s target)", bufferCount_, srgbTarget_ ? "sRGB" : "UNORM");
 	return true;
 }
 

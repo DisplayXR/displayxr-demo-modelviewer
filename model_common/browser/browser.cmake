@@ -11,8 +11,9 @@
 #                            adds log_android.cpp or log_desktop.cpp)
 #   MV_IMGUI_SOURCES         Dear ImGui at the media player's tag, Vulkan backend only
 #   MV_BROWSER_INCLUDE_DIRS  what those sources include (plus displayxr::browser, Vulkan,
-#                            the OpenXR headers, json.hpp, stb_image.h and vk_frame_ring.h,
-#                            which each caller already has)
+#                            the OpenXR headers, json.hpp, stb_image.h, vk_frame_ring.h and
+#                            the generated grid_3d.{vert,frag}.h shader headers
+#                            (model_common/shaders.cmake), which each caller already has)
 # and generates ui_font.h. Compile with MEDIAPLAYER_WITH_IMGUI=1 and without the
 # player's SDL / X11 defines: input comes through browser_hud's own entry points.
 
@@ -67,6 +68,7 @@ set(MV_BROWSER_SOURCES
     ${MV_BROWSER_DIR}/browser_hud.cpp
     ${MV_BROWSER_DIR}/desktop_places.cpp
     ${MV_BROWSER_DIR}/gltf_info.cpp
+    ${MV_BROWSER_DIR}/grid_3d_renderer.cpp   # needs grid_3d.{vert,frag}.h (shaders.cmake)
     ${MV_BROWSER_DIR}/model_browser.cpp
     ${MV_BROWSER_DIR}/model_provider.cpp)
 

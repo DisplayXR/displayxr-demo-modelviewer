@@ -3068,17 +3068,20 @@ static void RenderThreadFunc(
         // Runtime owns current mode via xr->currentModeIndex.
         // The in-app browser: a pick loads through the same queue as Ctrl+O;
         // "Other files..." and "Add folder..." run their dialogs on the window's
-        // thread; while it shows, the flat mode is borrowed (handed back on close).
+        // thread; while it shows, the flat mode (or the 3D one, its grid switch on)
+        // is borrowed (handed back on close).
         {
             std::string pick;
             if (mvbrowser::take_pick(pick)) QueueSceneLoad(hwnd, pick);
             if (mvbrowser::take_other_files()) PostMessage(hwnd, kBrowserOtherFilesMsg, 0, 0);
             if (mvbrowser::take_add_folder()) PostMessage(hwnd, kBrowserAddFolderMsg, 0, 0);
-            int32_t flat = -1;
+            int32_t flat = -1, mode3d = -1;
             for (uint32_t i = 0; i < xr->renderingModeCount; i++) {
-                if (!xr->renderingModeDisplay3D[i] && xr->renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+                if (!xr->renderingModeIsRequestable[i]) continue;
+                if (flat < 0 && !xr->renderingModeDisplay3D[i]) flat = (int32_t)i;
+                if (mode3d < 0 && xr->renderingModeDisplay3D[i]) mode3d = (int32_t)i;
             }
-            mvbrowser::update_mode_borrow(xr->currentModeIndex, flat, [&inputSnapshot](uint32_t mode) {
+            mvbrowser::update_mode_borrow(xr->currentModeIndex, flat, mode3d, [&inputSnapshot](uint32_t mode) {
                 inputSnapshot.absoluteRenderingModeRequested = (int32_t)mode;
             });
             if (mvbrowser::showing()) {
@@ -3361,6 +3364,12 @@ static void RenderThreadFunc(
                 std::vector<uint8_t> maskCells;
                 uint32_t maskW = 0, maskH = 0;
                 bool haveContentMask = false;
+                // The in-app browser's page, over everything (last), at the window's
+                // client size and DPI scale. Laid out BEFORE the projection: its 3D
+                // grid is drawn there, in place of the model (render_grid_3d below).
+                XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
+                                                         (float)GetDpiForWindow(hwnd) / 96.0f);
 
                 // Aspect-preserving HUD layer footprint (fixes demo-gs#8).
                 // The HUD swapchain has a fixed pixel aspect (hudWidth × hudHeight,
@@ -4094,12 +4103,21 @@ static void RenderThreadFunc(
                             // armed regardless of whether clipFar is currently
                             // nonzero: a source that switched rasterisation
                             // when the clip engaged would jitter on its own.
-                            const bool wantContentMask =
+                            // The browser's 3D grid, when it is on, fills the atlas
+                            // instead of the model (browser_hud.h).
+                            const bool gridDrawn = browserOn &&
+                                mvbrowser::render_grid_3d((*swapchainVkImages)[imageIndex], colorFormat,
+                                                          xr->swapchain.width, xr->swapchain.height, renderW,
+                                                          renderH, cols, (uint32_t)eyeCount);
+                            if (gridDrawn) haveContentBounds = false;  // the model's ROI, not the grid's
+                            const bool wantContentMask = !gridDrawn &&
                                 g_hasDepthBudgetExt && g_depthBudgetExtVersion >= 3 &&
                                 g_transparentBg.load() && g_borderless.load();
                             g_modelRenderer.beginContentMaskFrame(wantContentMask);
 
-                            if (hasGsScene) {
+                            if (gridDrawn) {
+                                // Drawn.
+                            } else if (hasGsScene) {
                                 const auto sceneT0 = std::chrono::high_resolution_clock::now();
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Row-major eye placement in the atlas; for 2×1 SBS
@@ -4764,11 +4782,7 @@ static void RenderThreadFunc(
                     uint32_t extraLayerCount = 0;
                     if (toastLayer2DReady)
                         extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&toastLayer2D;
-                    // The in-app browser's page, over everything (last), at the
-                    // window's client size and DPI scale.
-                    XrCompositionLayerWindowSpaceDXR browserLayer = {};
-                    const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
-                                                             (float)GetDpiForWindow(hwnd) / 96.0f);
+                    // The in-app browser's page (laid out above), over everything, last.
                     if (browserOn)
                         extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&browserLayer;
                     // #116 v2: displayxr-common v2.11.1's EndFrameWithWindowSpaceLayers
@@ -4818,9 +4832,6 @@ static void RenderThreadFunc(
                         frameEndNext);
                     if (browserOn) mvbrowser::report_frame(ended);  // three failures in a row: browser off
                 } else {
-                    XrCompositionLayerWindowSpaceDXR browserLayer = {};
-                    const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
-                                                             (float)GetDpiForWindow(hwnd) / 96.0f);
                     const XrCompositionLayerBaseHeader* browserHdr =
                         (const XrCompositionLayerBaseHeader*)&browserLayer;
                     XrFrameEndInfo endInfo = {XR_TYPE_FRAME_END_INFO};
