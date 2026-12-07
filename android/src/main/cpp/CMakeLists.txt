@@ -53,14 +53,12 @@ FetchContent_MakeAvailable(stb)
 # header is shadowed. Only displayxr::browser's own CMake runs (below), never
 # the repo's top-level one.
 #
-# Pinned to a commit, not a tag: displayxr::browser is displayxr-common#98
-# (feat/browser-module), not tagged yet. Move this to v2.38.0 once it is tagged
-# (and put GIT_SHALLOW TRUE back: a shallow clone needs a tag or branch name).
 # >= v2.38.0: displayxr::browser; >= v2.37.0: mode_table.h live table + worst
 # case (ADR-066); >= v2.35.0: robust_frame.h (#92).
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    GIT_TAG        656774bb3697501ca1e04066989a8f607b3306c3)  # -> v2.38.0 once tagged
+    GIT_TAG        v2.38.0
+    GIT_SHALLOW    TRUE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
