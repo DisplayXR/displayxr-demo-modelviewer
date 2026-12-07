@@ -83,6 +83,8 @@
 #include "content_bounds.h"
 #include "content_mask.h"
 #include "clickthrough.h"       // alpha-coverage readback -> ignoresMouseEvents (Ctrl/Cmd+T)
+#include "browser_hud.h"        // the in-app model browser (model_common/browser/), standalone only
+#include "desktop_places.h"     // its Samples / Recent / folders
 #include <algorithm>
 #include <cstdarg>
 
@@ -644,6 +646,48 @@ static NSView   *g_animButtonBackdrop = nil;
 }
 @end
 
+// ── In-app model browser (model_common/browser/) ──────────────────────────
+// Standalone (no workspace controller), Ctrl+O and the Open button show the
+// browser: Samples, Recent and the user's folders, with "Other files..." for the
+// NSOpenPanel below. It is a full-window XR_DXR window-space layer over the model
+// (submitted last in EndFrame); while it shows, the panel is asked for its 2D mode
+// and handed back its previous one on close, the AppKit chrome is hidden, and the
+// MetalView's mouse and keys go to it instead of the orbit.
+static mvbrowser::DesktopPlaces g_places;
+
+// Window point (bottom-up, the view's) -> HUD pixels (top-down).
+static bool BrowserPointFromView(NSView *view, NSPoint inWindow, float &x, float &y) {
+    if (view == nil || view.window == nil) return false;
+    const NSPoint p = [view convertPoint:inWindow fromView:nil];
+    const NSSize sz = view.bounds.size;
+    const CGFloat bs = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1.0;
+    x = (float)(p.x * bs);
+    y = (float)((view.isFlipped ? p.y : sz.height - p.y) * bs);
+    return p.x >= 0 && p.y >= 0 && p.x < sz.width && p.y < sz.height;
+}
+
+static void BrowserPointerFromEvent(NSView *view, NSEvent *event) {
+    float x = 0, y = 0;
+    BrowserPointFromView(view, [event locationInWindow], x, y);
+    mvbrowser::pointer_move(x, y);
+}
+
+// "Add folder..." in the browser: an NSOpenPanel for a directory.
+static void ChooseBrowserFolder() {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        [panel setCanChooseFiles:NO];
+        [panel setCanChooseDirectories:YES];
+        [panel setAllowsMultipleSelection:NO];
+        [panel setTitle:@"Add a Folder of Models"];
+        [panel setPrompt:@"Add Folder"];
+        if ([panel runModal] == NSModalResponseOK) {
+            NSURL *url = [[panel URLs] firstObject];
+            if (url) mvbrowser::add_folder(std::string([[url path] UTF8String]));
+        }
+    }
+}
+
 static void OpenLoadDialog() {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -677,6 +721,7 @@ static void OpenLoadDialog() {
                         LOG_INFO("Model loaded: %s (%s)", g_loadedFileName.c_str(),
                             model_filesize_str(pathStr).c_str());
                         ApplyAutoFitForLoadedScene();
+                        mvbrowser::note_opened(pathStr);  // the browser's Recent
                     } else {
                         LOG_ERROR("Failed to load model: %s", path);
                         NSAlert *alert = [[NSAlert alloc] init];
@@ -751,8 +796,16 @@ static void OpenLoadDialog() {
 - (BOOL)wantsLayer { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+// The browser's tiles answer the click that also brings the window forward; the
+// model view keeps AppKit's default (that click only activates, so it never spins).
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return mvbrowser::showing(); }
 
 - (void)mouseDown:(NSEvent *)event {
+    if (mvbrowser::showing()) {
+        BrowserPointerFromEvent(self, event);
+        mvbrowser::pointer_button(0, true);
+        return;
+    }
     MarkUserInput(g_input);
     // A press on the model catches a coasting spin or a reset glide.
     if (!g_orbitMotion.inputSuppressed()) g_orbitMotion.stop();
@@ -766,6 +819,10 @@ static void OpenLoadDialog() {
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (mvbrowser::showing()) {
+        BrowserPointerFromEvent(self, event);
+        return;
+    }
     MarkUserInput(g_input);
     const float yawBefore = g_input.yaw, pitchBefore = g_input.pitch;
     if (!(g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse))
@@ -786,6 +843,12 @@ static void OpenLoadDialog() {
 }
 
 - (void)mouseUp:(NSEvent *)event {
+    if (mvbrowser::showing()) {
+        BrowserPointerFromEvent(self, event);
+        mvbrowser::pointer_button(0, false);
+        g_orbitMotion.cancelDrag();
+        return;
+    }
     if (g_orbitMotion.dragging() && g_orbitMotion.dragSource() == modelviewer::OrbitSource::Mouse) {
         g_orbitMotion.endDrag([event timestamp], g_input.yaw, g_input.pitch);
         LogFlingVerdict("mouse");
@@ -827,6 +890,7 @@ static bool AppOwnsRmbWindowMove(NSWindow *w) {
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 
 - (void)rightMouseDown:(NSEvent *)event {
+    if (mvbrowser::showing()) return;
     if (AppOwnsRmbWindowMove(self.window)) {
         MarkUserInput(g_input);
         g_rmbDragging = true;
@@ -860,13 +924,49 @@ static bool AppOwnsRmbWindowMove(NSWindow *w) {
 }
 
 - (void)scrollWheel:(NSEvent *)event {
+    if (mvbrowser::showing()) {
+        // Wheel notches; a trackpad's precise deltas are points (about 90 a notch).
+        const CGFloat dy = [event scrollingDeltaY];
+        mvbrowser::pointer_wheel((float)([event hasPreciseScrollingDeltas] ? dy / 90.0 : dy));
+        return;
+    }
     MarkUserInput(g_input);
     float delta = (float)[event scrollingDeltaY] * 0.02f;
     g_input.viewParams.scaleFactor += delta * 0.5f;
     if (g_input.viewParams.scaleFactor < 0.1f) g_input.viewParams.scaleFactor = 0.1f;
 }
 
+// The browser's keys, by virtual key code (kVK_*): Esc, paging, arrows, Return.
+static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
+    switch (code) {
+        case 53: k = mvbrowser::Key::Escape; return true;
+        case 116: k = mvbrowser::Key::PageUp; return true;
+        case 121: k = mvbrowser::Key::PageDown; return true;
+        case 115: k = mvbrowser::Key::Home; return true;
+        case 119: k = mvbrowser::Key::End; return true;
+        case 126: k = mvbrowser::Key::Up; return true;
+        case 125: k = mvbrowser::Key::Down; return true;
+        case 123: k = mvbrowser::Key::Left; return true;
+        case 124: k = mvbrowser::Key::Right; return true;
+        case 36: k = mvbrowser::Key::Enter; return true;
+        default: return false;
+    }
+}
+
 - (void)keyDown:(NSEvent *)event {
+    if (mvbrowser::showing()) {
+        // The browser has the keyboard: Esc (or Ctrl+O again) goes back, paging keys
+        // scroll; everything else (V, the mode keys, WASD) waits until it closes.
+        NSString *bc = [event charactersIgnoringModifiers];
+        if ([bc length] > 0 && ([bc characterAtIndex:0] == 'o' || [bc characterAtIndex:0] == 'O') &&
+            ([event modifierFlags] & NSEventModifierFlagControl)) {
+            mvbrowser::request_back();
+            return;
+        }
+        mvbrowser::Key k;
+        if (BrowserKeyFromCode([event keyCode], k)) mvbrowser::key(k, true);
+        return;
+    }
     MarkUserInput(g_input);
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
@@ -978,6 +1078,10 @@ static bool AppOwnsRmbWindowMove(NSWindow *w) {
 }
 
 - (void)keyUp:(NSEvent *)event {
+    {
+        mvbrowser::Key k;
+        if (BrowserKeyFromCode([event keyCode], k)) mvbrowser::key(k, false);
+    }
     MarkUserInput(g_input);
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
@@ -1058,7 +1162,7 @@ static void ShowToast(const char *fmt, ...) {
     const CGFloat w = ceil(ts.width + 2 * padX), h = ceil(ts.height + 2 * padY);
     [g_toastBackdrop setFrame:NSMakeRect(floor((vs.width - w) * 0.5), floor(vs.height * 0.10), w, h)];
     [g_toastLabel setFrameOrigin:NSMakePoint(padX, padY)];
-    [g_toastBackdrop setHidden:NO];
+    [g_toastBackdrop setHidden:mvbrowser::showing() ? YES : NO];
     g_toastUntilSec = NowSec() + 1.6;
 }
 
@@ -1363,7 +1467,7 @@ static void ApplyTransparentWindowState() {
     // both (the toast is unioned into its click region). A hidden view is also
     // out of UpdateClickThrough's chrome hit-test, so the bar's area passes
     // clicks through like any other transparent surround.
-    if (g_topBar != nil) [g_topBar setHidden:g_transparentBg ? YES : NO];
+    if (g_topBar != nil) [g_topBar setHidden:(g_transparentBg || mvbrowser::showing()) ? YES : NO];
     [g_window setHasShadow:g_transparentBg ? NO : YES];
     if (!g_transparentBg && g_ignoringMouse) {
         [g_window setIgnoresMouseEvents:NO];
@@ -1382,7 +1486,7 @@ static void ApplyTransparentWindowState() {
 static void UpdateClickThrough() {
     if (g_window == nil || g_metalView == nil) return;
     bool wantIgnore = false;
-    if (g_transparentBg) {
+    if (g_transparentBg && !mvbrowser::showing()) {
         // Never flip mid-gesture: a drag that leaves the silhouette must keep
         // its mouseDragged stream (and its mouseUp).
         if ([NSEvent pressedMouseButtons] != 0) return;
@@ -1562,10 +1666,28 @@ static void UpdateAnimButton() {
     if (!g_animButton || !g_animButtonBackdrop) return;
     std::string clip; int ci, cn; float ct, cd; bool playing;
     if (g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing)) {
-        [g_animButtonBackdrop setHidden:NO];
+        [g_animButtonBackdrop setHidden:mvbrowser::showing() ? YES : NO];
         [g_animButton setTitle:playing ? [NSString stringWithUTF8String:clip.c_str()] : @"Paused"];
     } else {
         [g_animButtonBackdrop setHidden:YES];
+    }
+}
+
+// The browser opened or closed: hide the AppKit chrome over it, or bring it back
+// (the HUD returns on its next refresh). Main thread, once a frame.
+static void SyncBrowserChrome() {
+    static bool s_shown = false;
+    const bool shown = mvbrowser::showing();
+    if (shown == s_shown) return;
+    s_shown = shown;
+    if (g_topBar != nil) [g_topBar setHidden:(g_transparentBg || shown) ? YES : NO];
+    if (shown) {
+        if (g_hudBackdrop != nil) [g_hudBackdrop setHidden:YES];
+        if (g_animButtonBackdrop != nil) [g_animButtonBackdrop setHidden:YES];
+        if (g_toastBackdrop != nil) [g_toastBackdrop setHidden:YES];
+    } else {
+        UpdateAnimButton();
+        g_hudUpdateTimer = 1.0f;  // refresh the HUD on the next frame
     }
 }
 
@@ -1643,9 +1765,9 @@ static void PollEvents(AppXrSession& xr);
 static bool BeginFrame(AppXrSession& xr, XrFrameState& frameState);
 static bool AcquireSwapchainImage(AppXrSession& xr, uint32_t& imageIndex);
 static void ReleaseSwapchainImage(AppXrSession& xr);
-static void EndFrame(AppXrSession& xr, XrTime displayTime,
+static XrResult EndFrame(AppXrSession& xr, XrTime displayTime,
     XrCompositionLayerProjectionView* projViews, uint32_t viewCount,
-    const void* frameEndNext = nullptr);
+    const void* frameEndNext = nullptr, const XrCompositionLayerBaseHeader* overLayer = nullptr);
 static void CleanupOpenXR(AppXrSession& xr);
 
 // ============================================================================
@@ -2536,20 +2658,21 @@ static void ReleaseSwapchainImage(AppXrSession& xr) {
     xrReleaseSwapchainImage(xr.swapchain.swapchain, &ri);
 }
 
-static void EndFrame(AppXrSession& xr, XrTime displayTime,
+// `overLayer` (the in-app browser's page) goes last, over the projection.
+static XrResult EndFrame(AppXrSession& xr, XrTime displayTime,
     XrCompositionLayerProjectionView* projViews, uint32_t viewCount,
-    const void* frameEndNext) {
+    const void* frameEndNext, const XrCompositionLayerBaseHeader* overLayer) {
     XrCompositionLayerProjection layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.space = xr.localSpace;
     layer.viewCount = viewCount;
     layer.views = projViews;
-    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer};
+    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer, overLayer};
     XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
     ei.next = frameEndNext;   // XR_DXR_depth_budget ROI (content mask / bounds)
     ei.displayTime = displayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = 1; ei.layers = layers;
-    xrEndFrame(xr.session, &ei);
+    ei.layerCount = overLayer != nullptr ? 2 : 1; ei.layers = layers;
+    return xrEndFrame(xr.session, &ei);
 }
 
 static void CleanupOpenXR(AppXrSession& xr) {
@@ -3170,7 +3293,33 @@ int main(int argc, char** argv) {
     cursorAdopt.setup(cursor, g_modelRenderer, xr.cursorDepthSpecVersion);
     if (!cursorAdopt.scripted()) cursor.setWindowCocoa((__bridge void*)g_metalView);
 
+    // The in-app model browser (non-fatal: without it Open is the NSOpenPanel).
+    // Made on its first show, at the window's size; lists on its own thread.
+    // DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start (captures).
+    const char* browserEnv = getenv("DXR_MODELVIEWER_BROWSER");
+    if (browserEnv != nullptr && browserEnv[0] == '0') {
+        LOG_INFO("In-app browser off (DXR_MODELVIEWER_BROWSER=0)");
+    } else {
+        g_places.Init(ExeDir());  // the samples sit beside the binary (the .app's Resources)
+        mvbrowser::HudInit bi;
+        bi.session = xr.session;
+        bi.instance = vkInstance;
+        bi.physical_device = physDevice;
+        bi.device = vkDevice;
+        bi.queue = graphicsQueue;
+        bi.queue_family = queueFamilyIndex;
+        bi.io = std::make_shared<mvbrowser::FileModelIo>();
+        bi.catalog = [](std::vector<mvbrowser::ModelEntry>& e, std::vector<dxr::browser::Source>& s) {
+            g_places.List(e, s);
+        };
+        bi.async = true;
+        bi.places = &g_places;
+        if (mvbrowser::hud_init(bi) && browserEnv != nullptr && strcmp(browserEnv, "open") == 0)
+            mvbrowser::request_show();
+    }
+
     auto lastTime = std::chrono::high_resolution_clock::now();
+    bool browserHeldCursor = false;  // the browser parked the depth cursor off the canvas
 
     while (g_running && !xr.exitRequested) {
         PumpMacOSEvents();
@@ -3208,7 +3357,45 @@ int main(int argc, char** argv) {
         // Handle load request (from L key or Open button)
         if (g_input.loadRequested) {
             g_input.loadRequested = false;
-            OpenLoadDialog();
+            // Standalone: the in-app browser (Ctrl+O again closes it). Under a
+            // workspace controller, or if the browser is off: the system dialog.
+            if (mvbrowser::showing()) mvbrowser::request_back();
+            else if (!(IsStandaloneSession(xr) && mvbrowser::request_show())) OpenLoadDialog();
+        }
+        {
+            std::string pick;
+            if (mvbrowser::take_pick(pick)) g_input.pendingLoadPath = pick;  // loads below
+            if (mvbrowser::take_other_files()) OpenLoadDialog();
+            if (mvbrowser::take_add_folder()) ChooseBrowserFolder();
+            // The browser shows flat: borrow the requestable 2D mode, hand the old one back.
+            int32_t flat = -1;
+            for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+                if (!xr.renderingModeDisplay3D[i] && xr.renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+            }
+            mvbrowser::update_mode_borrow(g_input.currentRenderingMode, flat, [](uint32_t mode) {
+                g_input.currentRenderingMode = mode;
+                g_input.renderingModeChangeRequested = true;
+            });
+            SyncBrowserChrome();
+            if (mvbrowser::showing()) {
+                // Hover: the pointer is polled (the view has no tracking area), and
+                // handed on only when it moved, so it never undoes a click's position.
+                static float s_lastX = -1.0f, s_lastY = -1.0f;
+                static bool s_lastIn = false;
+                float bx = 0, by = 0;
+                const bool in = g_window != nil &&
+                                BrowserPointFromView(g_metalView, [g_window mouseLocationOutsideOfEventStream], bx, by);
+                if (in && (!s_lastIn || bx != s_lastX || by != s_lastY)) mvbrowser::pointer_move(bx, by);
+                else if (!in && s_lastIn) mvbrowser::pointer_leave();
+                s_lastIn = in;
+                s_lastX = bx;
+                s_lastY = by;
+                cursor.setPointerUV(-1.0f, -1.0f);  // off the canvas: the OS cursor, no depth cursor
+                browserHeldCursor = true;
+            } else if (browserHeldCursor) {
+                browserHeldCursor = false;
+                if (!cursorAdopt.scripted()) cursor.clearPointerUV();  // the window's pointer again
+            }
         }
 
         // Handle drag-and-drop load
@@ -3220,6 +3407,7 @@ int main(int argc, char** argv) {
                 if (g_modelRenderer.loadModel(p.c_str())) {
                     g_loadedFileName = model_basename(p);
                     ApplyAutoFitForLoadedScene();
+                    mvbrowser::note_opened(p);  // the browser's Recent
                 }
             }
         }
@@ -4044,16 +4232,33 @@ int main(int argc, char** argv) {
                     dxr::ChainContentMask(roiChain, contentMask, g_contentMaskCells, g_contentMaskW, g_contentMaskH);
                 if (haveContentBounds) dxr::ChainContentBounds(roiChain, contentBounds, contentBoundsUV);
 
+                // The in-app browser's page, over everything (at the window's
+                // pixel size; its UI scale is the backing scale factor).
+                XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                bool browserOn = false;
+                if (g_metalView != nil && g_window != nil) {
+                    const CGFloat bs = g_window.backingScaleFactor > 0 ? g_window.backingScaleFactor : 1.0;
+                    const NSSize vs = g_metalView.bounds.size;
+                    browserOn = mvbrowser::render(&browserLayer, (uint32_t)lround(vs.width * bs),
+                                                  (uint32_t)lround(vs.height * bs), (float)bs);
+                }
+                const XrCompositionLayerBaseHeader* browserHdr =
+                    browserOn ? (const XrCompositionLayerBaseHeader*)&browserLayer : nullptr;
+                XrResult endResult;
                 if (rendered) {
-                    EndFrame(xr, frameState.predictedDisplayTime,
-                        projectionViews.data(), (uint32_t)projectionViews.size(), roiChain.next);
+                    endResult = EndFrame(xr, frameState.predictedDisplayTime,
+                        projectionViews.data(), (uint32_t)projectionViews.size(), roiChain.next, browserHdr);
                 } else {
                     XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
                     ei.next = roiChain.next;
                     ei.displayTime = frameState.predictedDisplayTime;
                     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                    ei.layerCount = 0; ei.layers = nullptr;
-                    xrEndFrame(xr.session, &ei);
+                    ei.layerCount = browserOn ? 1 : 0; ei.layers = browserOn ? &browserHdr : nullptr;
+                    endResult = xrEndFrame(xr.session, &ei);
+                }
+                if (browserOn) {
+                    if (endResult == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
+                    else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
                 }
             }
         } else {
@@ -4159,7 +4364,7 @@ int main(int argc, char** argv) {
                         ceilf(textBounds.size.height + pad));
                     [g_hudBackdrop setFrame:hudFrame];
                     [g_hudView setNeedsDisplay:YES];
-                    [g_hudBackdrop setHidden:NO];
+                    [g_hudBackdrop setHidden:mvbrowser::showing() ? YES : NO];
                 } else if (g_hudView != nil && NowSec() < g_handHintUntilSec) {
                     // First hand detection: a transient hint in the HUD chip,
                     // even with the full HUD hidden.
@@ -4174,7 +4379,7 @@ int main(int argc, char** argv) {
                                  options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
                     [g_hudBackdrop setFrame:NSMakeRect(8, 8, ceilf(tb.size.width + 20.0), ceilf(tb.size.height + 20.0))];
                     [g_hudView setNeedsDisplay:YES];
-                    [g_hudBackdrop setHidden:NO];
+                    [g_hudBackdrop setHidden:mvbrowser::showing() ? YES : NO];
                 } else if (g_hudBackdrop != nil) {
                     [g_hudBackdrop setHidden:YES];
                 }
@@ -4191,6 +4396,7 @@ int main(int argc, char** argv) {
     }
 
     LOG_INFO("=== Shutting down ===");
+    mvbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_xrForMcp = nullptr;  // session is going away; stop touching MCP tools
     g_modelRenderer.setOverlayDraw(nullptr);
     g_modelRenderer.cleanup();      // waits for the device: the hand buffers are idle after this

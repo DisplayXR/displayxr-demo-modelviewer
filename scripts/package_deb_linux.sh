@@ -49,8 +49,14 @@ ASSETS_SUBDIR=""                                    # repo dir to bundle under a
 # so the user can demo animation-clip switching via the file-open dialog, plus
 # material_grid.glb (#70) which shows every supported material feature at once.
 # "repo-relative-src:installed-basename" pairs.
+# The in-app browser's Samples (model_common/browser/sample_models.h) are the
+# animated models too, and every sample's thumbnail goes in thumbs/ (below).
 DEFAULT_ASSETS=("windows/assets/sample.glb:sample.glb" "assets/Fox.glb:Fox.glb"
+                "assets/CesiumMan.glb:CesiumMan.glb" "assets/BoxAnimated.glb:BoxAnimated.glb"
+                "assets/AnimatedMorphCube.glb:AnimatedMorphCube.glb"
                 "assets/material_grid.glb:material_grid.glb")
+# The browser's committed 512 px sample thumbnails, shared with the Android APK.
+THUMBS_DIR="android/src/main/assets/thumbs"
 
 set -euo pipefail
 
@@ -115,6 +121,13 @@ for pair in "${DEFAULT_ASSETS[@]:-}"; do
     echo "warn: default asset '${pair%%:*}' not found — the demo launches with NO bundled model." >&2
   fi
 done
+
+# The in-app browser's sample thumbnails, in thumbs/ beside the binary.
+if [ -d "$ROOT/$THUMBS_DIR" ]; then
+  install -d "$APPDIR/thumbs"
+  install -m 0644 "$ROOT/$THUMBS_DIR"/*.png "$APPDIR/thumbs/"
+  echo "==> browser thumbnails staged: thumbs/"
+fi
 
 # Launcher wrapper on PATH.
 cat > "$STAGE/usr/bin/$PKG" <<EOF

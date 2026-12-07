@@ -199,6 +199,14 @@ Section "DXR Model Viewer" SecDemo
     File "${BIN_DIR}\material_grid.glb"
     File "${BIN_DIR}\coat_test.glb"
     File "${BIN_DIR}\diffuse_fuzz_test.glb"
+    ; The in-app model browser's other samples, and every sample's thumbnail.
+    File "${BIN_DIR}\Fox.glb"
+    File "${BIN_DIR}\CesiumMan.glb"
+    File "${BIN_DIR}\BoxAnimated.glb"
+    File "${BIN_DIR}\AnimatedMorphCube.glb"
+    SetOutPath "$INSTDIR\thumbs"
+    File "${BIN_DIR}\thumbs\*.png"
+    SetOutPath "$INSTDIR"
 
     ; OpenXR loader — an OpenXR app must carry its own openxr_loader.dll next
     ; to the exe. The runtime ships a copy in its install dir, but that dir is
@@ -347,6 +355,12 @@ Section "Uninstall"
     Delete "$INSTDIR\material_grid.glb"
     Delete "$INSTDIR\coat_test.glb"
     Delete "$INSTDIR\diffuse_fuzz_test.glb"
+    Delete "$INSTDIR\Fox.glb"
+    Delete "$INSTDIR\CesiumMan.glb"
+    Delete "$INSTDIR\BoxAnimated.glb"
+    Delete "$INSTDIR\AnimatedMorphCube.glb"
+    Delete "$INSTDIR\thumbs\*.png"
+    RMDir "$INSTDIR\thumbs"
     Delete "$INSTDIR\openxr_loader.dll"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"

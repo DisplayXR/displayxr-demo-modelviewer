@@ -64,6 +64,7 @@ target_include_directories(model_viewer_handle_vk_macos PRIVATE
 target_link_libraries(model_viewer_handle_vk_macos PRIVATE
     sr_common_base
     model_renderer
+    model_browser       # the in-app model browser (model_common/browser/)
     OpenXR::openxr_loader
     Vulkan::Vulkan
     "-framework Cocoa"
@@ -73,6 +74,9 @@ target_link_libraries(model_viewer_handle_vk_macos PRIVATE
     "-framework CoreFoundation"
     "-framework UniformTypeIdentifiers"
 )
+
+# The in-app browser's other samples and every sample's thumbnail (browser.cmake).
+mv_copy_browser_samples(model_viewer_handle_vk_macos)
 
 # Copy bundled default model next to the exe (auto-loaded at startup), if present.
 set(BUNDLED_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/sample.glb")

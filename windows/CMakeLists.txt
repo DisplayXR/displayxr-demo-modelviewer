@@ -144,6 +144,8 @@ target_link_libraries(model_viewer_handle_vk_win PRIVATE
     sr_common_base
     sr_common
     model_renderer
+    model_browser           # the in-app model browser (model_common/browser/)
+    ole32                   # IFileOpenDialog, the browser's "Add folder..."
     OpenXR::openxr_loader
     Vulkan::Vulkan
     d3d11
@@ -156,6 +158,9 @@ target_link_libraries(model_viewer_handle_vk_win PRIVATE
     # dependency is the LIB's contract, not ours, and it has changed before.
     shell32
 )
+
+# The in-app browser's other samples and every sample's thumbnail (browser.cmake).
+mv_copy_browser_samples(model_viewer_handle_vk_win)
 
 if(MSVC)
     # /utf-8: tell MSVC the source files are UTF-8 so multi-byte glyphs like

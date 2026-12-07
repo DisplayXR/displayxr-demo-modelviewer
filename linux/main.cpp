@@ -113,6 +113,9 @@
 #include <openxr/XR_DXR_weave.h>   // xrWeaveSnapWindowRectDXR — drag phase-snap (runtime#1588)
 #include <openxr/XR_DXR_depth_budget.h>  // advisory rear depth budget (ADR-040)
 
+#include "browser_hud.h"     // the in-app model browser (model_common/browser/), standalone only
+#include "desktop_places.h"  // its Samples / Recent / folders
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1356,20 +1359,22 @@ static void LogRearDepthBudget(const XrRearDepthBudgetDXR* budget, float applied
              transparent ? 1 : 0, standalone ? 1 : 0);
 }
 
-static void EndFrame(AppXrSession& xr, XrTime displayTime,
+// `overLayer` (the in-app browser's page) goes last, over the projection.
+static XrResult EndFrame(AppXrSession& xr, XrTime displayTime,
                      XrCompositionLayerProjectionView* projViews, uint32_t viewCount,
-                     const void* frameEndNext = nullptr) {
+                     const void* frameEndNext = nullptr,
+                     const XrCompositionLayerBaseHeader* overLayer = nullptr) {
     XrCompositionLayerProjection layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.space = xr.localSpace;
     layer.viewCount = viewCount;
     layer.views = projViews;
-    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer};
+    const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&layer, overLayer};
     XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
     ei.next = frameEndNext;
     ei.displayTime = displayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = 1; ei.layers = layers;
-    xrEndFrame(xr.session, &ei);
+    ei.layerCount = overLayer != nullptr ? 2 : 1; ei.layers = layers;
+    return xrEndFrame(xr.session, &ei);
 }
 static void CleanupOpenXR(AppXrSession& xr) {
     if (xr.swapchain.swapchain) xrDestroySwapchain(xr.swapchain.swapchain);
@@ -1676,8 +1681,18 @@ static void TryAutoLoadBundledScene() {
 static pid_t g_pickerPid = -1;
 static int g_pickerFd = -1;
 static std::string g_pickerBuf;
+static bool g_pickerFolder = false;  // the open dialog picks a folder for the browser
 
-static void StartFilePicker() {
+// ── In-app model browser (model_common/browser/) ──────────────────────────
+// Standalone (no workspace controller), Ctrl+O shows the browser: Samples,
+// Recent and the user's folders, with "Other files..." for the zenity dialog.
+// It is a full-window XR_DXR window-space layer over the model (submitted last
+// in EndFrame); while it shows, the panel is asked for its 2D mode and handed
+// back its previous one on close, and the window's mouse and keys go to it.
+static mvbrowser::DesktopPlaces g_places;
+static bool g_openRequested = false;  // Ctrl+O, serviced in the main loop (it needs the session)
+
+static void StartFilePicker(bool folder = false) {
     if (g_pickerPid > 0) return; // dialog already open
     int fds[2];
     if (pipe(fds) != 0) { LOG_WARN("file picker: pipe() failed"); return; }
@@ -1694,7 +1709,9 @@ static void StartFilePicker() {
                               filenameArg.c_str(),
                               "--file-filter=3D models | *.glb *.gltf *.obj *.stl *.fbx *.usdz *.GLB *.GLTF",
                               "--file-filter=All files | *", nullptr};
-        execvp("zenity", const_cast<char* const*>(argv));
+        const char* folderArgv[] = {"zenity", "--file-selection", "--directory",
+                                    "--title=Add a folder of models", nullptr};
+        execvp("zenity", const_cast<char* const*>(folder ? folderArgv : argv));
         _exit(127); // zenity not installed
     }
     close(fds[1]);
@@ -1702,6 +1719,7 @@ static void StartFilePicker() {
     g_pickerPid = pid;
     g_pickerFd = fds[0];
     g_pickerBuf.clear();
+    g_pickerFolder = folder;
     LOG_INFO("file picker: zenity dialog opened");
 }
 
@@ -1725,12 +1743,17 @@ static void PollFilePicker() {
     while (!g_pickerBuf.empty() && (g_pickerBuf.back() == '\n' || g_pickerBuf.back() == '\r'))
         g_pickerBuf.pop_back();
     if (g_pickerBuf.empty()) return;
+    if (g_pickerFolder) {
+        mvbrowser::add_folder(g_pickerBuf);  // listed, and shown, by the browser
+        return;
+    }
     if (!model_validate_file(g_pickerBuf)) { LOG_WARN("file picker: unsupported file '%s'", g_pickerBuf.c_str()); return; }
     LOG_INFO("Loading model: %s", g_pickerBuf.c_str());
     if (g_modelRenderer.loadModel(g_pickerBuf.c_str())) {
         g_loadedFileName = model_basename(g_pickerBuf);
         ApplyAutoFitForLoadedScene();
         LOG_INFO("Loaded %s", g_loadedFileName.c_str());
+        mvbrowser::note_opened(g_pickerBuf);  // the browser's Recent
     } else {
         LOG_WARN("file picker: load failed for %s", g_pickerBuf.c_str());
     }
@@ -2064,7 +2087,61 @@ static void ApplyWheel(InputState& st, bool up, uint32_t mods) {
     }
 }
 
+// The browser's share of a window event while it shows; true = consumed.
+static bool BrowserWindowEvent(const DxrWindowEvent& ev) {
+    auto keyOf = [](uint32_t sym, mvbrowser::Key& k) {
+        switch (sym) {
+            case XK_Escape: k = mvbrowser::Key::Escape; return true;
+            case XK_Page_Up: k = mvbrowser::Key::PageUp; return true;
+            case XK_Page_Down: k = mvbrowser::Key::PageDown; return true;
+            case XK_Home: k = mvbrowser::Key::Home; return true;
+            case XK_End: k = mvbrowser::Key::End; return true;
+            case XK_Up: k = mvbrowser::Key::Up; return true;
+            case XK_Down: k = mvbrowser::Key::Down; return true;
+            case XK_Left: k = mvbrowser::Key::Left; return true;
+            case XK_Right: k = mvbrowser::Key::Right; return true;
+            case XK_Return: case XK_KP_Enter: k = mvbrowser::Key::Enter; return true;
+            default: return false;
+        }
+    };
+    mvbrowser::Key k;
+    switch (ev.type) {
+    case DxrWindowEvent::Type::KeyDown:
+        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (V,
+        // the mode keys, WASD) waits until it closes.
+        if ((ev.keysym == XK_o || ev.keysym == XK_O) && (ev.mods & DxrModCtrl) != 0) {
+            mvbrowser::request_back();
+        } else if (keyOf(ev.keysym, k)) {
+            mvbrowser::key(k, true);
+        }
+        return true;
+    case DxrWindowEvent::Type::KeyUp:
+        if (keyOf(ev.keysym, k)) mvbrowser::key(k, false);
+        return false;  // the app's own key-up bookkeeping still runs
+    case DxrWindowEvent::Type::Motion:
+        mvbrowser::pointer_move((float)ev.x, (float)ev.y);
+        return true;
+    case DxrWindowEvent::Type::ButtonDown:
+    case DxrWindowEvent::Type::ButtonUp:
+        if (ev.window_drag) return false;  // the helper moves the window
+        mvbrowser::pointer_move((float)ev.x, (float)ev.y);
+        if (ev.button == 1 || ev.button == 2 || ev.button == 3)
+            mvbrowser::pointer_button(ev.button == 1 ? 0 : ev.button == 3 ? 1 : 2,
+                                      ev.type == DxrWindowEvent::Type::ButtonDown);
+        return true;
+    case DxrWindowEvent::Type::Scroll:
+        mvbrowser::pointer_wheel((float)ev.scroll_steps);
+        return true;
+    case DxrWindowEvent::Type::PointerLeave:
+        mvbrowser::pointer_leave();
+        return false;
+    default:
+        return false;
+    }
+}
+
 static void HandleWindowEvent(const DxrWindowEvent& ev) {
+    if (mvbrowser::showing() && BrowserWindowEvent(ev)) return;
     switch (ev.type) {
 
     case DxrWindowEvent::Type::KeyDown: {
@@ -2075,7 +2152,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
         // --- chords first (they shadow the bare key below) ------------------
         // Ctrl+O = open a model (uniform across demos + platforms, incl. the
         // mediaplayer). Strict: Ctrl must be held.
-        if ((sym == XK_o || sym == XK_O) && ctrl) { StartFilePicker(); break; }
+        if ((sym == XK_o || sym == XK_O) && ctrl) { g_openRequested = true; break; }
         // Ctrl+T = transparent background. Must be checked BEFORE the bare
         // switch below or a bare-T binding would swallow it — the same
         // ordering displayxr-common's input_handler.cpp uses on Windows. A
@@ -2741,6 +2818,34 @@ int main(int argc, char** argv) {
         g_window.set_cursor(shown ? DxrCursor::Hidden : DxrCursor::Default);
     });
 
+    // The in-app model browser (non-fatal: without it Ctrl+O is the zenity
+    // dialog). Made on its first show, at the window's size; lists on its own
+    // thread. DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start.
+    const char* browserEnv = getenv("DXR_MODELVIEWER_BROWSER");
+    if (!xr.hasAppWindow) {
+        LOG_INFO("In-app browser off: no app window (hosted)");
+    } else if (browserEnv != nullptr && browserEnv[0] == '0') {
+        LOG_INFO("In-app browser off (DXR_MODELVIEWER_BROWSER=0)");
+    } else {
+        g_places.Init(ExeDir());  // the samples sit beside the binary
+        mvbrowser::HudInit bi;
+        bi.session = xr.session;
+        bi.instance = vkInstance;
+        bi.physical_device = physDevice;
+        bi.device = vkDevice;
+        bi.queue = graphicsQueue;
+        bi.queue_family = queueFamilyIndex;
+        bi.io = std::make_shared<mvbrowser::FileModelIo>();
+        bi.catalog = [](std::vector<mvbrowser::ModelEntry>& e, std::vector<dxr::browser::Source>& src) {
+            g_places.List(e, src);
+        };
+        bi.async = true;
+        bi.places = &g_places;
+        if (mvbrowser::hud_init(bi) && browserEnv != nullptr && strcmp(browserEnv, "open") == 0)
+            mvbrowser::request_show();
+    }
+    bool browserHeldCursor = false;  // the browser parked the depth cursor off the canvas
+
     LOG_INFO("=== Entering main loop ===");
     auto lastTime = std::chrono::high_resolution_clock::now();
     bool modeAsserted = false;
@@ -2776,6 +2881,44 @@ int main(int argc, char** argv) {
             g_input.animateToggleRequested = false;
             g_input.animateEnabled = !g_input.animateEnabled;
             LOG_INFO("Auto-Orbit: %s", g_input.animateEnabled ? "ON" : "OFF");
+        }
+
+        // Ctrl+O: standalone, the in-app browser (Ctrl+O again closes it); under
+        // a workspace controller, or with the browser off, the zenity dialog.
+        if (g_openRequested) {
+            g_openRequested = false;
+            if (mvbrowser::showing()) mvbrowser::request_back();
+            else if (!(IsStandaloneSession(xr) && mvbrowser::request_show())) StartFilePicker();
+        }
+        {
+            std::string pick;
+            if (mvbrowser::take_pick(pick)) {
+                if (model_validate_file(pick) && g_modelRenderer.loadModel(pick.c_str())) {
+                    g_loadedFileName = model_basename(pick);
+                    ApplyAutoFitForLoadedScene();
+                    LOG_INFO("Loaded %s", g_loadedFileName.c_str());
+                    mvbrowser::note_opened(pick);
+                } else {
+                    LOG_WARN("browser: load failed for %s", pick.c_str());
+                }
+            }
+            if (mvbrowser::take_other_files()) StartFilePicker();
+            if (mvbrowser::take_add_folder()) StartFilePicker(/*folder=*/true);
+            // The browser shows flat: borrow the requestable 2D mode, hand the old one back.
+            int32_t flat = -1;
+            for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+                if (!xr.renderingModeDisplay3D[i] && xr.renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+            }
+            mvbrowser::update_mode_borrow(xr.currentRenderingMode, flat, [](uint32_t mode) {
+                g_input.absoluteRenderingModeRequested = (int32_t)mode;
+            });
+            if (mvbrowser::showing()) {
+                g_cursor.setPointerUV(-1.0f, -1.0f);  // off the canvas: the OS cursor, no depth cursor
+                browserHeldCursor = true;
+            } else if (browserHeldCursor) {
+                browserHeldCursor = false;
+                if (!g_cursorAdopt.scripted()) g_cursor.clearPointerUV();  // the next motion sets it again
+            }
         }
 
         // V / 0-8 through the shared sequencer; it also writes this frame's
@@ -3435,7 +3578,7 @@ int main(int argc, char** argv) {
                         cp.window = &g_window;
                         cp.winW = winPxW;
                         cp.winH = winPxH;
-                        cp.transparentBg = g_transparentBg;
+                        cp.transparentBg = g_transparentBg && !mvbrowser::showing();
                         // A WM-decorated X11 window (DXR_X11_WM_DECORATIONS=1)
                         // or a fullscreen one is never shaped: the frame needs
                         // the whole window for move/resize, and a fullscreen
@@ -3469,19 +3612,48 @@ int main(int argc, char** argv) {
         }
         if (haveContentBounds) dxr::ChainContentBounds(roiChain, contentBounds, contentBoundsUV);
 
+        // The in-app browser's page, over everything, at the window's size.
+        // UI scale: DXR_MODELVIEWER_UI_SCALE, else the panel's pixel density
+        // (about 110 px per inch per step of 1, in quarter steps; the window
+        // helper does not report the desktop's scale).
+        XrCompositionLayerWindowSpaceDXR browserLayer = {};
+        bool browserOn = false;
+        if (xr.hasAppWindow) {
+            static const float s_uiScale = [&xr] {
+                if (const char* e = getenv("DXR_MODELVIEWER_UI_SCALE"); e && atof(e) > 0.0) return (float)atof(e);
+                if (xr.displayPixelWidth > 0 && xr.displayWidthM > 0.0f) {
+                    const double dpi = (double)xr.displayPixelWidth / ((double)xr.displayWidthM / 0.0254);
+                    const double q = std::floor(dpi / 110.0 * 4.0 + 0.5) / 4.0;
+                    return (float)std::min(3.0, std::max(1.0, q));
+                }
+                return 1.0f;
+            }();
+            uint32_t bw = 0, bh = 0;
+            g_window.current_size(&bw, &bh);
+            if (bw == 0 || bh == 0) { bw = g_windowW; bh = g_windowH; }
+            browserOn = mvbrowser::render(&browserLayer, bw, bh, s_uiScale);
+        }
+        const XrCompositionLayerBaseHeader* browserHdr =
+            browserOn ? (const XrCompositionLayerBaseHeader*)&browserLayer : nullptr;
+        XrResult endResult;
         if (rendered) {
-            EndFrame(xr, frameState.predictedDisplayTime,
-                     projectionViews.data(), (uint32_t)projectionViews.size(), roiChain.next);
+            endResult = EndFrame(xr, frameState.predictedDisplayTime,
+                     projectionViews.data(), (uint32_t)projectionViews.size(), roiChain.next, browserHdr);
         } else {
             XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
             ei.next = roiChain.next;
             ei.displayTime = frameState.predictedDisplayTime;
             ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-            ei.layerCount = 0; ei.layers = nullptr;
-            xrEndFrame(xr.session, &ei);
+            ei.layerCount = browserOn ? 1 : 0; ei.layers = browserOn ? &browserHdr : nullptr;
+            endResult = xrEndFrame(xr.session, &ei);
+        }
+        if (browserOn) {
+            if (endResult == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
+            else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
     }
 
+    mvbrowser::hud_destroy();       // its swapchain and Vulkan objects, while the session and device live
     g_modelRenderer.setOverlayDraw(nullptr);
     g_modelRenderer.cleanup();      // waits for the device: the hand buffers are idle after this
     g_handRenderer.destroy();

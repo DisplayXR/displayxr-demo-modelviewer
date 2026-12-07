@@ -234,6 +234,35 @@ target_link_libraries(model_renderer PRIVATE
     tinyusdz::tinyusdz_static
 )
 
+# ── In-app model browser (browser/, shared with Android) ──────────────────
+# The desktop legs' browser: Samples, Recent and the user's folders, drawn by the
+# media player's ImGui pieces over displayxr-common's displayxr::browser. The same
+# sources compile into the Android app (android/src/main/cpp/CMakeLists.txt);
+# browser.cmake lists them. See browser/README.md.
+include(${CMAKE_CURRENT_SOURCE_DIR}/browser/browser.cmake)
+add_library(model_browser STATIC
+    ${MV_BROWSER_SOURCES}
+    ${MV_IMGUI_SOURCES}
+    ${MV_BROWSER_DIR}/log_desktop.cpp   # mp::Log -> the app's log
+)
+target_include_directories(model_browser PUBLIC
+    ${MV_BROWSER_DIR}                                  # browser_hud.h, desktop_places.h, sample_models.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../openxr_includes     # openxr/*.h + XR_DXR_*.h
+)
+target_include_directories(model_browser PRIVATE ${MV_BROWSER_INCLUDE_DIRS})
+target_compile_definitions(model_browser PRIVATE MEDIAPLAYER_WITH_IMGUI=1)
+target_link_libraries(model_browser PUBLIC
+    Vulkan::Vulkan
+    displayxr::browser   # "dxr_browser/<file>.h" (displayxr-common >= v2.38.0)
+)
+target_link_libraries(model_browser PRIVATE
+    tinygltf             # json.hpp (gltf_info.cpp)
+    displayxr::rules     # vk_frame_ring.h (ImGuiLayer.cpp), stb_image.h (model_provider.cpp)
+)
+if(MSVC)
+    target_compile_options(model_browser PRIVATE /utf-8)
+endif()
+
 # ── Unit tests ────────────────────────────────────────────────────────────
 # gltf_siblings.cpp is the security boundary of the multi-file .gltf fetch
 # (#114): it decides which URIs inside a downloaded JSON document the viewer
