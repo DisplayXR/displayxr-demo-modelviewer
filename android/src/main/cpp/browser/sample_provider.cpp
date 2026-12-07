@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "sample_provider.h"
 
+#include "gltf_info.h"
+
 #include "Log.h"
 
 #include "stb_image.h"  // the implementation is in stb_impl.cpp
@@ -60,6 +62,16 @@ SampleProvider::TakeItems(std::vector<dxr::browser::Item> &out)
 		if (assets_ != nullptr) {
 			if (AAsset *a = AAssetManager_open(assets_, models_[i].file.c_str(), AASSET_MODE_UNKNOWN)) {
 				item.bytes = (int64_t)AAsset_getLength(a);
+				// Animated? Read from the glTF's JSON alone, not its buffers.
+				const GltfInfo info = ReadGltfInfo(
+				    [a](uint64_t offset, size_t n, void *out) {
+					    return AAsset_seek64(a, (off64_t)offset, SEEK_SET) == (off64_t)offset &&
+					           AAsset_read(a, out, n) == (int)n;
+				    },
+				    (uint64_t)item.bytes);
+				if (info.animations > 0) item.tags |= kTagAnimated;
+				LOG_INFO("browser: %s: %s, %d animation(s)", models_[i].file.c_str(),
+				         info.ok ? "glTF read" : "glTF NOT read", info.animations);
 				AAsset_close(a);
 			}
 		}

@@ -21,6 +21,9 @@
 
 namespace mvbrowser {
 
+// Item::tags bits this app sets (the shared browser never reads them).
+constexpr uint32_t kTagAnimated = 1u << 0;  // the glTF has at least one animation
+
 struct SampleModel {
 	std::string file;   // the asset's file name, e.g. "Fox.glb"
 	std::string title;  // what the tile says, e.g. "Fox"

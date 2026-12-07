@@ -119,6 +119,7 @@ set(MV_BROWSER_SOURCES
     ${MV_BROWSER_DIR}/shim/transport_ui_shim.cpp
     # The model viewer's own browser.
     ${MV_BROWSER_DIR}/browser_hud.cpp
+    ${MV_BROWSER_DIR}/gltf_info.cpp
     ${MV_BROWSER_DIR}/model_browser.cpp
     ${MV_BROWSER_DIR}/sample_provider.cpp)
 
