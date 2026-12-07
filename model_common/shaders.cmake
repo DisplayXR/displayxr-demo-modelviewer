@@ -25,7 +25,7 @@ set(MV_SHADER_NAMES
     sheen_lut.frag
     hand.vert
     hand.frag
-    # The in-app browser's 3D grid (grid_3d/grid_3d_renderer.cpp).
+    # The in-app browser's 3D grid (browser/grid_3d_renderer.cpp).
     grid_3d.vert
     grid_3d.frag
 )

@@ -324,7 +324,7 @@ std::atomic<bool> g_scene_loaded{false};
 // with each one's caption). To add a model: drop the .glb in assets/, add it
 // there, and credit it in docs/CREDITS.md (the licences live there, not in the
 // app). They are also the in-app browser's "Samples", each shown with
-// assets/thumbs/<stem>.png.
+// assets/thumbs/<stem>_2x1.png (a view pair; the 2D page shows its left half).
 constexpr int kModelCount = mvbrowser::kSampleModelCount;
 std::atomic<int> g_model_index{0};    // which model is loaded
 std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
@@ -1631,6 +1631,10 @@ render_frame()
 
 	XrCompositionLayerProjectionView projection_views[kMaxViews] = {};
 	bool rendered = false;
+	// The in-app browser (browser_hud.h), laid out before the projection: its 3D grid is
+	// drawn there, in place of the model.
+	XrCompositionLayerWindowSpaceDXR browser_layer = {};
+	bool browser_drawn = false;
 	uint32_t submitted_view_count = g_view_count;
 	if (frame_state.shouldRender && g_scene_loaded.load(std::memory_order_relaxed)) {
 		XrViewState view_state = {};
@@ -1889,7 +1893,12 @@ render_frame()
 				// today the runtime ends every xrEndFrame with vkQueueWaitIdle
 				// on this queue, so at most one is ever pending; the overlap
 				// arrives for free once the runtime stops draining the queue.
-				g_model.beginFrame();
+				browser_drawn = mvbrowser::render(&browser_layer);
+				const bool grid_3d = browser_drawn &&
+				                     mvbrowser::render_grid_3d(g_views[0].images[img_idx].image, g_swapchain_format,
+				                                               g_views[0].width, g_views[0].height, tile_w, tile_h,
+				                                               cols, view_count);
+				if (!grid_3d) g_model.beginFrame();
 				for (uint32_t i = 0; i < view_count; ++i) {
 					const uint32_t tile_x = (i % cols) * tile_w;
 					const uint32_t tile_y = (i / cols) * tile_h;
@@ -1909,8 +1918,9 @@ render_frame()
 						const float aspect = (float)tile_w / (float)tile_h;
 						projM = projection_matrix_from_fov(views[i].fov, aspect, 0.01f, 100.0f);
 					}
-					// Render tile i into its (tile_x,tile_y) sub-rect of the atlas.
-					g_model.renderEye(
+					// Render tile i into its (tile_x,tile_y) sub-rect of the atlas
+					// (unless the browser's 3D grid filled the atlas).
+					if (!grid_3d) g_model.renderEye(
 					    g_views[0].images[img_idx].image, g_swapchain_format,
 					    g_views[0].width, g_views[0].height,
 					    tile_x, tile_y, tile_w, tile_h,
@@ -1940,7 +1950,7 @@ render_frame()
 				// does is the barrier chain — each tile's blit ends with a
 				// TRANSFER_WRITE -> COLOR_ATTACHMENT_OUTPUT barrier, which the
 				// runtime's own barriers on the image chain onto.
-				g_model.endFrame();
+				if (!grid_3d) g_model.endFrame();
 				XrSwapchainImageReleaseInfo rel = {};
 				rel.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
 				res = xrReleaseSwapchainImage(g_views[0].swapchain, &rel);
@@ -2033,8 +2043,7 @@ render_frame()
 	projection_layer.viewCount = submitted_view_count;
 	projection_layer.views = projection_views;
 	// The in-app browser (browser_hud.h): a full-window layer, last so it covers the rest.
-	XrCompositionLayerWindowSpaceDXR browser_layer = {};
-	const bool browser_active = rendered && mvbrowser::render(&browser_layer);
+	const bool browser_active = rendered && browser_drawn;
 	const XrCompositionLayerBaseHeader *layers[3] = {
 	    reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection_layer)};
 	uint32_t layer_count = 1;
@@ -2201,6 +2210,7 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				bi.ui_scale = dpi > 0 ? (float)dpi / 240.0f : 0.0f;
 				bi.io = std::make_shared<mvbrowser::AssetModelIo>(app->activity->assetManager);
 				bi.catalog = mvbrowser::AssetSampleCatalog();
+				bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
 				char prop[PROP_VALUE_MAX] = {0};
 				if (__system_property_get("debug.dxr.mv.browser", prop) > 0 && prop[0] == '0') {
 					LOGI("browser: disabled by debug.dxr.mv.browser=0");
@@ -2800,14 +2810,13 @@ android_main(struct android_app *app)
 					}
 				}
 				if (mvbrowser::take_other_files()) g_open_picker_request.store(true, std::memory_order_relaxed);
-				int32_t flat = -1;
+				int32_t flat = -1, mode3d = -1;
 				for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
-					if (!m.hardwareDisplay3D && m.viewCount == 1 && m.isRequestable) {
-						flat = (int32_t)m.modeIndex;
-						break;
-					}
+					if (!m.isRequestable) continue;
+					if (flat < 0 && !m.hardwareDisplay3D && m.viewCount == 1) flat = (int32_t)m.modeIndex;
+					if (mode3d < 0 && m.hardwareDisplay3D) mode3d = (int32_t)m.modeIndex;
 				}
-				mvbrowser::update_mode_borrow(g_rmode_current.load(std::memory_order_relaxed), flat,
+				mvbrowser::update_mode_borrow(g_rmode_current.load(std::memory_order_relaxed), flat, mode3d,
 				                              [](uint32_t mode) {
 					                              if (g_pfnReqMode != nullptr) g_pfnReqMode(g_session, mode);
 				                              });

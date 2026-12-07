@@ -12,6 +12,24 @@ and one copy of it serves all four legs:
 While it shows, the page is a full-window `XR_DXR` window-space layer over the model
 (the last layer at `xrEndFrame`), the panel is asked for its 2D mode, and its previous
 mode is handed back on close (Back, Esc, or a pick). It never turns the panel off.
+
+**The 3D grid.** When the panel has a 3D mode, a "2D | 3D" switch sits in the top bar,
+left of "Other files...". On 3D the panel is asked for its 3D mode instead, and the tiles
+show their thumbnails as view pairs: the leg hands its projection image to the browser
+(`mvbrowser::render_grid_3d`) instead of rendering the model, and `grid_3d_renderer.cpp`
+draws every tile there, the pair's left view into the first view and its right view into
+the others, the tile's border faded to the page colour so its edge sits on the display
+plane. The page above stays flat (bars, captions, badges, highlights) and is see-through
+over the grid. Back, Esc or a pick hand back the mode in force before the browser opened.
+The switch is remembered between openings and launches, in `browser_view.txt` (the app's
+data directory on Android, the state directory below on desktop; `dxr::browser::ViewPrefs`
+text, `grid3d=on`), so a settings page can read and write the same value; a fresh install
+starts in 2D. Each leg lays the page out (`mvbrowser::render`) before rendering the
+projection, so a scrolling tile is never a frame behind its caption.
+
+The samples' thumbnails are view pairs, `thumbs/<stem>_2x1.png` (two 512 px views side by
+side), rendered by `scripts/sample_thumbs/` through the viewer's own rig; the 2D page
+shows the left view. A single-view thumbnail (a user model's, later) shows flat in 3D.
 `DXR_MODELVIEWER_BROWSER=0` turns it off on desktop (Open is then the system dialog);
 `=open` shows it at start.
 
@@ -27,7 +45,7 @@ displayxr-common's content browser, `displayxr::browser` (`common/browser/`, nam
 `GridView` says which tiles are on screen and where, `ThumbnailFeeder` hands each
 thumbnail to an upload callback, and this app paints with Dear ImGui into its own
 Vulkan atlas. `common/CMakeLists.txt` (desktop) and `android/src/main/cpp/CMakeLists.txt`
-pin displayxr-common (v2.38.0) and link `displayxr::browser`; its headers are included as
+pin displayxr-common (v2.39.0 or later: `grid_3d.h`, `ViewPrefs::grid3D`) and link `displayxr::browser`; its headers are included as
 `"dxr_browser/<file>.h"`.
 
 `browser.cmake` (included by `model_common/CMakeLists.txt`, which builds the
@@ -82,17 +100,21 @@ The Inter SemiBold UI font (OFL-1.1) is copied from the player's
   `android/src/main/cpp/browser/asset_model_io.{h,cpp}`; desktop: `FileModelIo`). It
   reads each glTF's header for the animated badge, on a worker thread on desktop.
 - `desktop_places.{h,cpp}`: the desktop sources: Samples (beside the executable, with
-  `thumbs/<stem>.png`), Recent (the last 24 opened files) and up to 16 user folders
+  `thumbs/<stem>_2x1.png`), Recent (the last 24 opened files) and up to 16 user folders
   (scanned to depth 4), kept in `browser.txt` in the per-user state directory
   (`%APPDATA%\DisplayXR\ModelViewer`, `~/Library/Application Support/DisplayXR/ModelViewer`,
   `$XDG_CONFIG_HOME/displayxr/modelviewer`). `ThumbnailCachePath()` is the hook for
-  thumbnails captured when a model is opened (not built yet).
+  thumbnails captured when a model is opened (not built yet); a `<hash>_2x1.png` there is
+  taken first, as a view pair.
 - `model_browser.{h,cpp}`: the view. Touch is a trimmed copy of the player's
   `MediaBrowser`; desktop of its `MediaBrowserDesktop` (header with Back and
   "Other files...", a sidebar of places with "Add folder...", tiles with captions, hover
   and press, wheel, click, Esc, PageUp/PageDown/Home/End).
 - `browser_hud.{h,cpp}`: the HUD swapchain and layer, its command buffers, the
-  thread-safe input queue, the platform-facing calls, and the flat-mode borrow.
+  thread-safe input queue, the platform-facing calls, the mode borrow (2D, or 3D with the
+  grid switch on) and the remembered switch.
+- `grid_3d_renderer.{h,cpp}` with `../shaders/grid_3d.{vert,frag}`: the 3D grid's
+  projection pass (the media player's `StereoGridRenderer`, on `dxr::browser::Grid3DFrame`).
 
 Each leg's `main` wires the Open path, routes its window's mouse and keys to the browser
 while it shows, runs "Other files..." / "Add folder..." with its own dialogs, and records

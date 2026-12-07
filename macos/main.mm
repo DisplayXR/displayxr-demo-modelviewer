@@ -3367,12 +3367,14 @@ int main(int argc, char** argv) {
             if (mvbrowser::take_pick(pick)) g_input.pendingLoadPath = pick;  // loads below
             if (mvbrowser::take_other_files()) OpenLoadDialog();
             if (mvbrowser::take_add_folder()) ChooseBrowserFolder();
-            // The browser shows flat: borrow the requestable 2D mode, hand the old one back.
-            int32_t flat = -1;
+            // The browser shows flat (or in 3D, its grid switch on): borrow that mode, hand the old one back.
+            int32_t flat = -1, mode3d = -1;
             for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
-                if (!xr.renderingModeDisplay3D[i] && xr.renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+                if (!xr.renderingModeIsRequestable[i]) continue;
+                if (flat < 0 && !xr.renderingModeDisplay3D[i]) flat = (int32_t)i;
+                if (mode3d < 0 && xr.renderingModeDisplay3D[i]) mode3d = (int32_t)i;
             }
-            mvbrowser::update_mode_borrow(g_input.currentRenderingMode, flat, [](uint32_t mode) {
+            mvbrowser::update_mode_borrow(g_input.currentRenderingMode, flat, mode3d, [](uint32_t mode) {
                 g_input.currentRenderingMode = mode;
                 g_input.renderingModeChangeRequested = true;
             });
@@ -3543,6 +3545,18 @@ int main(int argc, char** argv) {
                 // block below, chained at xrEndFrame (Windows: contentBoundsUV).
                 XrRect2Df contentBoundsUV{};
                 bool haveContentBounds = false;
+                // The in-app browser's page, over everything (at the window's
+                // pixel size; its UI scale is the backing scale factor). Laid out
+                // BEFORE the projection: its 3D grid is drawn there, in place of the
+                // model (mvbrowser::render_grid_3d below).
+                XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                bool browserOn = false;
+                if (g_metalView != nil && g_window != nil) {
+                    const CGFloat bs = g_window.backingScaleFactor > 0 ? g_window.backingScaleFactor : 1.0;
+                    const NSSize vs = g_metalView.bounds.size;
+                    browserOn = mvbrowser::render(&browserLayer, (uint32_t)lround(vs.width * bs),
+                                                  (uint32_t)lround(vs.height * bs), (float)bs);
+                }
 
                 if (frameState.shouldRender) {
                     XrViewLocateInfo locateInfo = {XR_TYPE_VIEW_LOCATE_INFO};
@@ -4070,11 +4084,21 @@ int main(int argc, char** argv) {
                             // the silhouette AT AN UNRESTRICTED BUDGET (runtime#1470).
                             // Gated on the runtime's version, transparency and an app
                             // window (the Windows "transparent && borderless" gate).
-                            const bool wantContentMask = xr.hasDepthBudgetExt && xr.depthBudgetExtVersion >= 3 &&
-                                                         hasKooima && g_transparentBg && g_transparentCapable;
+                            // The browser's 3D grid, when it is on, fills the atlas instead
+                            // of the model (browser_hud.h).
+                            const bool gridDrawn = browserOn &&
+                                mvbrowser::render_grid_3d(targetImage, swapFormat, xr.swapchain.width,
+                                                          xr.swapchain.height, renderW, renderH, tileColumns,
+                                                          (uint32_t)eyeCount);
+                            if (gridDrawn) haveContentBounds = false;  // the model's ROI, not the grid's
+                            const bool wantContentMask = !gridDrawn && xr.hasDepthBudgetExt &&
+                                                         xr.depthBudgetExtVersion >= 3 && hasKooima &&
+                                                         g_transparentBg && g_transparentCapable;
                             g_modelRenderer.beginContentMaskFrame(wantContentMask);
 
-                            if (g_modelRenderer.hasModel()) {
+                            if (gridDrawn) {
+                                // Drawn.
+                            } else if (g_modelRenderer.hasModel()) {
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     g_modelRenderer.renderEye(
                                         targetImage, swapFormat,
@@ -4232,16 +4256,6 @@ int main(int argc, char** argv) {
                     dxr::ChainContentMask(roiChain, contentMask, g_contentMaskCells, g_contentMaskW, g_contentMaskH);
                 if (haveContentBounds) dxr::ChainContentBounds(roiChain, contentBounds, contentBoundsUV);
 
-                // The in-app browser's page, over everything (at the window's
-                // pixel size; its UI scale is the backing scale factor).
-                XrCompositionLayerWindowSpaceDXR browserLayer = {};
-                bool browserOn = false;
-                if (g_metalView != nil && g_window != nil) {
-                    const CGFloat bs = g_window.backingScaleFactor > 0 ? g_window.backingScaleFactor : 1.0;
-                    const NSSize vs = g_metalView.bounds.size;
-                    browserOn = mvbrowser::render(&browserLayer, (uint32_t)lround(vs.width * bs),
-                                                  (uint32_t)lround(vs.height * bs), (float)bs);
-                }
                 const XrCompositionLayerBaseHeader* browserHdr =
                     browserOn ? (const XrCompositionLayerBaseHeader*)&browserLayer : nullptr;
                 XrResult endResult;

@@ -2909,11 +2909,13 @@ int main(int argc, char** argv) {
             if (mvbrowser::take_other_files()) StartFilePicker();
             if (mvbrowser::take_add_folder()) StartFilePicker(/*folder=*/true);
             // The browser shows flat: borrow the requestable 2D mode, hand the old one back.
-            int32_t flat = -1;
+            int32_t flat = -1, mode3d = -1;
             for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
-                if (!xr.renderingModeDisplay3D[i] && xr.renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+                if (!xr.renderingModeIsRequestable[i]) continue;
+                if (flat < 0 && !xr.renderingModeDisplay3D[i]) flat = (int32_t)i;
+                if (mode3d < 0 && xr.renderingModeDisplay3D[i]) mode3d = (int32_t)i;
             }
-            mvbrowser::update_mode_borrow(xr.currentRenderingMode, flat, [](uint32_t mode) {
+            mvbrowser::update_mode_borrow(xr.currentRenderingMode, flat, mode3d, [](uint32_t mode) {
                 g_input.absoluteRenderingModeRequested = (int32_t)mode;
             });
             if (mvbrowser::showing()) {
@@ -3018,6 +3020,30 @@ int main(int argc, char** argv) {
         // below, chained at xrEndFrame (Windows: contentBoundsUV).
         XrRect2Df contentBoundsUV{};
         bool haveContentBounds = false;
+
+        // The in-app browser's page, over everything, at the window's size. Laid
+        // out BEFORE the projection: its 3D grid is drawn there, in place of the
+        // model (mvbrowser::render_grid_3d below).
+        // UI scale: DXR_MODELVIEWER_UI_SCALE, else the panel's pixel density
+        // (about 110 px per inch per step of 1, in quarter steps; the window
+        // helper does not report the desktop's scale).
+        XrCompositionLayerWindowSpaceDXR browserLayer = {};
+        bool browserOn = false;
+        if (xr.hasAppWindow) {
+            static const float s_uiScale = [&xr] {
+                if (const char* e = getenv("DXR_MODELVIEWER_UI_SCALE"); e && atof(e) > 0.0) return (float)atof(e);
+                if (xr.displayPixelWidth > 0 && xr.displayWidthM > 0.0f) {
+                    const double dpi = (double)xr.displayPixelWidth / ((double)xr.displayWidthM / 0.0254);
+                    const double q = std::floor(dpi / 110.0 * 4.0 + 0.5) / 4.0;
+                    return (float)std::min(3.0, std::max(1.0, q));
+                }
+                return 1.0f;
+            }();
+            uint32_t bw = 0, bh = 0;
+            g_window.current_size(&bw, &bh);
+            if (bw == 0 || bh == 0) { bw = g_windowW; bh = g_windowH; }
+            browserOn = mvbrowser::render(&browserLayer, bw, bh, s_uiScale);
+        }
 
         if (frameState.shouldRender) {
             XrViewLocateInfo locateInfo = {XR_TYPE_VIEW_LOCATE_INFO};
@@ -3460,17 +3486,25 @@ int main(int argc, char** argv) {
                     // with "borderless" being every app-owned window here.
                     // Armed whether or not the clip is currently engaged: a
                     // source that changed when the clip engaged would jitter.
-                    const bool wantContentMask = xr.hasDepthBudgetExt && xr.depthBudgetExtVersion >= 3 &&
-                                                 hasKooima && g_transparentBg && xr.hasAppWindow;
-                    g_modelRenderer.beginContentMaskFrame(wantContentMask);
-
                     const VkImage targetImage = swapchainImages[imageIndex].image;
                     const VkFormat swapFormat = (VkFormat)xr.swapchain.format;
-                    if (!g_modelRenderer.hasModel()) {
+                    // The browser's 3D grid, when it is on, fills the atlas instead of
+                    // the model (browser_hud.h).
+                    const bool gridDrawn = browserOn &&
+                        mvbrowser::render_grid_3d(targetImage, swapFormat, xr.swapchain.width, xr.swapchain.height,
+                                                  renderW, renderH, tileColumns > 0 ? tileColumns : 1u,
+                                                  (uint32_t)eyeCount);
+                    if (gridDrawn) haveContentBounds = false;  // the model's ROI, not the grid's
+                    const bool wantContentMask = !gridDrawn && xr.hasDepthBudgetExt &&
+                                                 xr.depthBudgetExtVersion >= 3 && hasKooima && g_transparentBg &&
+                                                 xr.hasAppWindow;
+                    g_modelRenderer.beginContentMaskFrame(wantContentMask);
+
+                    if (!gridDrawn && !g_modelRenderer.hasModel()) {
                         ClearAtlasImage(vkDevice, graphicsQueue, queueFamilyIndex,
                                         targetImage, g_transparentBg);
                     }
-                    if (g_modelRenderer.hasModel()) {
+                    if (!gridDrawn && g_modelRenderer.hasModel()) {
                         for (int eye = 0; eye < eyeCount; eye++)
                             g_modelRenderer.renderEye(targetImage, swapFormat,
                                 xr.swapchain.width, xr.swapchain.height,
@@ -3616,27 +3650,6 @@ int main(int argc, char** argv) {
         }
         if (haveContentBounds) dxr::ChainContentBounds(roiChain, contentBounds, contentBoundsUV);
 
-        // The in-app browser's page, over everything, at the window's size.
-        // UI scale: DXR_MODELVIEWER_UI_SCALE, else the panel's pixel density
-        // (about 110 px per inch per step of 1, in quarter steps; the window
-        // helper does not report the desktop's scale).
-        XrCompositionLayerWindowSpaceDXR browserLayer = {};
-        bool browserOn = false;
-        if (xr.hasAppWindow) {
-            static const float s_uiScale = [&xr] {
-                if (const char* e = getenv("DXR_MODELVIEWER_UI_SCALE"); e && atof(e) > 0.0) return (float)atof(e);
-                if (xr.displayPixelWidth > 0 && xr.displayWidthM > 0.0f) {
-                    const double dpi = (double)xr.displayPixelWidth / ((double)xr.displayWidthM / 0.0254);
-                    const double q = std::floor(dpi / 110.0 * 4.0 + 0.5) / 4.0;
-                    return (float)std::min(3.0, std::max(1.0, q));
-                }
-                return 1.0f;
-            }();
-            uint32_t bw = 0, bh = 0;
-            g_window.current_size(&bw, &bh);
-            if (bw == 0 || bh == 0) { bw = g_windowW; bh = g_windowH; }
-            browserOn = mvbrowser::render(&browserLayer, bw, bh, s_uiScale);
-        }
         const XrCompositionLayerBaseHeader* browserHdr =
             browserOn ? (const XrCompositionLayerBaseHeader*)&browserLayer : nullptr;
         XrResult endResult;

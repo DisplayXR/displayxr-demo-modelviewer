@@ -3,7 +3,11 @@
 #include "browser_hud.h"
 
 #include "desktop_places.h"
+#include "grid_3d_renderer.h"
 #include "model_browser.h"
+
+#include "dxr_browser/grid_3d.h"
+#include "dxr_browser/layout.h"
 
 #include "ColorPolicy.h"
 #include "Log.h"
@@ -16,7 +20,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <mutex>
 #include <vector>
 
@@ -44,6 +51,19 @@ struct Hud {
 	bool ready = false;    // the swapchain, ImGui and the view are up
 	bool failed = false;   // making them failed: the browser is off
 	int failedFrames = 0;  // report_frame
+
+	// The 3D grid's projection pass (render_grid_3d).
+	Grid3DRenderer grid;
+	VkFormat gridFormat = VK_FORMAT_UNDEFINED;  // what `grid` was made for; UNDEFINED: not made
+	bool gridFailed = false;
+	VkCommandBuffer gridCmd = VK_NULL_HANDLE;
+	VkFence gridFence = VK_NULL_HANDLE;
+	bool built = false;       // render() laid the page out this frame, render_grid_3d not run yet
+	bool gridDrawn = false;   // the last projection pass drew the grid: the page may be see-through
+
+	// The page's remembered settings (the 3D grid switch), and their file.
+	dxr::browser::ViewPrefs prefs;
+	std::string prefsPath;
 };
 
 Hud *g_hud = nullptr;  // the render thread only
@@ -53,6 +73,8 @@ std::atomic<bool> g_show_request{false};
 std::atomic<bool> g_hide_request{false};
 std::atomic<bool> g_other_files{false};
 std::atomic<bool> g_add_folder{false};
+std::atomic<bool> g_grid3d{false};         // the "2D | 3D" switch (remembered, browser_view.txt)
+std::atomic<bool> g_mode3d_available{false};  // the panel has a requestable 3D mode
 
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
@@ -68,11 +90,8 @@ struct InputEvent {
 std::vector<InputEvent> g_input;
 std::vector<std::string> g_new_folders;  // add_folder(), for the render thread
 
-// The flat-mode borrow (the mode-requesting thread).
-enum class Borrow { Idle, Borrowed, NotNeeded };
-Borrow g_borrow = Borrow::Idle;
-uint32_t g_borrow_prev = 0;
-uint32_t g_borrow_flat = 0;
+// The mode borrow (the mode-requesting thread).
+dxr::browser::ModeBorrow g_borrow;
 
 double now_s()
 {
@@ -159,6 +178,32 @@ bool create_swapchain(Hud &hud, std::vector<VkImage> &images, VkFormat &format, 
 	return true;
 }
 
+// The page's settings: <dir>/browser_view.txt, dxr::browser::ViewPrefs text (today only
+// `grid3d=on`, written while the switch is on; a future settings page reads and writes the
+// same file).
+void load_prefs(Hud &hud, const std::string &dir)
+{
+	if (dir.empty()) return;
+	hud.prefsPath = (std::filesystem::path(dir) / "browser_view.txt").string();
+	std::ifstream in(hud.prefsPath, std::ios::binary);
+	if (!in) return;  // a fresh install: 2D
+	std::stringstream text;
+	text << in.rdbuf();
+	hud.prefs = dxr::browser::ParseViewPrefs(text.str(), 0.0f, 1.0e6f);
+	g_grid3d.store(hud.prefs.grid3D, std::memory_order_relaxed);
+	LOG_INFO("browser: view settings from %s (3D grid %s)", hud.prefsPath.c_str(), hud.prefs.grid3D ? "on" : "off");
+}
+
+void save_prefs(Hud &hud)
+{
+	if (hud.prefsPath.empty()) return;
+	std::error_code ec;
+	std::filesystem::create_directories(std::filesystem::path(hud.prefsPath).parent_path(), ec);
+	std::ofstream out(hud.prefsPath, std::ios::binary | std::ios::trunc);
+	out << dxr::browser::FormatViewPrefs(hud.prefs);
+	if (!out) LOG_WARN("browser: could not write %s", hud.prefsPath.c_str());
+}
+
 bool create_commands(Hud &hud)
 {
 	VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -175,18 +220,27 @@ bool create_commands(Hud &hud)
 	for (uint32_t i = 0; i < kFramesInFlight; ++i) {
 		if (vkCreateFence(hud.init.device, &fci, nullptr, &hud.fence[i]) != VK_SUCCESS) return false;
 	}
+	// The 3D grid's pass: one buffer, waited on before the projection image is released.
+	ai.commandBufferCount = 1;
+	if (vkAllocateCommandBuffers(hud.init.device, &ai, &hud.gridCmd) != VK_SUCCESS) return false;
+	if (vkCreateFence(hud.init.device, &fci, nullptr, &hud.gridFence) != VK_SUCCESS) return false;
 	return true;
 }
 
 void destroy(Hud &hud)
 {
 	if (hud.init.device != VK_NULL_HANDLE) vkDeviceWaitIdle(hud.init.device);
+	hud.grid.cleanup();
+	hud.gridFormat = VK_FORMAT_UNDEFINED;
 	hud.browser.Shutdown();
 	hud.imgui.Shutdown();
 	for (VkFence &f : hud.fence) {
 		if (f != VK_NULL_HANDLE) vkDestroyFence(hud.init.device, f, nullptr);
 		f = VK_NULL_HANDLE;
 	}
+	if (hud.gridFence != VK_NULL_HANDLE) vkDestroyFence(hud.init.device, hud.gridFence, nullptr);
+	hud.gridFence = VK_NULL_HANDLE;
+	hud.gridCmd = VK_NULL_HANDLE;  // freed with the pool
 	if (hud.pool != VK_NULL_HANDLE) vkDestroyCommandPool(hud.init.device, hud.pool, nullptr);
 	hud.pool = VK_NULL_HANDLE;
 	if (hud.swapchain != XR_NULL_HANDLE) xrDestroySwapchain(hud.swapchain);
@@ -326,6 +380,9 @@ hud_init(const HudInit &init)
 	auto hud = std::make_unique<Hud>();
 	hud->init = init;
 	hud->provider = std::make_unique<ModelProvider>(init.io, init.catalog, init.async);
+	load_prefs(*hud, !init.state_dir.empty() ? init.state_dir
+	                 : init.places != nullptr ? init.places->Dir()
+	                                          : std::string());
 	if (init.width > 0 && init.height > 0) {
 		hud->w = init.width;
 		hud->h = init.height;
@@ -535,6 +592,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 
 	if (show && !g_showing.load(std::memory_order_relaxed)) {
 		hud->browser.Reset();
+		hud->gridDrawn = false;  // the page starts opaque; see-through once the grid is drawn
 		g_showing.store(true, std::memory_order_relaxed);
 	}
 	take_folders(*hud);  // after Reset, so the folder it selects survives the show
@@ -556,7 +614,13 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 
 	if (!hud->init.touch) apply_desktop_input(*hud);
 	hud->imgui.BeginFrame((float)hud->w, (float)hud->h, 0.0f, 0.0f, 1.0f, 1.0f);
+	// The 3D grid: the switch shows when the panel has a 3D mode; the page lets the grid
+	// through only where the last projection pass drew it (never a hole onto nothing).
+	const bool have3D = g_mode3d_available.load(std::memory_order_relaxed);
+	hud->browser.SetGrid3D(have3D, have3D && g_grid3d.load(std::memory_order_relaxed), hud->gridDrawn);
+	hud->gridDrawn = false;
 	const ModelBrowser::Action action = hud->browser.Build((float)hud->w, (float)hud->h, now_s());
+	hud->built = true;
 
 	VkCommandBuffer cmd = hud->cmd[f];
 	vkResetCommandBuffer(cmd, 0);
@@ -607,6 +671,14 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		}
 		break;
 	case ModelBrowser::Action::Close: g_hide_request.store(true, std::memory_order_relaxed); break;
+	case ModelBrowser::Action::Toggle3D: {
+		const bool on = !g_grid3d.load(std::memory_order_relaxed);
+		g_grid3d.store(on, std::memory_order_relaxed);  // the mode borrow follows (update_mode_borrow)
+		hud->prefs.grid3D = on;
+		save_prefs(*hud);
+		LOG_INFO("browser: 3D grid %s", on ? "on" : "off");
+		break;
+	}
 	case ModelBrowser::Action::None: break;
 	}
 
@@ -625,37 +697,69 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	return true;
 }
 
-void
-update_mode_borrow(uint32_t active, int32_t flat, const std::function<void(uint32_t mode)> &request)
+bool
+render_grid_3d(VkImage image, VkFormat format, uint32_t atlas_width, uint32_t atlas_height, uint32_t render_width,
+               uint32_t render_height, uint32_t tile_columns, uint32_t view_count)
 {
-	const bool show = showing();
-	switch (g_borrow) {
-	case Borrow::Idle:
-		if (!show) return;
-		if (flat < 0 || active == (uint32_t)flat || !request) {
-			g_borrow = Borrow::NotNeeded;  // already flat, or no flat mode to ask for
-			return;
+	Hud *hud = g_hud;
+	if (hud == nullptr || !hud->ready || !hud->built) return false;
+	hud->built = false;  // one pass per laid-out page
+	if (!g_showing.load(std::memory_order_relaxed) || image == VK_NULL_HANDLE) return false;
+	const dxr::browser::Grid3DFrame &frame = hud->browser.Frame3D();
+	if (!frame.active) return false;
+	if (hud->gridFormat != format) {
+		if (hud->gridFailed) return false;
+		vkDeviceWaitIdle(hud->init.device);
+		hud->grid.cleanup();
+		hud->gridFormat = VK_FORMAT_UNDEFINED;
+		if (!hud->grid.init(hud->init.physical_device, hud->init.device, format, kFramesInFlight)) {
+			LOG_WARN("browser: the 3D grid is off this session (its pass could not be made)");
+			hud->grid.cleanup();
+			hud->gridFailed = true;
+			return false;
 		}
-		g_borrow_prev = active;
-		g_borrow_flat = (uint32_t)flat;
-		LOG_INFO("browser: borrowing the flat mode %d (was %u)", flat, active);
-		request((uint32_t)flat);
-		g_borrow = Borrow::Borrowed;
-		return;
-	case Borrow::Borrowed:
-		if (show) return;
-		// Hand the mode back only if it is still the one we asked for: a mode the user
-		// (or the runtime) chose meanwhile wins.
-		if (active == g_borrow_flat && request) {
-			LOG_INFO("browser: handing back mode %u", g_borrow_prev);
-			request(g_borrow_prev);
-		}
-		g_borrow = Borrow::Idle;
-		return;
-	case Borrow::NotNeeded:
-		if (!show) g_borrow = Borrow::Idle;
-		return;
+		hud->gridFormat = format;
 	}
+	vkWaitForFences(hud->init.device, 1, &hud->gridFence, VK_TRUE, UINT64_MAX);
+	VkCommandBuffer cmd = hud->gridCmd;
+	vkResetCommandBuffer(cmd, 0);
+	VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(cmd, &bi);
+	const bool drew = hud->grid.draw(cmd, image, atlas_width, atlas_height, render_width, render_height, tile_columns,
+	                                 view_count, frame);
+	vkEndCommandBuffer(cmd);
+	if (!drew) return false;  // nothing recorded: the caller renders as usual
+	vkResetFences(hud->init.device, 1, &hud->gridFence);
+	VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &cmd;
+	if (vkQueueSubmit(hud->init.queue, 1, &si, hud->gridFence) != VK_SUCCESS) {
+		LOG_ERROR("browser: 3D grid submit failed");
+		return false;
+	}
+	// Done before the caller releases the image (the model renderer waits the same way).
+	vkWaitForFences(hud->init.device, 1, &hud->gridFence, VK_TRUE, UINT64_MAX);
+	hud->gridDrawn = true;
+	return true;
+}
+
+void
+update_mode_borrow(uint32_t active, int32_t flat, int32_t mode3d, const std::function<void(uint32_t mode)> &request)
+{
+	g_mode3d_available.store(mode3d >= 0, std::memory_order_relaxed);
+	int32_t ask = -1;
+	if (showing()) {
+		// The page shows flat (the 2D mode) unless its 3D grid is on: then the 3D mode.
+		const int32_t want = dxr::browser::BrowserMode(g_grid3d.load(std::memory_order_relaxed), flat, mode3d);
+		const bool first = !g_borrow.Borrowing();
+		ask = g_borrow.Borrow(want, (int32_t)active);
+		if (first && want >= 0) LOG_INFO("browser: borrowing mode %d (was %u)", want, active);
+	} else if (g_borrow.Borrowing()) {
+		ask = g_borrow.Return((int32_t)active);
+		if (ask >= 0) LOG_INFO("browser: handing back mode %d", ask);
+	}
+	if (ask >= 0 && request) request((uint32_t)ask);
 }
 
 } // namespace mvbrowser

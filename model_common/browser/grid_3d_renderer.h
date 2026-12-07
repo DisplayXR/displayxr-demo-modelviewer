@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Grid3DRenderer: the in-app browser's 3D grid, drawn into the projection layer. While the
-// 3D grid is on and the panel is in its 3D mode, this pass REPLACES the model's render for
-// the frame: it clears every view's tile of the atlas to the browser's background and draws
+// browser shows with its 3D grid on, this pass REPLACES the model's render for the frame
+// (browser_hud.h, render_grid_3d): it clears every view's tile of the atlas to the browser's background and draws
 // each tile of a dxr::browser::Grid3DFrame into every view, the thumbnail's first picture
 // (the left image) into the views that show it and the second into the others
 // (dxr::browser::ShowsSecond), at the rect the browser's UI laid out THIS frame. The UI (a
@@ -17,7 +17,9 @@
 //
 // Records into a caller's command buffer. The caller must submit it after the command
 // buffer that uploaded this frame's thumbnails (same queue, later submit), and must lay out
-// the browser first, so a scrolling tile is never drawn a frame behind the UI. Instances go
+// the browser first, so a scrolling tile is never drawn a frame behind the UI. With one
+// view (the panel still on its way to the 3D mode, or in 2D) every tile shows its first
+// picture: the same page as the flat one, never an empty one. Instances go
 // through a ring of host-visible buffers, one more than the frames in flight.
 //
 // The media player's src/rhi/StereoGridRenderer.{h,cpp} (displayxr-demo-mediaplayer #180),
