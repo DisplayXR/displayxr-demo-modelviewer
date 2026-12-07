@@ -92,6 +92,12 @@
 #include "url_fetch.h"           // dxr::FetchUrlToCache — --src=<url> (libcurl on Linux)
 #include "gltf_siblings.h"       // .gltf external buffer/image fetch policy (#114)
 
+// The in-app model browser (model_common/browser/), standalone only, and its
+// Samples / Recent / folders. BEFORE the window header: Xlib defines `None`, which
+// the browser's provider types use as an enumerator.
+#include "browser_hud.h"
+#include "desktop_places.h"
+
 // X11 window + input (handle app) — before the OpenXR platform header so the
 // xlib binding struct sees the real Display/Window types.
 // The Linux window (displayxr::linux_window). It pulls in Xlib (and, in a
@@ -113,8 +119,6 @@
 #include <openxr/XR_DXR_weave.h>   // xrWeaveSnapWindowRectDXR — drag phase-snap (runtime#1588)
 #include <openxr/XR_DXR_depth_budget.h>  // advisory rear depth budget (ADR-040)
 
-#include "browser_hud.h"     // the in-app model browser (model_common/browser/), standalone only
-#include "desktop_places.h"  // its Samples / Recent / folders
 
 #include <algorithm>
 #include <array>
