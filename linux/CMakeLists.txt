@@ -82,9 +82,13 @@ target_link_libraries(model_viewer_handle_vk_linux PRIVATE
     sr_common_base
     displayxr::linux_window # the ONE Linux window: X11 or Wayland, header bar, drag, click-through
     model_renderer
+    model_browser           # the in-app model browser (model_common/browser/)
     OpenXR::openxr_loader
     Vulkan::Vulkan
 )
+
+# The in-app browser's other samples and every sample's thumbnail (browser.cmake).
+mv_copy_browser_samples(model_viewer_handle_vk_linux)
 
 # Copy the OpenXR loader .so next to the exe when it's an imported target, so a
 # dev run finds it without LD_LIBRARY_PATH munging.

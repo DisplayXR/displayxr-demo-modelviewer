@@ -516,7 +516,7 @@ while the model turns, scales and slides in front of them (a turntable, see
 | `-` / `=` | Decrease / increase depth + IPD together (10 %–100 %) |
 | `M` | Auto-orbit: slow turntable rotation when idle |
 | `V` | Cycle rendering modes advertised by the display runtime |
-| `Ctrl+O` or top-bar **Open…** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment |
+| `Ctrl+O` or top-bar **Open…** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment. Standalone, this opens the in-app model browser (Samples, Recent, your folders; **Other files…** for the system dialog, `Esc` to go back); under a workspace controller, the workspace's file dialog. `DXR_MODELVIEWER_BROWSER=0` skips the browser |
 | Drag-and-drop (Windows, macOS) | Load a supported model, or an `.hdr` environment, dropped onto the window |
 | `[` / `]` | Exposure down / up, in quarter stops |
 | `G` | Cycle the tone curve (PBR Neutral → ACES → none) |
@@ -857,7 +857,7 @@ gallery. The renderer draws on techniques from the MIT-licensed
 ## Credits
 
 Sample model and icon: "Battle Damaged Sci-fi Helmet - PBR" (DamagedHelmet), (c) 2018 ctxwing, CC BY 4.0; based on an earlier version (c) 2016 theblueturtle_, CC BY-NC 4.0. From the Khronos glTF Sample Assets.
-Android browser samples, also from the Khronos glTF Sample Assets: Fox (model CC0 by PixelMannen; rigging and animation CC BY 4.0 by tomkranis; glTF conversion CC BY 4.0 by AsoboStudio and scurest), Cesium Man and Box Animated ((c) 2017 Cesium, CC BY 4.0), Animated Morph Cube ((c) 2017 Microsoft, CC0).
+Browser samples (every platform), also from the Khronos glTF Sample Assets: Fox (model CC0 by PixelMannen; rigging and animation CC BY 4.0 by tomkranis; glTF conversion CC BY 4.0 by AsoboStudio and scurest), Cesium Man and Box Animated ((c) 2017 Cesium, CC BY 4.0), Animated Morph Cube ((c) 2017 Microsoft, CC0).
 Full credits: [docs/CREDITS.md](docs/CREDITS.md).
 
 ## License

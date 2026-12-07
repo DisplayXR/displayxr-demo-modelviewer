@@ -75,7 +75,10 @@ FetchContent_Declare(
     #   XrEventDataRenderingModeTableChangedDXR (the 3D mode remapped live, found
     #   by index), and dxr::SizeFromWorstCase sizes the swapchain from
     #   XrDisplayRenderingWorstCaseDXR, display_info v28 (displayxr-common#94).
-    GIT_TAG v2.37.0
+    # v2.38.0: displayxr::browser (common/browser), the content browser shared with the
+    #   media player; the in-app model browser (model_common/browser/) sits on it, and
+    #   mouse client coordinates are decoded as signed (displayxr-common#96).
+    GIT_TAG v2.38.0
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)

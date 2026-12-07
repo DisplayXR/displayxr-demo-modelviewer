@@ -35,6 +35,10 @@ linux/main.cpp                      input (+HUD on Win/macOS), per-frame
                                     load (Ctrl+O / drag-drop -- drag-drop is
                                     Windows + macOS, not Linux; the Linux leg
                                     also owns its window drag, see Build/Linux)
+model_common/browser/             — the in-app model browser, shared by all four
+                                    legs (Android touch, desktop mouse+keys;
+                                    standalone only on desktop, the workspace
+                                    file dialog under a controller). README there.
 model_common/                     — the renderer (vendor-neutral, analog of
                                     3dgs_common in the gaussiansplat demo):
   model_loader.{h,cpp}            — format dispatcher (by extension) + path

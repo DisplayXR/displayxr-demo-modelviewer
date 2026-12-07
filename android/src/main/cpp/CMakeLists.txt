@@ -72,54 +72,15 @@ endif()
 add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/browser
                  ${displayxr_common_rules_BINARY_DIR}/dxr_browser EXCLUDE_FROM_ALL)
 
-# ── In-app model browser (browser/) ────────────────────────────────────────
-# Dear ImGui at the media player's tag, Vulkan backend only: no platform backend,
-# touch is fed through ImGuiLayer::PushPointer (the runtime's overlay covers the
-# window, so the NativeActivity input queue never sees a touch). The browser's
-# generic pieces (library, grid, scrolling, thumbnail slots) are displayxr::browser
-# from displayxr-common; the player's drawing pieces (ImGui layer, icons, text, the
-# Vulkan thumbnail atlas) are copied verbatim under browser/from_mediaplayer/ (see
-# browser/README.md); browser/shim/ supplies the few player headers they include.
-FetchContent_Declare(imgui
-    GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG        v1.91.5
-    GIT_SHALLOW    TRUE)
-FetchContent_MakeAvailable(imgui)
-set(MV_IMGUI_SOURCES
-    ${imgui_SOURCE_DIR}/imgui.cpp
-    ${imgui_SOURCE_DIR}/imgui_draw.cpp
-    ${imgui_SOURCE_DIR}/imgui_tables.cpp
-    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
-
-# The UI font (Inter SemiBold, OFL-1.1, android/third_party/fonts/inter) compiled in as
-# ui_font.h, the way the player's cmake/UiFont.cmake does it: no font file in the APK.
-set(MV_UI_FONT "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/fonts/inter/Inter-SemiBold.ttf")
-set(MV_UI_FONT_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/ui_font")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MV_UI_FONT}")
-file(READ "${MV_UI_FONT}" _mv_ui_font_hex HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _mv_ui_font_bytes "${_mv_ui_font_hex}")
-string(REPEAT "0x..," 32 _mv_ui_font_row)
-string(REGEX REPLACE "(${_mv_ui_font_row})" "\\1\n" _mv_ui_font_bytes "${_mv_ui_font_bytes}")
-file(CONFIGURE OUTPUT "${MV_UI_FONT_INCLUDE_DIR}/ui_font.h" @ONLY
-     CONTENT "static const unsigned char kUiFontTtf[] = {\n${_mv_ui_font_bytes}};\n")
-
-set(MV_BROWSER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/browser")
-set(MV_FROM_PLAYER "${MV_BROWSER_DIR}/from_mediaplayer")
-set(MV_BROWSER_SOURCES
-    # Verbatim from the media player (do not edit; see browser/README.md).
-    ${MV_FROM_PLAYER}/browser/ThumbnailAtlas.cpp
-    ${MV_FROM_PLAYER}/ui/Icons.cpp
-    ${MV_FROM_PLAYER}/ui/ImGuiLayer.cpp
-    ${MV_FROM_PLAYER}/ui/UiText.cpp
-    # Shims for the player headers the copies include.
-    ${MV_BROWSER_DIR}/shim/log_android.cpp
-    ${MV_BROWSER_DIR}/shim/transport_ui_shim.cpp
-    # The model viewer's own browser.
-    ${MV_BROWSER_DIR}/browser_hud.cpp
-    ${MV_BROWSER_DIR}/gltf_info.cpp
-    ${MV_BROWSER_DIR}/model_browser.cpp
-    ${MV_BROWSER_DIR}/sample_provider.cpp)
+# ── In-app model browser (model_common/browser/, shared with desktop) ─────
+# The runtime's overlay covers the window, so the NativeActivity input queue never
+# sees a touch: touches reach the browser through browser_hud's push_touch (JNI).
+# browser.cmake fetches Dear ImGui, generates ui_font.h and lists the shared sources;
+# only the logcat shim and the APK-asset reader live here, in browser/.
+include(${MODEL_COMMON}/browser/browser.cmake)
+list(APPEND MV_BROWSER_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/log_android.cpp      # mp::Log -> logcat
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/asset_model_io.cpp)  # ModelIo over the APK's assets
 
 # ── PBR/IBL shaders → SPIR-V header arrays ────────────────────────────────
 # Compiled from the SHARED model_common/shaders. var name = <name>_<stage>_data,
@@ -185,11 +146,8 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${glm_SOURCE_DIR}                           # glm/ (header-only)
     ${stb_SOURCE_DIR}                           # stb_truetype.h (button bar)
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
-    ${MV_BROWSER_DIR}                           # browser_hud.h, model_browser.h, sample_provider.h
-    ${MV_FROM_PLAYER}                           # the player's copies: "browser/ThumbnailAtlas.h", "ui/...", "Log.h"
-    ${MV_BROWSER_DIR}/shim                      # "ui/TransportUI.h"
-    ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends  # Dear ImGui + the Vulkan backend
-    ${MV_UI_FONT_INCLUDE_DIR}                   # ui_font.h
+    ${MV_BROWSER_INCLUDE_DIRS}                  # model_common/browser/ + the player's copies, ImGui, ui_font.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_model_io.h
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
 
 # The copied ImGuiLayer builds WITH ImGui but without the player's SDL / X11 backends.

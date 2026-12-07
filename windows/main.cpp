@@ -51,6 +51,10 @@
 #include "auto_fit_canvas.h"   // dxr::AutoFitCanvas — the runtime-resolved viewport (shell tile)
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
+#include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
+#include "desktop_places.h"    // its Samples / Recent / folders
+#include <shobjidl.h>          // IFileOpenDialog (the browser's "Add folder...")
+#include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM
 // ── The undock launch contract (displayxr-common v2.9.0) ──────────────────
 // One grammar + one security policy shared with the splat viewer: a web page
 // or a CAD app spawns this viewer transparent, borderless and topmost at a
@@ -2194,7 +2198,58 @@ static void ApplyForwardedLaunch(HWND hwnd, const dxr::LaunchArgs& a) {
 // XR_FILE_PICKER_FALLBACK_TIER0_DXR (workspace fallback) or the PFN is
 // null (extension absent). Either way fall through to GetOpenFileNameA
 // and keep the existing standalone UX.
+static void OpenSystemLoadDialog(HWND hwnd);
+
+// ── In-app model browser (model_common/browser/) ──────────────────────────
+// Standalone (no workspace controller), Ctrl+O and the Load button show the
+// browser: Samples, Recent and the user's folders, with "Other files..." for the
+// dialog below (WM_USER + 2). Under a workspace controller Open keeps asking the
+// workspace for the file (XR_DXR_workspace_file_dialog, Path A). The browser is
+// a full-window XR_DXR window-space layer over everything (the last extra layer
+// at xrEndFrame); while it shows, the panel is asked for its 2D mode and handed
+// back its previous one on close, and the window's mouse and keys go to it.
+static mvbrowser::DesktopPlaces g_places;
+static constexpr UINT kBrowserOtherFilesMsg = WM_USER + 2;  // "Other files...": the system dialog
+static constexpr UINT kBrowserAddFolderMsg = WM_USER + 3;   // "Add folder...": a folder dialog
+
 static void OpenLoadDialog(HWND hwnd) {
+    if (mvbrowser::showing()) {  // Ctrl+O again closes it
+        mvbrowser::request_back();
+        return;
+    }
+    if (g_xr != nullptr && IsStandaloneSession(g_xr) && mvbrowser::request_show()) return;
+    OpenSystemLoadDialog(hwnd);
+}
+
+// "Add folder...": the shell's folder picker; the browser lists the folder and shows it.
+static void ChooseBrowserFolder(HWND hwnd) {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        dlg->SetTitle(L"Add a folder of models");
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->Show(hwnd)) && SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR wpath = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath != nullptr) {
+                // The viewer's paths are narrow (the ANSI code page), as GetOpenFileNameA's are.
+                char path[MAX_PATH * 2] = {};
+                if (WideCharToMultiByte(CP_ACP, 0, wpath, -1, path, (int)sizeof(path), nullptr, nullptr) > 0)
+                    mvbrowser::add_folder(path);
+                CoTaskMemFree(wpath);
+            }
+            item->Release();
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+}
+
+// The system's file dialog: the workspace's picker when under one (Path A), else
+// GetOpenFileNameA (Path B).
+static void OpenSystemLoadDialog(HWND hwnd) {
     // Already showing a spatial picker — second click on Open is a
     // no-op. Without this guard the prior "filePickerInFlight" check
     // would skip Path A and fall through to GetOpenFileNameA, opening
@@ -2254,7 +2309,69 @@ static void OpenLoadDialog(HWND hwnd) {
     }
 }
 
+// The browser's keys, by virtual key.
+static bool BrowserKeyFromVk(WPARAM vk, mvbrowser::Key& k) {
+    switch (vk) {
+        case VK_ESCAPE: k = mvbrowser::Key::Escape; return true;
+        case VK_PRIOR: k = mvbrowser::Key::PageUp; return true;
+        case VK_NEXT: k = mvbrowser::Key::PageDown; return true;
+        case VK_HOME: k = mvbrowser::Key::Home; return true;
+        case VK_END: k = mvbrowser::Key::End; return true;
+        case VK_UP: k = mvbrowser::Key::Up; return true;
+        case VK_DOWN: k = mvbrowser::Key::Down; return true;
+        case VK_LEFT: k = mvbrowser::Key::Left; return true;
+        case VK_RIGHT: k = mvbrowser::Key::Right; return true;
+        case VK_RETURN: k = mvbrowser::Key::Enter; return true;
+        default: return false;
+    }
+}
+
+// The browser's share of a window message while it shows; true = consumed.
+static bool BrowserWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    mvbrowser::Key k;
+    switch (msg) {
+    case WM_MOUSEMOVE: {
+        mvbrowser::pointer_move((float)GET_X_LPARAM(lParam), (float)GET_Y_LPARAM(lParam));
+        TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        return true;
+    }
+    case WM_MOUSELEAVE:
+        mvbrowser::pointer_leave();
+        return true;
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK:
+        SetCapture(hwnd);
+        mvbrowser::pointer_move((float)GET_X_LPARAM(lParam), (float)GET_Y_LPARAM(lParam));
+        mvbrowser::pointer_button(msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK ? 0
+                                  : msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK ? 1 : 2, true);
+        return true;
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+        ReleaseCapture();
+        mvbrowser::pointer_move((float)GET_X_LPARAM(lParam), (float)GET_Y_LPARAM(lParam));
+        mvbrowser::pointer_button(msg == WM_LBUTTONUP ? 0 : msg == WM_RBUTTONUP ? 1 : 2, false);
+        return true;
+    case WM_MOUSEWHEEL:
+        mvbrowser::pointer_wheel((float)GET_WHEEL_DELTA_WPARAM(wParam) / (float)WHEEL_DELTA);
+        return true;
+    case WM_KEYDOWN:
+        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (V,
+        // the mode keys, WASD) waits until it closes.
+        if (wParam == 'O' && (GetKeyState(VK_CONTROL) & 0x8000)) mvbrowser::request_back();
+        else if (BrowserKeyFromVk(wParam, k)) mvbrowser::key(k, true);
+        return true;
+    case WM_KEYUP:
+        if (BrowserKeyFromVk(wParam, k)) mvbrowser::key(k, false);
+        return false;  // the app's own key-up bookkeeping still runs
+    case WM_CHAR:
+        return true;
+    default:
+        return false;
+    }
+}
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (mvbrowser::showing() && BrowserWindowMessage(hwnd, msg, wParam, lParam)) return 0;
     // #833: RMB-drag moves the borderless punch-through window (Unity
     // desktop-avatar convention). Consumed BEFORE the input handler so a
     // window-drag doesn't double as camera input. Opaque-element gating is
@@ -2332,6 +2449,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_USER + 1:
         OpenLoadDialog(hwnd);
+        return 0;
+
+    case kBrowserOtherFilesMsg:
+        OpenSystemLoadDialog(hwnd);
+        return 0;
+
+    case kBrowserAddFolderMsg:
+        ChooseBrowserFolder(hwnd);
         return 0;
 
     case WM_DROPFILES: {
@@ -2744,6 +2869,7 @@ static void RenderThreadFunc(
     modelviewer::CursorDepthAdoption cursorAdopt;
     cursorAdopt.setup(cursor, g_modelRenderer, g_cursorDepthSpecVersion);
     if (!cursorAdopt.scripted()) cursor.setWindowWin32(hwnd);
+    bool browserHeldCursor = false;  // the browser parked the depth cursor off the canvas
 
     PerformanceStats perfStats = {};
     perfStats.lastTime = std::chrono::high_resolution_clock::now();
@@ -2917,6 +3043,7 @@ static void RenderThreadFunc(
                         model_filesize_str(path).c_str());
                     ApplyAutoFitForLoadedScene_locked();
                     ToastF("Loaded  %s", g_loadedFileName.c_str());
+                    if (!loadFromUrl) mvbrowser::note_opened(path);  // the browser's Recent
                 } else {
                     LOG_ERROR("Failed to load scene: %s", path.c_str());
                     // A file the USER picked still gets the modal box it
@@ -2939,6 +3066,29 @@ static void RenderThreadFunc(
         // and fires xrRequestDisplayRenderingModeDXR on the right frame. Ramped ipd
         // lands on inputSnapshot.viewParams.ipdFactor (what the render path reads).
         // Runtime owns current mode via xr->currentModeIndex.
+        // The in-app browser: a pick loads through the same queue as Ctrl+O;
+        // "Other files..." and "Add folder..." run their dialogs on the window's
+        // thread; while it shows, the flat mode is borrowed (handed back on close).
+        {
+            std::string pick;
+            if (mvbrowser::take_pick(pick)) QueueSceneLoad(hwnd, pick);
+            if (mvbrowser::take_other_files()) PostMessage(hwnd, kBrowserOtherFilesMsg, 0, 0);
+            if (mvbrowser::take_add_folder()) PostMessage(hwnd, kBrowserAddFolderMsg, 0, 0);
+            int32_t flat = -1;
+            for (uint32_t i = 0; i < xr->renderingModeCount; i++) {
+                if (!xr->renderingModeDisplay3D[i] && xr->renderingModeIsRequestable[i]) { flat = (int32_t)i; break; }
+            }
+            mvbrowser::update_mode_borrow(xr->currentModeIndex, flat, [&inputSnapshot](uint32_t mode) {
+                inputSnapshot.absoluteRenderingModeRequested = (int32_t)mode;
+            });
+            if (mvbrowser::showing()) {
+                cursor.setPointerUV(-1.0f, -1.0f);  // off the canvas: the OS cursor, no depth cursor
+                browserHeldCursor = true;
+            } else if (browserHeldCursor) {
+                browserHeldCursor = false;
+                if (!cursorAdopt.scripted()) cursor.clearPointerUV();  // the window's pointer again
+            }
+        }
         XrSessionUpdateModeSwitch(*xr, inputSnapshot, perfStats.deltaTime);
 
         UpdatePerformanceStats(perfStats);
@@ -4610,10 +4760,17 @@ static void RenderThreadFunc(
                     // rides as a Local2D extra layer (composited post-weave, on
                     // top of everything). Both are NULL/empty on the legacy
                     // fallback, collapsing to the exact pre-#63 submission.
-                    const XrCompositionLayerBaseHeader* extraLayers[1] = {};
+                    const XrCompositionLayerBaseHeader* extraLayers[2] = {};
                     uint32_t extraLayerCount = 0;
                     if (toastLayer2DReady)
                         extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&toastLayer2D;
+                    // The in-app browser's page, over everything (last), at the
+                    // window's client size and DPI scale.
+                    XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                    const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
+                                                             (float)GetDpiForWindow(hwnd) / 96.0f);
+                    if (browserOn)
+                        extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&browserLayer;
                     // #116 v2: displayxr-common v2.11.1's EndFrameWithWindowSpaceLayers
                     // gained a trailing frameEndNext param that lands straight on
                     // XrFrameEndInfo::next — build XrContentBoundsDXR here and hand it
@@ -4651,7 +4808,7 @@ static void RenderThreadFunc(
                     const void* frameEndNext = haveContentBounds
                         ? (const void*)&contentBounds
                         : (haveContentMask ? (const void*)&contentMask : nullptr);
-                    EndFrameWithWindowSpaceLayers(*xr, frameState.predictedDisplayTime, projectionViews,
+                    const bool ended = EndFrameWithWindowSpaceLayers(*xr, frameState.predictedDisplayTime, projectionViews,
                         0.0f, 0.0f, layerFracW, layerFracH, 0.0f, submitViewCount,
                         uiLayerCount ? uiLayers : nullptr, uiLayerCount,
                         0, 0, -1, -1, /*submitHud=*/hudSubmitted,
@@ -4659,13 +4816,23 @@ static void RenderThreadFunc(
                         dxr::FullWindowZoneSubmitChain(g_fwZone),
                         extraLayerCount ? extraLayers : nullptr, extraLayerCount,
                         frameEndNext);
+                    if (browserOn) mvbrowser::report_frame(ended);  // three failures in a row: browser off
                 } else {
+                    XrCompositionLayerWindowSpaceDXR browserLayer = {};
+                    const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
+                                                             (float)GetDpiForWindow(hwnd) / 96.0f);
+                    const XrCompositionLayerBaseHeader* browserHdr =
+                        (const XrCompositionLayerBaseHeader*)&browserLayer;
                     XrFrameEndInfo endInfo = {XR_TYPE_FRAME_END_INFO};
                     endInfo.displayTime = frameState.predictedDisplayTime;
                     endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                    endInfo.layerCount = 0;
-                    endInfo.layers = nullptr;
-                    xrEndFrame(xr->session, &endInfo);
+                    endInfo.layerCount = browserOn ? 1 : 0;
+                    endInfo.layers = browserOn ? &browserHdr : nullptr;
+                    const XrResult er = xrEndFrame(xr->session, &endInfo);
+                    if (browserOn) {
+                        if (er == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
+                        else mvbrowser::report_frame(XR_SUCCEEDED(er));
+                    }
                 }
             }
         } else {
@@ -5358,6 +5525,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
     }
 
+    // The in-app model browser (non-fatal: without it Open is today's dialog).
+    // Made on its first show, at the window's size, on the render thread; lists
+    // on its own thread. DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it
+    // at start (captures).
+    {
+        char browserEnv[16] = {};
+        GetEnvironmentVariableA("DXR_MODELVIEWER_BROWSER", browserEnv, sizeof(browserEnv));
+        if (browserEnv[0] == '0') {
+            LOG_INFO("In-app browser off (DXR_MODELVIEWER_BROWSER=0)");
+        } else {
+            char exePath[MAX_PATH] = {0};
+            std::string exeDir;
+            if (GetModuleFileNameA(nullptr, exePath, MAX_PATH)) {
+                char* slash = strrchr(exePath, '\\');
+                if (slash) { *slash = '\0'; exeDir = exePath; }
+            }
+            g_places.Init(exeDir);  // the samples sit beside the exe
+            mvbrowser::HudInit bi;
+            bi.session = xr.session;
+            bi.instance = vkInstance;
+            bi.physical_device = physDevice;
+            bi.device = vkDevice;
+            bi.queue = graphicsQueue;
+            bi.queue_family = queueFamilyIndex;
+            bi.io = std::make_shared<mvbrowser::FileModelIo>();
+            bi.catalog = [](std::vector<mvbrowser::ModelEntry>& e, std::vector<dxr::browser::Source>& src) {
+                g_places.List(e, src);
+            };
+            bi.async = true;
+            bi.places = &g_places;
+            if (mvbrowser::hud_init(bi) && strcmp(browserEnv, "open") == 0) mvbrowser::request_show();
+        }
+    }
+
     std::thread renderThread(RenderThreadFunc, hwnd, &xr, vkDevice, graphicsQueue,
         queueFamilyIndex, vkInstance, physDevice,
         &swapchainVkImages,
@@ -5376,6 +5577,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     g_running.store(false);
     LOG_INFO("Main thread: waiting for render thread...");
     renderThread.join();
+    mvbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_modelRenderer.setOverlayDraw(nullptr);
     LOG_INFO("Main thread: render thread joined");
 

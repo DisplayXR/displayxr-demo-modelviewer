@@ -101,6 +101,14 @@ if [ -f "$ARTIFACT_DIR/assets/sample.glb" ]; then
     cp "$ARTIFACT_DIR/assets/sample.glb" "$APP_BUNDLE/Contents/Resources/"
 fi
 # Material grid (#70): every material feature in one scene, for Open… not startup.
+# The in-app browser's other samples and their thumbnails (Resources/thumbs/).
+for m in Fox CesiumMan BoxAnimated AnimatedMorphCube; do
+    if [ -f "$ARTIFACT_DIR/assets/$m.glb" ]; then cp "$ARTIFACT_DIR/assets/$m.glb" "$APP_BUNDLE/Contents/Resources/"; fi
+done
+if [ -d "$ARTIFACT_DIR/assets/thumbs" ]; then
+    mkdir -p "$APP_BUNDLE/Contents/Resources/thumbs"
+    cp "$ARTIFACT_DIR/assets/thumbs/"*.png "$APP_BUNDLE/Contents/Resources/thumbs/"
+fi
 if [ -f "$ARTIFACT_DIR/assets/material_grid.glb" ]; then
     cp "$ARTIFACT_DIR/assets/material_grid.glb" "$APP_BUNDLE/Contents/Resources/"
 fi

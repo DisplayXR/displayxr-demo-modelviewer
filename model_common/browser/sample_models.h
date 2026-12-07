@@ -1,0 +1,33 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The bundled sample models: the in-app browser's "Samples" source on every leg, in this
+// order. Android ships them in its APK assets (android/src/main/assets/) and cycles them on
+// a double tap; desktop copies them next to the executable, their thumbnails in thumbs/
+// beside them (browser.cmake's mv_copy_browser_samples, and the installers).
+//
+// Thumbnail: `thumbs/<stem>.png`, 512 px, rendered headless in Blender by
+// scripts/sample_thumbs/ and committed under android/src/main/assets/thumbs/. A sample
+// with no thumbnail shows the plain model glyph.
+//
+// Licences: docs/CREDITS.md (and NOTICE). The browser shows none: it browses whatever is
+// on disk, so the bundled samples' attribution lives with the docs, not on that page.
+#pragma once
+
+namespace mvbrowser {
+
+struct SampleModel {
+	const char *file;   // e.g. "Fox.glb"
+	const char *title;  // the tile's caption
+};
+
+inline constexpr SampleModel kSampleModels[] = {
+    {"sample.glb", "Damaged Helmet"},
+    {"Fox.glb", "Fox"},
+    {"CesiumMan.glb", "Cesium Man"},
+    {"BoxAnimated.glb", "Box Animated"},
+    {"AnimatedMorphCube.glb", "Animated Morph Cube"},
+};
+inline constexpr int kSampleModelCount = (int)(sizeof(kSampleModels) / sizeof(kSampleModels[0]));
+
+} // namespace mvbrowser

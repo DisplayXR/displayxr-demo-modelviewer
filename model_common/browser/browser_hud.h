@@ -1,0 +1,125 @@
+// Copyright 2026, The DisplayXR Project and its contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// browser_hud: the in-app model browser as a full-window HUD layer, for every leg. It owns:
+//   - a full-window swapchain submitted as an XrCompositionLayerWindowSpaceDXR
+//     (x = y = 0, w = h = 1, disparity 0), the media player's HUD recipe;
+//   - Dear ImGui through the player's ImGuiLayer (copied verbatim under
+//     from_mediaplayer/), with its own command buffers and fences, because the model
+//     renderer records and submits its own;
+//   - the browser view (model_browser.h) over a ModelProvider (model_provider.h);
+//   - the flat-mode borrow: while the browser shows, the panel is asked for its 2D mode
+//     so the page reads cleanly, and the previous mode is handed back on close unless
+//     something else changed the mode meanwhile. The panel is never left dark: the
+//     projection layer keeps rendering under the page.
+//
+// Android creates the HUD at bring-up at the window's size (HudInit::width/height) and
+// feeds touches; desktop creates it on the first show and follows the window's size
+// (render()'s width/height), and feeds the mouse and keys (pointer_*, key()).
+//
+// Threads: request_show / request_back / showing / push_touch / pointer_* / key are safe
+// from any thread (a window's message thread, the Java UI thread). Everything else runs on
+// the thread that renders and submits frames.
+#pragma once
+
+#ifndef XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_GRAPHICS_API_VULKAN
+#endif
+#include <vulkan/vulkan.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+// XrCompositionLayerWindowSpaceDXR. Every window-binding header declares it; the Win32 one
+// does so unguarded, so on Windows it must be the one (the Cocoa one steps aside for it).
+#if defined(_WIN32)
+#include <openxr/XR_DXR_win32_window_binding.h>
+#else
+#include <openxr/XR_DXR_cocoa_window_binding.h>
+#endif
+
+#include "model_provider.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace mvbrowser {
+
+class DesktopPlaces;
+
+struct HudInit {
+	XrSession session = XR_NULL_HANDLE;
+	VkInstance instance = VK_NULL_HANDLE;
+	VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+	VkDevice device = VK_NULL_HANDLE;
+	VkQueue queue = VK_NULL_HANDLE;
+	uint32_t queue_family = 0;
+	// Touch (Android): create the HUD now, at this size in pixels. Desktop: leave 0; the HUD
+	// is made on the first show at render()'s size.
+	uint32_t width = 0, height = 0;
+	bool touch = false;
+	// HUD pixels per design unit (ui/UiScale.h): Android's density / 240 (touch), the
+	// window's display scale on desktop. 0 = 1.
+	float ui_scale = 0.0f;
+	// The content: the models' bytes, the list, and whether to list on a worker thread.
+	std::shared_ptr<ModelIo> io;
+	Catalog catalog;
+	bool async = false;
+	// Desktop: the recents and folders (Add folder..., the cross on a folder). Not owned.
+	DesktopPlaces *places = nullptr;
+};
+
+// Bring the browser up. Non-fatal: false leaves the app as it was (Open goes straight to the
+// system's file dialog).
+bool hud_init(const HudInit &init);
+void hud_destroy();
+bool available();
+
+// Show the browser. False when it is not available (the caller falls back to its dialog).
+bool request_show();
+// Back: true if the browser was showing (it closes), false to let the caller handle it.
+bool request_back();
+bool showing();
+
+// Touch (Android): one pointer event, window fractions (0..1). action: 0 down, 1 up, 2 move.
+void push_touch(int action, float fx, float fy);
+
+// Mouse and keyboard (desktop), in the same pixels as render()'s width and height.
+void pointer_move(float x, float y);
+void pointer_button(int button, bool down);  // 0 left, 1 right, 2 middle
+void pointer_wheel(float notches);           // + = away from the user (scrolls up)
+void pointer_leave();
+enum class Key { Escape, PageUp, PageDown, Home, End, Up, Down, Left, Right, Enter };
+void key(Key k, bool down);
+
+// What the user did, for the caller to service. take_pick: the picked model's uri (a file
+// path on desktop, an APK asset name on Android).
+bool take_pick(std::string &uri);
+bool take_other_files();
+bool take_add_folder();
+
+// Desktop: a folder the user chose after take_add_folder() returned true; shows it.
+void add_folder(const std::string &path);
+// Desktop: a model was opened (any way): it goes to the top of Recent.
+void note_opened(const std::string &path);
+
+// Render thread, between xrBeginFrame and xrEndFrame: when showing, draw this frame and fill
+// `layer` (returns true). The layer goes last, over the projection and every other layer.
+// `width` x `height`: the window's size in pixels (0 x 0 = keep the HUD's size); a change
+// remakes the HUD's swapchain. `ui_scale`: as in HudInit (0 = unchanged).
+bool render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width = 0, uint32_t height = 0,
+            float ui_scale = 0.0f);
+
+// Every frame, on the thread that requests modes: the flat-mode borrow. `active` is the
+// current rendering-mode index, `flat` the requestable 2D mode (or -1 when there is none),
+// `request` asks for a mode.
+void update_mode_borrow(uint32_t active, int32_t flat, const std::function<void(uint32_t mode)> &request);
+
+// The runtime rejected the layer: stop showing it this session (Open falls back to the
+// caller's dialog).
+void disable();
+// Desktop legs whose frame submit reports only success: call once a frame the browser layer
+// was submitted. Three failures in a row disable the browser.
+void report_frame(bool submitted_ok);
+
+} // namespace mvbrowser

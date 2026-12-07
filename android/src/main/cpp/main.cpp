@@ -46,7 +46,9 @@
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "hud_bar.h"
-#include "browser_hud.h"   // in-app model browser (browser/README.md)
+#include "asset_model_io.h"  // the browser's APK-asset reader + Samples catalog
+#include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
+#include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 
@@ -317,25 +319,13 @@ bool g_model_ready = false;
 std::atomic<bool> g_scene_loaded{false};
 
 // Bundled glTF models (shipped in src/main/assets/, byte-copied out of the APK
-// at load). Double-tap cycles to the next one. To add a model: drop the .glb in
-// assets/ and add its filename here — no other code change needed.
-// They are also the in-app browser's "Samples" (browser/), which shows each with
-// assets/thumbs/<stem>.png and kModelTitles[i] as its caption. Licences: the
-// browser's footer (kSampleCredits) and docs/CREDITS.md.
-const char *const kModels[] = {
-    "sample.glb", "Fox.glb", "CesiumMan.glb", "BoxAnimated.glb", "AnimatedMorphCube.glb",
-};
-const char *const kModelTitles[] = {
-    "Damaged Helmet", "Fox", "Cesium Man", "Box Animated", "Animated Morph Cube",
-};
-constexpr int kModelCount = (int)(sizeof(kModels) / sizeof(kModels[0]));
-static_assert(sizeof(kModelTitles) == sizeof(kModels), "one title per bundled model");
-const char *const kSampleCredits =
-    "Models from the Khronos glTF Sample Assets. Damaged Helmet: (c) 2018 ctxwing, CC BY 4.0, "
-    "based on (c) 2016 theblueturtle_, CC BY-NC 4.0. Fox: model by PixelMannen, CC0; rigging and "
-    "animation by tomkranis, CC BY 4.0; glTF conversion by AsoboStudio and scurest, CC BY 4.0. "
-    "Cesium Man and Box Animated: (c) 2017 Cesium, CC BY 4.0. Animated Morph Cube: (c) 2017 "
-    "Microsoft, CC0.";
+// at load). Double-tap cycles to the next one. The list is shared with the
+// desktop legs: model_common/browser/sample_models.h (kSampleModels, in order,
+// with each one's caption). To add a model: drop the .glb in assets/, add it
+// there, and credit it in docs/CREDITS.md (the licences live there, not in the
+// app). They are also the in-app browser's "Samples", each shown with
+// assets/thumbs/<stem>.png.
+constexpr int kModelCount = mvbrowser::kSampleModelCount;
 std::atomic<int> g_model_index{0};    // which model is loaded
 std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
 // Double-tap = reset the viewpoint to the initial framing (pitch 0, fit zoom,
@@ -1478,7 +1468,7 @@ load_model_path(const char *path)
 	return true;
 }
 
-// Copy kModels[idx] out of the APK assets into app-private storage (the glTF
+// Copy kSampleModels[idx] out of the APK assets into app-private storage (the glTF
 // loader takes a filesystem path), then load it via load_model_path.
 bool
 load_model_index(struct android_app *app, int idx)
@@ -1486,7 +1476,7 @@ load_model_index(struct android_app *app, int idx)
 	if (idx < 0 || idx >= kModelCount) {
 		idx = 0;
 	}
-	const char *name = kModels[idx];
+	const char *name = mvbrowser::kSampleModels[idx].file;
 	AAssetManager *mgr = app->activity->assetManager;
 	AAsset *asset = AAssetManager_open(mgr, name, AASSET_MODE_BUFFER);
 	if (asset == nullptr) {
@@ -2203,12 +2193,20 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				bi.device = g_vk_device;
 				bi.queue = g_vk_queue;
 				bi.queue_family = g_vk_queue_family;
-				bi.window = app->window;
-				bi.density_dpi = AConfiguration_getDensity(app->config);
-				bi.assets = app->activity->assetManager;
-				for (int i = 0; i < kModelCount; ++i) bi.models.push_back({kModels[i], kModelTitles[i]});
-				bi.credits = kSampleCredits;
-				mvbrowser::hud_init(bi);
+				bi.width = (uint32_t)std::max<int32_t>(0, ANativeWindow_getWidth(app->window));
+				bi.height = (uint32_t)std::max<int32_t>(0, ANativeWindow_getHeight(app->window));
+				bi.touch = true;
+				// The density (dpi / 240 keeps the size it was tuned at on a 320 dpi tablet).
+				const int32_t dpi = AConfiguration_getDensity(app->config);
+				bi.ui_scale = dpi > 0 ? (float)dpi / 240.0f : 0.0f;
+				bi.io = std::make_shared<mvbrowser::AssetModelIo>(app->activity->assetManager);
+				bi.catalog = mvbrowser::AssetSampleCatalog();
+				char prop[PROP_VALUE_MAX] = {0};
+				if (__system_property_get("debug.dxr.mv.browser", prop) > 0 && prop[0] == '0') {
+					LOGI("browser: disabled by debug.dxr.mv.browser=0");
+				} else {
+					mvbrowser::hud_init(bi);
+				}
 			}
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
 		}
@@ -2794,8 +2792,13 @@ android_main(struct android_app *app)
 			// any switch; "Other files..." opens today's system picker; the flat
 			// mode is borrowed while it shows.
 			{
-				const int pick = mvbrowser::take_pick();
-				if (pick >= 0 && pick < kModelCount) g_load_request.store(pick, std::memory_order_relaxed);
+				std::string pick;
+				if (mvbrowser::take_pick(pick)) {
+					// The pick is an APK asset name: back to its index in the samples.
+					for (int i = 0; i < kModelCount; ++i) {
+						if (pick == mvbrowser::kSampleModels[i].file) g_load_request.store(i, std::memory_order_relaxed);
+					}
+				}
 				if (mvbrowser::take_other_files()) g_open_picker_request.store(true, std::memory_order_relaxed);
 				int32_t flat = -1;
 				for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
