@@ -228,20 +228,12 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), tile * 0.4f, kDim);
 		}
 		if ((item.tags & kTagAnimated) != 0) {
-			// "Animated" pill in the tile's top-left corner: a play mark and the word.
-			FontScope fs(TextStyle::Small);
-			const char *kAnimated = "Animated";
-			const ImVec2 textSize = ImGui::CalcTextSize(kAnimated);
+			// Animated: a small round play badge in the tile's top-left corner.
+			const float d = std::round(Dp(28.0f));
 			const float inset = std::round(Dp(8.0f));
-			const float pad = std::round(Dp(8.0f));
-			const float glyph = std::round(Dp(18.0f));
-			const float h = std::round(std::max(glyph, textSize.y) + Dp(8.0f));
-			const ImVec2 pa(a.x + inset, a.y + inset);
-			const ImVec2 pb(pa.x + pad + glyph + Dp(4.0f) + textSize.x + pad, pa.y + h);
-			dl->AddRectFilled(pa, pb, kBadge, h * 0.5f);
-			mp::ui::DrawGlyph(dl, Glyph::Play, ImVec2(pa.x + pad + glyph * 0.5f, (pa.y + pb.y) * 0.5f), glyph, kText);
-			dl->AddText(ImVec2(std::round(pa.x + pad + glyph + Dp(4.0f)), std::round(pa.y + (h - textSize.y) * 0.5f)),
-			            kText, kAnimated);
+			const ImVec2 c(a.x + inset + d * 0.5f, a.y + inset + d * 0.5f);
+			dl->AddCircleFilled(c, d * 0.5f, kBadge);
+			mp::ui::DrawGlyph(dl, Glyph::Play, ImVec2(c.x + Dp(1.0f), c.y), d * 0.6f, kText);  // nudged right: optical centre
 		}
 		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
