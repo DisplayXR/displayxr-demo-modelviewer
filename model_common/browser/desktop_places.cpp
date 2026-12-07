@@ -309,8 +309,12 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 	entries.clear();
 	sources.clear();
 
+	// A thumbnail cached for a model (ThumbnailCachePath): a view pair first, then one picture.
 	auto thumbFor = [this](const std::string &path) {
 		const std::string cached = ThumbnailCachePath(path);
+		if (cached.size() < 4) return std::string();
+		const std::string pair = cached.substr(0, cached.size() - 4) + "_2x1.png";
+		if (IsFile(pair)) return pair;
 		return IsFile(cached) ? cached : std::string();
 	};
 
@@ -330,7 +334,7 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 			e.name = file;
 			e.title = title;
 			e.uri = path;
-			const std::string thumb = Join(Join(samplesDir, "thumbs"), Stem(file) + ".png");
+			const std::string thumb = Join(Join(samplesDir, "thumbs"), Stem(file) + "_2x1.png");  // a view pair
 			e.thumb = IsFile(thumb) ? thumb : thumbFor(path);
 			e.sources = 1ull << kBitSamples;
 			e.order = order++;
@@ -339,7 +343,7 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		};
 		if (!samplesDir.empty()) {
 			for (const SampleModel &m : kSampleModels) addSample(m.file, m.title);
-			// Every supported material feature in one scene (#70); no committed thumbnail.
+			// Every supported material feature in one scene (#70).
 			addSample("material_grid.glb", "Material Grid");
 		}
 	}

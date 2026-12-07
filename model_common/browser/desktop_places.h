@@ -43,6 +43,8 @@ public:
 
 	// The per-user directory for this app's browser state (created on first save).
 	static std::string StateDir();
+	// The directory this instance keeps its state in (StateDir() unless one was given).
+	const std::string &Dir() const { return stateDir_; }
 
 	// A model was opened: put it at the top of Recent and save.
 	void NoteOpened(const std::string &path);
@@ -55,6 +57,9 @@ public:
 	void List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::Source> &sources);
 
 	// Where a picture of `modelPath` is (or will be) cached: <stateDir>/thumbs/<hash>.png.
+	// List() also takes <hash>_2x1.png there, a view pair, first: the hook for a thumbnail
+	// made when a model is opened (nothing writes one yet), which would then show in the
+	// 3D grid too.
 	std::string ThumbnailCachePath(const std::string &modelPath) const;
 
 	// Whether the viewer opens `path` (by its extension: the desktop formats).

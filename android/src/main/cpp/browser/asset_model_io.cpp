@@ -53,7 +53,7 @@ AssetSampleCatalog()
 			e.name = file;
 			e.title = kSampleModels[i].title;
 			e.uri = file;  // the APK asset
-			e.thumb = "thumbs/" + (dot == std::string::npos ? file : file.substr(0, dot)) + ".png";
+			e.thumb = "thumbs/" + (dot == std::string::npos ? file : file.substr(0, dot)) + "_2x1.png";  // a view pair
 			e.order = i;
 			e.key = "samples";
 			entries.push_back(std::move(e));

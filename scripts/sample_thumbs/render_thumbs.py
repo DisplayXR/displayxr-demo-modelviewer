@@ -46,12 +46,16 @@
 # Env knobs (defaults in brackets): THUMB_IPD [0.063], THUMB_VIEW_DIST [0.5],
 # THUMB_PANEL_H [0.167], THUMB_DEPTH_GAIN [1.0].
 #
-# The committed pairs (android/src/main/assets/thumbs/<stem>_2x1.png) were made with
-# Blender 4.5 and the defaults (the single-view <stem>.png beside them predate this script
-# and go once the browser takes the 2D picture from the pair's left half):
+# The committed pairs (android/src/main/assets/thumbs/<stem>_2x1.png; the browser's 2D page
+# shows the left half) were made with Blender 4.5 and the defaults:
 #   render_thumbs.py -- raw android/src/main/assets/sample.glb@0,10 assets/Fox.glb@-55,15 \
-#       assets/CesiumMan.glb@35,10 assets/BoxAnimated.glb@30,20 assets/AnimatedMorphCube.glb@30,20
-#   python3 frame_thumbs.py raw android/src/main/assets/thumbs android/src/main/assets/*.glb
+#       assets/CesiumMan.glb@35,10 assets/BoxAnimated.glb@30,20 assets/AnimatedMorphCube.glb@30,20 \
+#       assets/material_grid.glb@0,15
+#   python3 frame_thumbs.py raw android/src/main/assets/thumbs android/src/main/assets/sample.glb \
+#       assets/Fox.glb assets/CesiumMan.glb assets/BoxAnimated.glb assets/AnimatedMorphCube.glb \
+#       assets/material_grid.glb
+# material_grid is a desktop sample only; its pair rides in the same folder because every
+# desktop build copies thumbs/ from there.
 import bpy, sys, os, math, json
 from mathutils import Vector, Matrix
 

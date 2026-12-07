@@ -6,9 +6,11 @@
 // a double tap; desktop copies them next to the executable, their thumbnails in thumbs/
 // beside them (browser.cmake's mv_copy_browser_samples, and the installers).
 //
-// Thumbnail: `thumbs/<stem>.png`, 512 px, rendered headless in Blender by
-// scripts/sample_thumbs/ and committed under android/src/main/assets/thumbs/. A sample
-// with no thumbnail shows the plain model glyph.
+// Thumbnail: `thumbs/<stem>_2x1.png`, a view pair (two 512 px views side by side, made for
+// the panel through the viewer's own rig), rendered headless in Blender by
+// scripts/sample_thumbs/ and committed under android/src/main/assets/thumbs/. The browser's
+// 2D page shows the left view; its 3D grid shows both (model_browser.h). A sample with no
+// thumbnail shows the plain model glyph.
 //
 // Licences: docs/CREDITS.md (and NOTICE). The browser shows none: it browses whatever is
 // on disk, so the bundled samples' attribution lives with the docs, not on that page.
