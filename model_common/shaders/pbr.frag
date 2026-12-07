@@ -540,9 +540,22 @@ void main() {
     // poles, so prefer it. The screen-space-derivative frame stays as the
     // fallback for assets that ship none. `authoredTangent` also gates
     // anisotropic IBL, which is only trustworthy on a real frame.
-    bool authoredTangent = dot(inTangent.xyz, inTangent.xyz) > 1e-8;
+    //
+    // A TANGENT parallel to the normal is no tangent at all, and it must fall
+    // back too. Gram-Schmidt then leaves only rounding residue: normalize()
+    // turns it into a random direction, or into NaN when the residue is exactly
+    // zero, and the NaN reaches every lobe through the normal map (a flat map
+    // too: 0 * NaN is NaN). Khronos AnimatedMorphCube authors (1,0,0) on all 24
+    // vertices, so its two x faces have T == +-N: a float32 model of this code
+    // gives NaN on ~10% of their fragments, a different ~10% every frame as the
+    // model turns and morphs, which is the flicker on its sides. The test is
+    // relative because inTangent is not normalized (it carries the model and
+    // scene scale): fall back unless the in-plane part is >= 1% of the tangent.
+    vec3  tPlane = inTangent.xyz - Ng * dot(Ng, inTangent.xyz);   // Gram-Schmidt
+    float tLen2  = dot(inTangent.xyz, inTangent.xyz);
+    bool authoredTangent = tLen2 > 1e-8 && dot(tPlane, tPlane) > 1e-4 * tLen2;
     if (authoredTangent) {
-        frameT = normalize(inTangent.xyz - Ng * dot(Ng, inTangent.xyz));  // Gram-Schmidt
+        frameT = normalize(tPlane);
         frameB = cross(Ng, frameT) * (inTangent.w < 0.0 ? -1.0 : 1.0);
         frameValid = true;
     } else {
