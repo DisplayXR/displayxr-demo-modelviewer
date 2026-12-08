@@ -202,6 +202,7 @@ Read once at startup, logged when set:
 | `DXR_MODELVIEWER_FLING_MIN_SCALE` | 1.0 | multiplies every source's minFlingSpeed |
 | `DXR_MODELVIEWER_RESET_OMEGA` | 8 | reset spring stiffness, rad/s (higher = snappier) |
 | `DXR_MODELVIEWER_IDLE_RESET_S` | 20 | idle reset delay, s (0 = off, §6; Android: `debug.dxr.mv.idle_reset_s`) |
+| `debug.dxr.mv.spin_hold_s` (Android) | 2 | after a reset glide lands, the turntable holds the home pose this long, s, before easing in (0 = ease in at once) |
 | `DXR_MODELVIEWER_HAND_TRACE` | unset | CSV path: per-frame tip distance, palm, pinch state (Windows) |
 
 Android reads the same names from `debug.dxr.mv.*` system properties
