@@ -45,6 +45,7 @@
 
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
+#include "mode_switch.h"     // displayxr-common: dxr::ModeSwitch, the smooth 2D<->3D ramp
 #include "hud_bar.h"
 #include "asset_model_io.h"  // the browser's APK-asset reader + Samples catalog
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
@@ -130,6 +131,17 @@ uint32_t g_rmode_count = 0;
 std::atomic<uint32_t> g_rmode_current{0};
 bool g_rmode_requestable = false;
 std::atomic<bool> g_cycle_mode_request{false};
+// Every mode request (the Mode button, the browser's 2D borrow, the
+// debug.dxr.mode hook) goes through dxr::ModeSwitch on the main thread: it eases
+// the rig's ipdFactor AND parallaxFactor to 0 before a 3D->2D request fires (so
+// 2D lands on the rest pose instead of jumping from the tracked head) and back
+// up after a 2D->3D one. g_ms_want is this frame's request (-1 = none);
+// g_ms_ipd / g_ms_parallax are what render_frame puts on the rig. This leg has
+// no ipd / parallax tuning, so the steady values are 1.
+int32_t g_ms_want = -1;
+dxr::ModeSwitch g_mode_switch;
+float g_ms_ipd = 1.0f;
+float g_ms_parallax = 1.0f;
 char g_rmode_names[8][64] = {};  // mode names for the Mode button label
 // Per-mode tiling (multiview-tiling invariant): ONE atlas swapchain created once
 // at init, sized worst-case over all modes × both orientations. Per frame the app
@@ -1746,8 +1758,8 @@ render_frame()
 		if (g_has_view_rig) {
 			display_rig.pose = rig_pose;
 			display_rig.virtualDisplayHeight = rig_vh;  // pinch zoom scales the model, not vH
-			display_rig.ipdFactor = 1.0f;
-			display_rig.parallaxFactor = 1.0f;
+			display_rig.ipdFactor = g_ms_ipd;           // dxr::ModeSwitch, this frame
+			display_rig.parallaxFactor = g_ms_parallax; // (steady 1 when idle in 3D)
 			display_rig.perspectiveFactor = 1.0f;
 			locate_info.next = &display_rig;
 			view_state.next = &view_raw;
@@ -2650,7 +2662,7 @@ android_main(struct android_app *app)
 				const uint32_t next =
 				    (g_rmode_current.load(std::memory_order_relaxed) + 1) % g_rmode_count;
 				LOGI("UI: requesting rendering mode %u", next);
-				g_pfnReqMode(g_session, next);
+				g_ms_want = (int32_t)next;
 			}
 			// #533 test hook: absolute mode select via adb (the UI button bar is
 			// dormant pending the window-space layer). `setprop debug.dxr.mode N` →
@@ -2664,7 +2676,7 @@ android_main(struct android_app *app)
 					    (uint32_t)want < g_rmode_count) {
 						last_prop_mode = want;
 						LOGI("debug.dxr.mode=%d -> requesting rendering mode", want);
-						g_pfnReqMode(g_session, (uint32_t)want);
+						g_ms_want = want;
 					}
 				}
 			}
@@ -2828,9 +2840,7 @@ android_main(struct android_app *app)
 					if (mode3d < 0 && m.hardwareDisplay3D) mode3d = (int32_t)m.modeIndex;
 				}
 				mvbrowser::update_mode_borrow(g_rmode_current.load(std::memory_order_relaxed), flat, mode3d,
-				                              [](uint32_t mode) {
-					                              if (g_pfnReqMode != nullptr) g_pfnReqMode(g_session, mode);
-				                              });
+				                              [](uint32_t mode) { g_ms_want = (int32_t)mode; });
 			}
 			const int req = g_load_request.exchange(-1, std::memory_order_relaxed);
 			if (req >= 0) {
@@ -2851,6 +2861,25 @@ android_main(struct android_app *app)
 			// runtime only advances READY->SYNCHRONIZED on the first
 			// xrBeginFrame, so gating on SYNCHRONIZED+ deadlocks at READY ->
 			// black (David's #507). render_frame honors shouldRender.
+			// The smooth mode switch: one step per frame, before the rig is built.
+			{
+				static int64_t s_ms_prev_ns = 0;
+				struct timespec ts;
+				clock_gettime(CLOCK_MONOTONIC, &ts);
+				const int64_t now_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+				float ms_dt = s_ms_prev_ns == 0 ? 0.0f : (float)(now_ns - s_ms_prev_ns) * 1e-9f;
+				if (ms_dt > 0.1f) ms_dt = 0.1f;
+				s_ms_prev_ns = now_ns;
+				const bool can_request = g_pfnReqMode != nullptr && g_session != XR_NULL_HANDLE;
+				const uint32_t ms_count = g_rmode_count < 8 ? g_rmode_count : 8;
+				const dxr::ModeSwitchFrame f = g_mode_switch.step(
+				    ms_dt, can_request ? g_ms_want : -1, ms_count, g_rmode_vc,
+				    g_rmode_current.load(std::memory_order_relaxed), 1.0f, 1.0f);
+				g_ms_want = -1;
+				g_ms_ipd = f.ipd;
+				g_ms_parallax = f.parallax;
+				if (f.fire && can_request) g_pfnReqMode(g_session, f.mode);
+			}
 			if (app->window != nullptr && g_session_running) {
 				render_frame();
 			}
