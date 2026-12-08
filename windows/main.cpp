@@ -24,6 +24,7 @@
 
 #include "logging.h"
 #include "input_handler.h"
+#include "mode_keys.h"         // dxr::kModeChordHint (input_handler.cpp resolves Ctrl+Shift+3/2/1)
 #include "xr_session.h"
 #include "model_renderer.h"
 #include "gltf_siblings.h"   // .gltf external buffer/image URI policy (#114)
@@ -2355,8 +2356,8 @@ static bool BrowserWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         mvbrowser::pointer_wheel((float)GET_WHEEL_DELTA_WPARAM(wParam) / (float)WHEEL_DELTA);
         return true;
     case WM_KEYDOWN:
-        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (V,
-        // the mode keys, WASD) waits until it closes.
+        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (the
+        // mode keys, WASD) waits until it closes.
         if (wParam == 'O' && (GetKeyState(VK_CONTROL) & 0x8000)) mvbrowser::request_back();
         else if (BrowserKeyFromVk(wParam, k)) mvbrowser::key(k, true);
         return true;
@@ -2421,7 +2422,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             g_inputState.leftButton = false;
             g_inputState.dragging = false;
-            // Mode button = cycle request (V-key equivalent). Main loop
+            // Mode button = cycle request (Ctrl+Shift+3 equivalent). Main loop
             // reads runtime's current mode and computes the target.
             g_inputState.cycleRenderingModeRequested = true;
             return 0;
@@ -2893,6 +2894,7 @@ static void RenderThreadFunc(
         // Toast-worthy state changes latched under the input lock, posted after
         // it is released (ToastState takes its own lock — no nesting).
         bool bgToggled = false, bgNow = false;
+        bool modeKeyHint = false;   // bare V under the chord -> dxr::kModeChordHint toast
         uint32_t windowW, windowH;
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
@@ -2934,10 +2936,13 @@ static void RenderThreadFunc(
             g_inputState.resetViewRequested = false;
             g_inputState.teleportRequested = false;
             g_inputState.fullscreenToggleRequested = false;
-            // ModeSwitch consumes the V/0-8 flags off inputSnapshot (captured
+            // ModeSwitch consumes the mode-key flags (Ctrl+Shift+3/2/1, 2-8) off inputSnapshot (captured
             // above); clear them on the shared state so they fire exactly once.
             g_inputState.cycleRenderingModeRequested = false;
             g_inputState.absoluteRenderingModeRequested = -1;
+            // Bare V under the chord (one release): toast where 2D/3D went.
+            modeKeyHint = g_inputState.modeKeyHintRequested;
+            g_inputState.modeKeyHintRequested = false;
             // T (eye-tracking MANAGED/MANUAL) is a cube-test-app key only: this
             // demo stays on the runtime default (MANAGED). Clear the shared flag
             // so it never latches.
@@ -2971,6 +2976,9 @@ static void RenderThreadFunc(
         // ── Confirmations for state the user just changed ────────────────────
         // Outside the input lock. Auto-orbit and reset are toasted here rather
         // than at the keypress because the app decides the RESULTING state.
+        if (modeKeyHint) {
+            g_toast.Show(dxr::kModeChordHint);
+        }
         if (bgToggled) {
             ToastF("Background  %s", bgNow ? "TRANSPARENT" : "OPAQUE");
         }
@@ -3061,7 +3069,7 @@ static void RenderThreadFunc(
             }
         }
 
-        // Rendering mode requests (V/mode-button=cycle, 0-8=absolute) through the
+        // Rendering mode requests (Ctrl+Shift+3/mode-button=cycle, Ctrl+Shift+2/1 and 2-8=absolute) through the
         // shared ModeSwitch sequencer: eases viewParams.ipdFactor around the switch
         // and fires xrRequestDisplayRenderingModeDXR on the right frame. Ramped ipd
         // lands on inputSnapshot.viewParams.ipdFactor (what the render path reads).
@@ -4459,7 +4467,7 @@ static void RenderThreadFunc(
                                 }
                                 std::wstring helpText = L"[WASDEQ] Move | [LMB-drag] Rotate | [Scroll] Zoom\n"
                                     L"[DblClick] Focus | [-/=] Depth | [Space] Reset | [N] Clip | [K] Play/Pause\n"
-                                    L"[M] Auto-Orbit | [V] Mode | [Ctrl+O] Load | [Tab] HUD | [ESC] Quit\n"
+                                    L"[M] Auto-Orbit | [Ctrl+Shift+3] 2D/3D | [Ctrl+O] Load | [Tab] HUD | [ESC] Quit\n"
                                     L"[P then X/Y/Z] Pin recenter axis";
 
                                 // Chrome buttons no longer live here — they are a
@@ -5506,7 +5514,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     LOG_INFO("");
     LOG_INFO("=== Entering main loop ===");
     LOG_INFO("Controls: WASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom  DblClick=Focus");
-    LOG_INFO("          -/= Depth  Space=Reset  M=Auto-Orbit  V=Mode");
+    LOG_INFO("          -/= Depth  Space=Reset  M=Auto-Orbit  Ctrl+Shift+3=2D/3D");
     LOG_INFO("          L=Load  Tab=HUD  F11=Fullscreen  ESC=Quit");
     LOG_INFO("");
 

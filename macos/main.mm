@@ -12,7 +12,7 @@
  * - App creates and owns the NSWindow (XR_DXR_cocoa_window_binding)
  * - Mouse drag camera, WASD/QE movement, scroll zoom
  * - XR_DXR_display_info: Kooima projection, display metrics
- * - V key cycles rendering modes via xrRequestDisplayRenderingModeDXR
+ * - Ctrl+Shift+3 toggles 2D/3D (Ctrl+Shift+2 / 1 = 2D / 3D) via xrRequestDisplayRenderingModeDXR
  * - 0-3 keys select rendering mode directly
  * - Ctrl+O or button click: NSOpenPanel to load .glb/.gltf models
  * - Ctrl+T / Cmd+T: transparent background (desktop shows through, clicks pass
@@ -59,6 +59,7 @@
 
 #include "view_params.h"
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
+#include "mode_keys.h"   // dxr::ResolveModeKey — Ctrl+Shift+3 / 2 / 1, the DisplayXR-wide 2D/3D keys
 #include "mode_switch.h" // dxr::ModeSwitch — smooth 2D<->3D disparity ramp (inline on macOS)
 #include "mode_table.h"  // dxr::ModeTable + the v27 table-changed event (displayxr-common)
 #include "display3d_view.h"
@@ -118,7 +119,9 @@
 // Input state
 // ============================================================================
 
-struct InputState {
+// Not displayxr-common's InputState (input_state.h, pulled in by mode_keys.h):
+// this leg keeps its own, so it carries its own copy of the mode-key fields.
+struct AppInputState {
     float yaw = 0.0f;
     float pitch = 0.0f;
     float roll = 0.0f;   // rig roll about the view axis; only the two-hand pinch twist sets it
@@ -162,10 +165,16 @@ struct InputState {
     // intended for shell launcher icons / 3D thumbnails.
     bool captureAtlasRequested = false;
 
-    // Unified rendering mode (V key cycles, 0-8 keys select directly)
+    // Unified rendering mode (Ctrl+Shift+3 toggles, Ctrl+Shift+2 / 1 = 2D / 3D,
+    // bare 2-3 select directly; dxr::ResolveModeKey, mode_keys.h)
     uint32_t currentRenderingMode = 1;   // Default: mode 1 (first 3D mode)
     uint32_t renderingModeCount = 0;     // Set from xrEnumerateDisplayRenderingModesDXR
     bool renderingModeChangeRequested = false;
+    // The user's chord setting is "V" (the one legacy option): bare V toggles
+    // again. The runtime does not deliver that setting yet, so it stays off.
+    bool modeKeysBareV = false;
+    // Bare V under the chord: show dxr::kModeChordHint in a toast (one release).
+    bool modeKeyHintRequested = false;
 };
 
 // Fallback virtual-display height in meters when no scene is loaded
@@ -246,7 +255,7 @@ static bool g_standaloneSession = true;
 static volatile bool g_running = true;
 static NSWindow *g_window = nil;
 static NSView *g_metalView = nil;
-static InputState g_input;
+static AppInputState g_input;
 // Smooth 2D<->3D disparity ramp, driven inline (macOS app-owned mode model).
 // g_msLastMode tracks the runtime-confirmed mode so the sequencer knows the
 // ramp direction; it is synced on fire and on the RenderingModeChanged event.
@@ -469,7 +478,7 @@ static double NowSec(void) {
         std::chrono::high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
 }
 
-static void MarkUserInput(InputState& input) {
+static void MarkUserInput(AppInputState& input) {
     input.lastInputTimeSec = NowSec();
     input.animationActive = false;
     g_idleActivitySec = input.lastInputTimeSec;
@@ -504,7 +513,7 @@ static void yaw_pitch_from_quat(XrQuaternionf q, float* yaw, float* pitch) {
 // Camera movement (ported from common/input_handler)
 // ============================================================================
 
-static void UpdateCameraMovement(InputState& input, float dt, float displayHeightM) {
+static void UpdateCameraMovement(AppInputState& input, float dt, float displayHeightM) {
     if (input.resetViewRequested) {
         input.pitch = 0;
         input.roll = 0;
@@ -936,6 +945,64 @@ static bool AppOwnsRmbWindowMove(NSWindow *w) {
     if (g_input.viewParams.scaleFactor < 0.1f) g_input.viewParams.scaleFactor = 0.1f;
 }
 
+// The DisplayXR 2D/3D keys (displayxr-common mode_keys.h): Ctrl+Shift+3 toggles,
+// Ctrl+Shift+2 = 2D, Ctrl+Shift+1 = 3D. Matched on the PHYSICAL key: [event keyCode]
+// is a kVK_* virtual key code, which names a key position (kVK_ANSI_1 is the top-row
+// 1 key on every layout), not the character it types. Control, never Command
+// (Cmd+Shift+3 is the screenshot). Returns true when the key was a mode key.
+static bool HandleModeKey(NSEvent *event) {
+    const NSEventModifierFlags f = [event modifierFlags];
+    dxr::ModeKeyEvent mk;
+    mk.ctrl = (f & NSEventModifierFlagControl) != 0;
+    mk.shift = (f & NSEventModifierFlagShift) != 0;
+    mk.alt = (f & NSEventModifierFlagOption) != 0;
+    mk.meta = (f & NSEventModifierFlagCommand) != 0;
+    switch ([event keyCode]) {   // kVK_ANSI_0..9 (top row only; the keypad has its own codes)
+        case 0x1D: mk.digit = 0; break;
+        case 0x12: mk.digit = 1; break;
+        case 0x13: mk.digit = 2; break;
+        case 0x14: mk.digit = 3; break;
+        case 0x15: mk.digit = 4; break;
+        case 0x17: mk.digit = 5; break;
+        case 0x16: mk.digit = 6; break;
+        case 0x1A: mk.digit = 7; break;
+        case 0x1C: mk.digit = 8; break;
+        case 0x19: mk.digit = 9; break;
+        default: break;
+    }
+    mk.isV = [event keyCode] == 0x09;   // kVK_ANSI_V
+    mk.repeat = [event isARepeat];
+    if (mk.repeat) {
+        // A held chord does nothing (ResolveModeKey ignores repeats) but must
+        // not fall through to the bare digit keys either.
+        dxr::ModeKeyEvent first = mk;
+        first.repeat = false;
+        return dxr::ResolveModeKey(first, g_input.modeKeysBareV) != dxr::ModeKeyAction::None;
+    }
+    switch (dxr::ResolveModeKey(mk, g_input.modeKeysBareV)) {
+    case dxr::ModeKeyAction::Toggle:
+        if (g_input.renderingModeCount > 0) {
+            g_input.currentRenderingMode = (g_input.currentRenderingMode + 1) % g_input.renderingModeCount;
+        }
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    case dxr::ModeKeyAction::To2D:
+        g_input.currentRenderingMode = 0;
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    case dxr::ModeKeyAction::To3D:
+        if (g_input.renderingModeCount > 1) g_input.currentRenderingMode = 1;
+        g_input.renderingModeChangeRequested = true;
+        return true;
+    case dxr::ModeKeyAction::Hint:
+        g_input.modeKeyHintRequested = true;
+        return true;
+    case dxr::ModeKeyAction::None:
+        break;
+    }
+    return false;
+}
+
 // The browser's keys, by virtual key code (kVK_*): Esc, paging, arrows, Return.
 static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
     switch (code) {
@@ -956,7 +1023,7 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
 - (void)keyDown:(NSEvent *)event {
     if (mvbrowser::showing()) {
         // The browser has the keyboard: Esc (or Ctrl+O again) goes back, paging keys
-        // scroll; everything else (V, the mode keys, WASD) waits until it closes.
+        // scroll; everything else (the mode keys, WASD) waits until it closes.
         NSString *bc = [event charactersIgnoringModifiers];
         if ([bc length] > 0 && ([bc characterAtIndex:0] == 'o' || [bc characterAtIndex:0] == 'O') &&
             ([event modifierFlags] & NSEventModifierFlagControl)) {
@@ -968,6 +1035,8 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         return;
     }
     MarkUserInput(g_input);
+    // The 2D/3D keys first, before every bare key (mode_keys.h).
+    if (HandleModeKey(event)) return;
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
     unichar ch = [chars characterAtIndex:0];
@@ -993,13 +1062,6 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         case 'd': case 'D': g_input.keyD = true; break;
         case 'e': case 'E': g_input.keyE = true; break;
         case 'q': case 'Q': g_input.keyQ = true; break;
-        case 'v': case 'V':
-            // Cycle through all rendering modes
-            if (g_input.renderingModeCount > 0) {
-                g_input.currentRenderingMode = (g_input.currentRenderingMode + 1) % g_input.renderingModeCount;
-            }
-            g_input.renderingModeChangeRequested = true;
-            break;
         case 'm': case 'M':
             g_input.animateToggleRequested = true;
             break;
@@ -1037,14 +1099,7 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         case ' ':
             g_input.resetViewRequested = true;
             break;
-        case '0':
-            g_input.currentRenderingMode = 0;
-            g_input.renderingModeChangeRequested = true;
-            break;
-        case '1':
-            if (g_input.renderingModeCount > 1) g_input.currentRenderingMode = 1;
-            g_input.renderingModeChangeRequested = true;
-            break;
+        // Bare 0 / 1 no longer switch 2D / 3D (Ctrl+Shift+2 / 1 do, above).
         case '2':
             if (g_input.renderingModeCount > 2) g_input.currentRenderingMode = 2;
             g_input.renderingModeChangeRequested = true;
@@ -3279,7 +3334,7 @@ int main(int argc, char** argv) {
 
     LOG_INFO("=== Entering main loop ===");
     LOG_INFO("Controls: WASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom  DblClick=Focus");
-    LOG_INFO("          -/= Depth  Space=Reset  M=Auto-Orbit  V=Mode");
+    LOG_INFO("          -/= Depth  Space=Reset  M=Auto-Orbit  Ctrl+Shift+3=2D/3D");
     LOG_INFO("          [/]=Exposure  G=Tone curve  (drop an .hdr to change the environment)");
     LOG_INFO("          Ctrl+O/Open=Load  Ctrl/Cmd+T=Transparent bg  Tab=HUD  ESC=Quit  (.glb/.gltf also accept drag-and-drop)");
     if (g_handTracking.enabled())
@@ -3323,6 +3378,12 @@ int main(int argc, char** argv) {
 
     while (g_running && !xr.exitRequested) {
         PumpMacOSEvents();
+
+        // Bare V under the chord (one release): say where 2D/3D went.
+        if (g_input.modeKeyHintRequested) {
+            g_input.modeKeyHintRequested = false;
+            ShowToast("%s", dxr::kModeChordHintUtf8);
+        }
 
         // Ctrl+T / Cmd+T (#181): opaque <-> transparent background.
         if (g_input.transparentBgToggleRequested) {
@@ -3488,7 +3549,7 @@ int main(int argc, char** argv) {
         // Advance node/TRS animation once per frame (no-op for static models).
         g_modelRenderer.updateAnimation(deltaTime);
 
-        // Handle rendering mode change (V=cycle, 0-3=direct, Mode button, or the
+        // Handle rendering mode change (Ctrl+Shift+3=toggle, Ctrl+Shift+2/1=2D/3D, 2-3=direct, Mode button, or the
         // startup default-mode request) through the dxr::ModeSwitch sequencer:
         // it eases g_input.viewParams.ipdFactor around the switch and fires the
         // request on the right frame. Held until the session is running so the
@@ -4344,7 +4405,7 @@ int main(int argc, char** argv) {
                         "%@"
                         "\nWASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom\n"
                         "DblClick=Focus  -/= Depth  Space=Reset  N=Clip  K=Play/Pause\n"
-                        "M=Auto-Orbit  V=Mode  Ctrl+O=Load  [/]=Exposure  G=Tone\n"
+                        "M=Auto-Orbit  Ctrl+Shift+3=2D/3D  Ctrl+O=Load  [/]=Exposure  G=Tone\n"
                         "Ctrl/Cmd+T=Transparent\n"
                         "Pinch+drag=Rotate  2-hand pinch: spread=Zoom twist=Roll\n"
                         "Tab=HUD  ESC=Quit",

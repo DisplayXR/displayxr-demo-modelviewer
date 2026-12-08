@@ -34,7 +34,7 @@
  *   LMB drag      orbit          RMB drag    move the window (phase-snapped)
  *   LMB on header bar: drag (phase-snapped) / minimize / close
  *   dbl-click     focus/teleport  wheel      zoom (+Shift/Ctrl/Alt variants)
- *   WASDEQ move   SPACE reset     C rig      V / 0-8 rendering mode
+ *   WASDEQ move   SPACE reset     C rig      Ctrl+Shift+3 / 2 / 1 = 2D/3D toggle / 2D / 3D, 2-8 mode N
  *   I atlas capture M orbit    N/K clip   L/G/[/] grading
  *   -/= depth     Ctrl+O open     F11 full   P then X/Y/Z recenter pins
  *   ESC quit
@@ -97,6 +97,10 @@
 // the browser's provider types use as an enumerator.
 #include "browser_hud.h"
 #include "desktop_places.h"
+// dxr::ResolveModeKey — Ctrl+Shift+3 / 2 / 1, the DisplayXR-wide 2D/3D keys. Also
+// BEFORE the window header: its dxr::ModeKeyAction has a `None` enumerator, so
+// the code below never spells it (Xlib's `None` macro is live there).
+#include "mode_keys.h"
 
 // X11 window + input (handle app) — before the OpenXR platform header so the
 // xlib binding struct sees the real Display/Window types.
@@ -159,7 +163,7 @@
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "model_loader.h"
-#include "mode_switch.h"       // dxr::ModeSwitch — smooth 2D<->3D disparity ramp (V / 0-8)
+#include "mode_switch.h"       // dxr::ModeSwitch — smooth 2D<->3D disparity ramp (Ctrl+Shift+3 / 2 / 1, 2-8)
 #include "mode_table.h"        // dxr::ModeTable + the v27 table-changed event (displayxr-common)
 #include "rig_mode.h"          // dxr::RigResetToInitial / RigToggleMode — SPACE + C
 #include "dxr_view_math.h"     // dxr_rig_max_ipd_factor — camera-rig IPD comfort ceiling
@@ -270,7 +274,7 @@ static std::string g_windowTitle;
 // and, more importantly, the SEMANTICS (sensitivities, clamps, signs) are kept
 // identical to the Windows handler so the three legs behave the same.
 // ----------------------------------------------------------------------------
-struct InputState {
+struct AppInputState {
     // Mouse
     int mouseX = 0, mouseY = 0;
     bool leftButton = false, rightButton = false, middleButton = false;
@@ -295,8 +299,12 @@ struct InputState {
     bool resetViewRequested = false;            // SPACE
     bool rigModeToggleRequested = false;        // C
     bool captureAtlasRequested = false;         // I
-    bool cycleRenderingModeRequested = false;   // V
-    int32_t absoluteRenderingModeRequested = -1;// 0-8
+    bool cycleRenderingModeRequested = false;   // Ctrl+Shift+3
+    int32_t absoluteRenderingModeRequested = -1;// Ctrl+Shift+2 / 1, bare 2-8
+    // The user's chord setting is "V" (the one legacy option, mirrors
+    // InputState::modeKeysBareV): bare V toggles again. The runtime does not
+    // deliver that setting yet, so it stays off.
+    bool modeKeysBareV = false;
     bool animateToggleRequested = false;        // M
     bool cycleClipRequested = false;            // N
     bool playPauseRequested = false;            // K
@@ -321,7 +329,7 @@ struct InputState {
     bool animationActive = false;
 };
 
-static InputState g_input;
+static AppInputState g_input;
 
 // Smooth 2D<->3D disparity ramp around a rendering-mode switch. Driven inline,
 // exactly as macOS does (Windows routes it through XrSessionUpdateModeSwitch,
@@ -412,7 +420,7 @@ static void LogFlingVerdict(const char* who) {
              v.fling ? "FLING" : "stop", v.reason, v.speed, v.peak, v.travel);
 }
 
-static void MarkUserInput(InputState& input) {
+static void MarkUserInput(AppInputState& input) {
     input.lastInputTimeSec = NowSec();
     input.animationActive = false;
     g_idleActivitySec = input.lastInputTimeSec;
@@ -570,7 +578,7 @@ static void yaw_pitch_from_quat(XrQuaternionf q, float* yaw, float* pitch) {
 // camera-rig IPD ceiling; only the DirectXMath calls are swapped for the
 // inline quaternion helpers above.
 // ============================================================================
-static void UpdateCameraMovement(InputState& state, float deltaTime, float displayHeightM) {
+static void UpdateCameraMovement(AppInputState& state, float deltaTime, float displayHeightM) {
     // SPACE — absolute, drift-free reset. The shared rule resets to the app's
     // initial DISPLAY-centric state; the model viewer then restores the framed
     // pose the auto-fit produced (windows/main.cpp:2670).
@@ -2051,7 +2059,7 @@ static void PollSrcFetch() {
 // ============================================================================
 
 //! Multiplicative wheel step, matching WM_MOUSEWHEEL's 1.1 / (1/1.1).
-static void ApplyWheel(InputState& st, bool up, uint32_t mods) {
+static void ApplyWheel(AppInputState& st, bool up, uint32_t mods) {
     MarkUserInput(st);
     const float factor = up ? 1.1f : (1.0f / 1.1f);
     const bool shift = (mods & DxrModShift) != 0;
@@ -2111,8 +2119,8 @@ static bool BrowserWindowEvent(const DxrWindowEvent& ev) {
     mvbrowser::Key k;
     switch (ev.type) {
     case DxrWindowEvent::Type::KeyDown:
-        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (V,
-        // the mode keys, WASD) waits until it closes.
+        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (the
+        // mode keys, WASD) waits until it closes.
         if ((ev.keysym == XK_o || ev.keysym == XK_O) && (ev.mods & DxrModCtrl) != 0) {
             mvbrowser::request_back();
         } else if (keyOf(ev.keysym, k)) {
@@ -2144,6 +2152,41 @@ static bool BrowserWindowEvent(const DxrWindowEvent& ev) {
     }
 }
 
+// The DisplayXR 2D/3D keys (displayxr-common mode_keys.h): Ctrl+Shift+3 toggles,
+// Ctrl+Shift+2 = 2D, Ctrl+Shift+1 = 3D. Matched on the PHYSICAL key: ev.keycode is
+// the X11/xkb keycode (evdev + 8) on both backends, so the top-row 1..9 keys are
+// 10..18, 0 is 19 and V is 55 on every layout. Returns true when the key was a
+// mode key. This leg has no toast layer, so the bare-V hint is a log line.
+static bool HandleModeKey(const DxrWindowEvent& ev) {
+    dxr::ModeKeyEvent mk;
+    mk.ctrl = (ev.mods & DxrModCtrl) != 0;
+    mk.shift = (ev.mods & DxrModShift) != 0;
+    mk.alt = (ev.mods & DxrModAlt) != 0;
+    mk.meta = (ev.mods & DxrModSuper) != 0;
+    if (ev.keycode >= 10 && ev.keycode <= 18) mk.digit = (int)ev.keycode - 9;   // KEY_1..KEY_9
+    else if (ev.keycode == 19) mk.digit = 0;                                     // KEY_0
+    mk.isV = ev.keycode == 55;                                                   // KEY_V
+    mk.repeat = ev.repeat;
+    if (mk.repeat) {
+        // A held chord does nothing (ResolveModeKey ignores repeats) but must
+        // not fall through to the bare digit keys either.
+        dxr::ModeKeyEvent first = mk;
+        first.repeat = false;
+        // dxr::ModeKeyAction{} is ModeKeyAction::None (Xlib #defines None here).
+        return dxr::ResolveModeKey(first, g_input.modeKeysBareV) != dxr::ModeKeyAction{};
+    }
+    switch (dxr::ResolveModeKey(mk, g_input.modeKeysBareV)) {
+    case dxr::ModeKeyAction::Toggle: g_input.cycleRenderingModeRequested = true; return true;
+    case dxr::ModeKeyAction::To2D: g_input.absoluteRenderingModeRequested = 0; return true;
+    case dxr::ModeKeyAction::To3D:
+        if (g_input.renderingModeCount > 1) g_input.absoluteRenderingModeRequested = 1;
+        return true;
+    case dxr::ModeKeyAction::Hint: LOG_INFO("%s", dxr::kModeChordHintUtf8); return true;
+    default: break;   // not a mode key (ModeKeyAction::None)
+    }
+    return false;
+}
+
 static void HandleWindowEvent(const DxrWindowEvent& ev) {
     if (mvbrowser::showing() && BrowserWindowEvent(ev)) return;
     switch (ev.type) {
@@ -2154,6 +2197,8 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
         MarkUserInput(g_input);
 
         // --- chords first (they shadow the bare key below) ------------------
+        // The 2D/3D keys before anything else (displayxr-common mode_keys.h).
+        if (HandleModeKey(ev)) break;
         // Ctrl+O = open a model (uniform across demos + platforms, incl. the
         // mediaplayer). Strict: Ctrl must be held.
         if ((sym == XK_o || sym == XK_O) && ctrl) { g_openRequested = true; break; }
@@ -2181,10 +2226,9 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
             case XK_space:  g_input.resetViewRequested = true; break;
             case XK_Tab:    g_input.hudVisible = !g_input.hudVisible; break;
 
-            // Rendering mode: V cycles, 0-8 jump (routed through dxr::ModeSwitch).
-            case XK_v: case XK_V: g_input.cycleRenderingModeRequested = true; break;
-            case XK_0: g_input.absoluteRenderingModeRequested = 0; break;
-            case XK_1: if (g_input.renderingModeCount > 1) g_input.absoluteRenderingModeRequested = 1; break;
+            // Rendering mode: 2-8 jump (routed through dxr::ModeSwitch). The
+            // 2D/3D keys (Ctrl+Shift+3 / 2 / 1) are handled by HandleModeKey above;
+            // bare V / 0 / 1 no longer switch.
             case XK_2: if (g_input.renderingModeCount > 2) g_input.absoluteRenderingModeRequested = 2; break;
             case XK_3: if (g_input.renderingModeCount > 3) g_input.absoluteRenderingModeRequested = 3; break;
             case XK_4: if (g_input.renderingModeCount > 4) g_input.absoluteRenderingModeRequested = 4; break;
@@ -2424,14 +2468,14 @@ static void PumpWindow(AppXrSession& xr) {
 }
 
 // ============================================================================
-// Rendering-mode switch (V / 0-8) — the Linux transliteration of
+// Rendering-mode switch (Ctrl+Shift+3 / 2 / 1, 2-8) — the Linux transliteration of
 // displayxr-common's XrSessionUpdateModeSwitch (xr_session_common.cpp), which
 // lives on the Win32-only XrSessionManager. Same 0.18 s SmoothStep ramp, same
 // asymmetry: 3D->2D ramps the disparity to zero BEFORE switching, ->3D switches
 // first and eases the disparity up. INV-2.4: the app REQUESTS, the runtime owns
 // the active mode and reports it back via XrEventDataRenderingModeChangedDXR.
 // ============================================================================
-static void UpdateModeSwitch(AppXrSession& xr, InputState& state, float dt) {
+static void UpdateModeSwitch(AppXrSession& xr, AppInputState& state, float dt) {
     if (!g_modeSwitchConfigured) {
         g_modeSwitch.configure(0.18f, dxr::ModeSwitchEasing::SmoothStep);
         g_modeSwitchConfigured = true;
@@ -2443,7 +2487,7 @@ static void UpdateModeSwitch(AppXrSession& xr, InputState& state, float dt) {
                    ? xr.renderingModeViewCounts[m] : 1u;
     };
 
-    // Funnel the V-cycle and the 0-8 absolute requests into one target.
+    // Funnel the toggle and the absolute requests into one target.
     // Absolute wins if both fired the same frame.
     int32_t target = -1;
     if (state.cycleRenderingModeRequested) {
@@ -2590,7 +2634,7 @@ int main(int argc, char** argv) {
     LOG_INFO("  [LMB-drag] Rotate  [Dbl-click] Focus  [Scroll] Zoom  "
              "(+Shift depth, +Ctrl parallax, +Alt perspective)");
     LOG_INFO("  [RMB-drag] Move the window (phase-snapped)  [WASDEQ] Move  [Space] Reset");
-    LOG_INFO("  [V] Mode  [0-8] Mode N  [C] Rig  [-/=] Depth  [I] Capture");
+    LOG_INFO("  [Ctrl+Shift+3] 2D/3D  [Ctrl+Shift+2/1] 2D / 3D  [2-8] Mode N  [C] Rig  [-/=] Depth  [I] Capture");
     LOG_INFO("  [M] Auto-Orbit  [N] Clip  [K] Play/Pause  [L] Lighting  [G] Tone  [ [ / ] ] Exposure");
     LOG_INFO("  [Ctrl+O] Load  [F11] Fullscreen  [P then X/Y/Z] Pin recenter axis  [ESC] Quit");
 
@@ -2862,7 +2906,7 @@ int main(int argc, char** argv) {
         // Assert the app's starting rendering mode ONCE, when the session comes
         // up. Deliberately not per frame: from here the runtime owns the active
         // mode (INV-2.4) and reports it through XrEventDataRenderingModeChangedDXR,
-        // and a per-frame re-assert would fight the V/0-8 ModeSwitch ramp.
+        // and a per-frame re-assert would fight the mode-key ModeSwitch ramp.
         if (xr.sessionRunning && !modeAsserted && xr.pfnRequestDisplayRenderingModeEXT &&
             xr.session != XR_NULL_HANDLE) {
             modeAsserted = true;

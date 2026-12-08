@@ -81,7 +81,12 @@ FetchContent_Declare(
     # v2.39.0: dxr::browser's 3D grid (grid_3d.h: view pairs, the per-view quad and
     #   scissor, the mode borrow) and ViewPrefs::grid3D, for the browser's "2D | 3D"
     #   switch (displayxr-common#99).
-    GIT_TAG v2.39.0
+    # v2.40.0: dxr::ResolveModeKey (common/mode_keys.h): the DisplayXR-wide 2D/3D keys,
+    #   Ctrl+Shift+3 toggle / Ctrl+Shift+2 = 2D / Ctrl+Shift+1 = 3D on the physical digit
+    #   key, replacing bare V / 0 / 1 (input_handler.cpp on Windows; every leg here).
+    # v2.40.1: the legacy "V" chord setting keeps bare V as the toggle only; bare 0 / 1
+    #   stay retired.
+    GIT_TAG v2.40.1
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)
