@@ -1085,6 +1085,7 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
             if (v < 0.1f) v = 0.1f;
             g_input.viewParams.steadyIpdFactor = v;
             g_input.viewParams.ipdFactor = v;
+            g_input.viewParams.steadyParallaxFactor = v;
             g_input.viewParams.parallaxFactor = v;
             break;
         }
@@ -1093,6 +1094,7 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
             if (v > 1.0f) v = 1.0f;
             g_input.viewParams.steadyIpdFactor = v;
             g_input.viewParams.ipdFactor = v;
+            g_input.viewParams.steadyParallaxFactor = v;
             g_input.viewParams.parallaxFactor = v;
             break;
         }
@@ -3551,8 +3553,10 @@ int main(int argc, char** argv) {
 
         // Handle rendering mode change (Ctrl+Shift+3=toggle, Ctrl+Shift+2/1=2D/3D, 2-3=direct, Mode button, or the
         // startup default-mode request) through the dxr::ModeSwitch sequencer:
-        // it eases g_input.viewParams.ipdFactor around the switch and fires the
-        // request on the right frame. Held until the session is running so the
+        // it eases g_input.viewParams.ipdFactor AND parallaxFactor around the
+        // switch (parallax to 0 so 2D lands on the rest pose, not a jump from
+        // the tracked head) and fires the request on the right frame. The
+        // steady* values are the user's settings and are never written here. Held until the session is running so the
         // request reaches a begun session (this handler runs before PollEvents).
         if (!g_modeSwitchConfigured) {
             g_modeSwitch.configure(0.18f, dxr::ModeSwitchEasing::SmoothStep);
@@ -3560,10 +3564,15 @@ int main(int argc, char** argv) {
         }
         {
             const float steady = g_input.viewParams.steadyIpdFactor;
+            const float steadyPar = g_input.viewParams.steadyParallaxFactor;
             auto vcOf = [&](uint32_t m) -> uint32_t {
                 return (m < xr.renderingModeCount && xr.renderingModeViewCounts[m] > 0)
                            ? xr.renderingModeViewCounts[m] : 1;
             };
+            // Idle parallax: the tuned value in 3D, the rest pose (0) in 2D, as
+            // dxr::ModeSwitch::step() does. g_msLastMode moves on the fire, so
+            // the frames before the mode-changed event already count as 2D.
+            auto idlePar = [&]() -> float { return vcOf(g_msLastMode) <= 1 ? 0.0f : steadyPar; };
             if (g_input.renderingModeChangeRequested && xr.sessionRunning &&
                 xr.pfnRequestDisplayRenderingModeEXT && xr.session != XR_NULL_HANDLE) {
                 g_input.renderingModeChangeRequested = false;
@@ -3577,14 +3586,17 @@ int main(int argc, char** argv) {
                     // currentIpd = on-screen disparity now (last ramp output, else
                     // steady) so the first switch doesn't snap from full disparity.
                     const float curIpd = g_modeSwitch.active() ? g_modeSwitch.ipd() : steady;
+                    const float curPar = g_modeSwitch.active() ? g_modeSwitch.parallax() : idlePar();
                     g_modeSwitch.request(target, vcOf(target), g_msLastMode, vcOf(g_msLastMode),
-                                         curIpd, steady);
+                                         curIpd, steady, curPar, steadyPar);
                 }
             }
             if (g_modeSwitch.active()) {
                 float ipd = steady; bool fire = false; uint32_t mode = g_msLastMode;
-                g_modeSwitch.update(deltaTime, &ipd, &fire, &mode);
+                float par = steadyPar;
+                g_modeSwitch.update(deltaTime, &ipd, &fire, &mode, &par);
                 g_input.viewParams.ipdFactor = ipd;
+                g_input.viewParams.parallaxFactor = par;
                 if (fire && xr.pfnRequestDisplayRenderingModeEXT && xr.session != XR_NULL_HANDLE) {
                     xr.pfnRequestDisplayRenderingModeEXT(xr.session, mode);
                     g_msLastMode = mode;
@@ -3592,6 +3604,7 @@ int main(int argc, char** argv) {
                 }
             } else {
                 g_input.viewParams.ipdFactor = steady;
+                g_input.viewParams.parallaxFactor = idlePar();
             }
         }
 

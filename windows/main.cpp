@@ -3070,9 +3070,12 @@ static void RenderThreadFunc(
         }
 
         // Rendering mode requests (Ctrl+Shift+3/mode-button=cycle, Ctrl+Shift+2/1 and 2-8=absolute) through the
-        // shared ModeSwitch sequencer: eases viewParams.ipdFactor around the switch
-        // and fires xrRequestDisplayRenderingModeDXR on the right frame. Ramped ipd
-        // lands on inputSnapshot.viewParams.ipdFactor (what the render path reads).
+        // shared ModeSwitch sequencer: eases viewParams.ipdFactor AND parallaxFactor
+        // around the switch (parallax to 0 so 2D lands on the rest pose instead of
+        // jumping from the tracked head) and fires xrRequestDisplayRenderingModeDXR on
+        // the right frame. The ramped values land on inputSnapshot.viewParams.ipdFactor /
+        // parallaxFactor (what the rig below submits); the steady* values stay the
+        // user's settings.
         // Runtime owns current mode via xr->currentModeIndex.
         // The in-app browser: a pick loads through the same queue as Ctrl+O;
         // "Other files..." and "Add folder..." run their dialogs on the window's
@@ -4417,7 +4420,9 @@ static void RenderThreadFunc(
                                 if (inputSnapshot.viewParams.virtualDisplayHeight > 0.0f && xr->displayHeightM > 0.0f)
                                     hudM2v = inputSnapshot.viewParams.virtualDisplayHeight / xr->displayHeightM;
                                 std::wstring stereoText = FormatViewParams(
-                                    inputSnapshot.viewParams.ipdFactor, inputSnapshot.viewParams.parallaxFactor,
+                                    // Parallax: the user's setting, not the ramp's per-frame
+                                    // value (that reads 0 in 2D).
+                                    inputSnapshot.viewParams.ipdFactor, inputSnapshot.viewParams.steadyParallaxFactor,
                                     inputSnapshot.viewParams.perspectiveFactor, inputSnapshot.viewParams.scaleFactor);
                                 {
                                     wchar_t vhBuf[128];  // fits the longest "held:" label

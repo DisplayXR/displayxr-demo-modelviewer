@@ -86,7 +86,7 @@ FetchContent_Declare(
     #   key, replacing bare V / 0 / 1 (input_handler.cpp on Windows; every leg here).
     # v2.40.1: the legacy "V" chord setting keeps bare V as the toggle only; bare 0 / 1
     #   stay retired.
-    GIT_TAG v2.40.1
+    GIT_TAG v2.41.0
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)

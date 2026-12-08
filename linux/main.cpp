@@ -336,7 +336,6 @@ static AppInputState g_input;
 // which lives on displayxr-common's Win32-only XrSessionManager).
 static dxr::ModeSwitch g_modeSwitch;
 static bool g_modeSwitchConfigured = false;
-static uint32_t g_msLastMode = 1;
 
 // Cached auto-fit result for the currently loaded scene, so SPACE returns to
 // the framed pose rather than world origin (Windows main.cpp:2670, macOS:g_fit*).
@@ -697,6 +696,7 @@ static void UpdateCameraMovement(AppInputState& state, float deltaTime, float di
         const float ipdMax = dxr_rig_max_ipd_factor(&cam, &info);
         if (state.viewParams.steadyIpdFactor > ipdMax) state.viewParams.steadyIpdFactor = ipdMax;
         if (state.viewParams.ipdFactor > ipdMax) state.viewParams.ipdFactor = ipdMax;
+        if (state.viewParams.steadyParallaxFactor > ipdMax) state.viewParams.steadyParallaxFactor = ipdMax;
         if (state.viewParams.parallaxFactor > ipdMax) state.viewParams.parallaxFactor = ipdMax;
     }
 }
@@ -2071,11 +2071,15 @@ static void ApplyWheel(AppInputState& st, bool up, uint32_t mods) {
         if (!st.cameraMode && v > 1.0f) v = 1.0f;
         st.viewParams.steadyIpdFactor = v;
         st.viewParams.ipdFactor = v;
+        st.viewParams.steadyParallaxFactor = v;
         st.viewParams.parallaxFactor = v;
     } else if (ctrl) {
-        st.viewParams.parallaxFactor *= factor;
-        if (st.viewParams.parallaxFactor < 0.0f) st.viewParams.parallaxFactor = 0.0f;
-        if (st.viewParams.parallaxFactor > 1.0f) st.viewParams.parallaxFactor = 1.0f;
+        // Edit the tuned target (ModeSwitch ramps parallaxFactor toward it).
+        float p = st.viewParams.steadyParallaxFactor * factor;
+        if (p < 0.0f) p = 0.0f;
+        if (p > 1.0f) p = 1.0f;
+        st.viewParams.steadyParallaxFactor = p;
+        st.viewParams.parallaxFactor = p;
     } else if (alt) {
         if (st.cameraMode) {
             st.viewParams.invConvergenceDistance *= factor;
@@ -2249,6 +2253,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
                 if (v < 0.1f) v = 0.1f;
                 g_input.viewParams.steadyIpdFactor = v;
                 g_input.viewParams.ipdFactor = v;
+                g_input.viewParams.steadyParallaxFactor = v;
                 g_input.viewParams.parallaxFactor = v;
                 LOG_INFO("Depth/IPD: %.0f%%", v * 100.0f);
                 break;
@@ -2258,6 +2263,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
                 if (!g_input.cameraMode && v > 1.0f) v = 1.0f;
                 g_input.viewParams.steadyIpdFactor = v;
                 g_input.viewParams.ipdFactor = v;
+                g_input.viewParams.steadyParallaxFactor = v;
                 g_input.viewParams.parallaxFactor = v;
                 LOG_INFO("Depth/IPD: %.0f%%", v * 100.0f);
                 break;
@@ -2471,21 +2477,15 @@ static void PumpWindow(AppXrSession& xr) {
 // Rendering-mode switch (Ctrl+Shift+3 / 2 / 1, 2-8) — the Linux transliteration of
 // displayxr-common's XrSessionUpdateModeSwitch (xr_session_common.cpp), which
 // lives on the Win32-only XrSessionManager. Same 0.18 s SmoothStep ramp, same
-// asymmetry: 3D->2D ramps the disparity to zero BEFORE switching, ->3D switches
-// first and eases the disparity up. INV-2.4: the app REQUESTS, the runtime owns
+// asymmetry: 3D->2D ramps the disparity and the parallax to zero BEFORE
+// switching, ->3D switches first and eases both up. INV-2.4: the app REQUESTS, the runtime owns
 // the active mode and reports it back via XrEventDataRenderingModeChangedDXR.
 // ============================================================================
 static void UpdateModeSwitch(AppXrSession& xr, AppInputState& state, float dt) {
     if (!g_modeSwitchConfigured) {
         g_modeSwitch.configure(0.18f, dxr::ModeSwitchEasing::SmoothStep);
         g_modeSwitchConfigured = true;
-        g_msLastMode = xr.currentRenderingMode;
     }
-    const float steady = state.viewParams.steadyIpdFactor;
-    auto vcOf = [&](uint32_t m) -> uint32_t {
-        return (m < xr.renderingModeCount && xr.renderingModeViewCounts[m] > 0)
-                   ? xr.renderingModeViewCounts[m] : 1u;
-    };
 
     // Funnel the toggle and the absolute requests into one target.
     // Absolute wins if both fired the same frame.
@@ -2500,36 +2500,26 @@ static void UpdateModeSwitch(AppXrSession& xr, AppInputState& state, float dt) {
         state.absoluteRenderingModeRequested = -1;
         if ((uint32_t)a < xr.renderingModeCount) target = a;
     }
-
-    if (target >= 0 && xr.session != XR_NULL_HANDLE &&
-        xr.pfnRequestDisplayRenderingModeEXT != nullptr) {
-        // currentIpd = the disparity actually on screen right now: the last
-        // ramp output while one is in flight, else the steady value. The bare
-        // modeSwitch.ipd() is 0 until the first ramp ever runs, which would
-        // make the FIRST 3D->2D switch a one-time snap.
-        const float currentIpd = g_modeSwitch.active() ? g_modeSwitch.ipd() : steady;
-        g_modeSwitch.request((uint32_t)target, vcOf((uint32_t)target),
-                             xr.currentRenderingMode, vcOf(xr.currentRenderingMode),
-                             currentIpd, steady);
+    const bool canRequest = xr.session != XR_NULL_HANDLE && xr.pfnRequestDisplayRenderingModeEXT != nullptr;
+    const uint32_t modeCount = xr.renderingModeCount < 8 ? xr.renderingModeCount : 8;
+    if (target >= 0 && (uint32_t)target >= modeCount) target = -1;
+    if (target >= 0 && canRequest) {
         LOG_INFO("Rendering mode -> %u (%s)", (unsigned)target,
-                 ((uint32_t)target < xr.renderingModeCount && xr.renderingModeDisplay3D[target])
-                     ? "3D" : "2D");
+                 xr.renderingModeDisplay3D[target] ? "3D" : "2D");
     }
 
-    if (g_modeSwitch.active()) {
-        float ipd = steady;
-        bool fire = false;
-        uint32_t mode = xr.currentRenderingMode;
-        g_modeSwitch.update(dt, &ipd, &fire, &mode);
-        state.viewParams.ipdFactor = ipd;  // the rig render value this frame
-        if (fire && mode != xr.currentRenderingMode && xr.session != XR_NULL_HANDLE &&
-            xr.pfnRequestDisplayRenderingModeEXT != nullptr) {
-            xr.pfnRequestDisplayRenderingModeEXT(xr.session, mode);
-            g_msLastMode = mode;
-        }
-    } else {
-        // Idle: render the tuned steady value (tracks +/- adjustments at once).
-        state.viewParams.ipdFactor = steady;
+    // step() eases ipd AND parallax together (parallax to 0 on the way into 2D
+    // so 2D lands on the rest pose instead of jumping from the tracked head),
+    // holds parallax at 0 while in 2D, and suppresses a no-op fire. The steady*
+    // values are the user's settings; only the per-frame render values are
+    // written here.
+    const dxr::ModeSwitchFrame f = g_modeSwitch.step(
+        dt, canRequest ? target : -1, modeCount, xr.renderingModeViewCounts, xr.currentRenderingMode,
+        state.viewParams.steadyIpdFactor, state.viewParams.steadyParallaxFactor);
+    state.viewParams.ipdFactor = f.ipd;           // the rig render values this frame
+    state.viewParams.parallaxFactor = f.parallax;
+    if (f.fire && canRequest) {
+        xr.pfnRequestDisplayRenderingModeEXT(xr.session, f.mode);
     }
 }
 
@@ -2972,7 +2962,7 @@ int main(int argc, char** argv) {
         }
 
         // V / 0-8 through the shared sequencer; it also writes this frame's
-        // viewParams.ipdFactor, so it must run before the rig is built.
+        // viewParams.ipdFactor + parallaxFactor, so it must run before the rig is built.
         UpdateModeSwitch(xr, g_input, dt);
 
         // N / K — clip playback. Applied BEFORE the camera update so the
