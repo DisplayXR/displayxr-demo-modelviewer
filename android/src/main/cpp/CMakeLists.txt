@@ -57,10 +57,8 @@ FetchContent_MakeAvailable(stb)
 # case (ADR-066); >= v2.35.0: robust_frame.h (#92).
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    # #99's head commit until v2.39.0 (the browser's 3D grid) is tagged; then
-    # GIT_TAG v2.39.0 with GIT_SHALLOW TRUE again (common/CMakeLists.txt).
-    GIT_TAG        085ac8c6a27103af15c1a40d5b928cea527e810d
-    GIT_SHALLOW    FALSE)
+    GIT_TAG        v2.39.0
+    GIT_SHALLOW    TRUE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)

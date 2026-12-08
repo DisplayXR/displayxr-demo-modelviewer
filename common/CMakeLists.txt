@@ -80,11 +80,9 @@ FetchContent_Declare(
     #   mouse client coordinates are decoded as signed (displayxr-common#96).
     # v2.39.0: dxr::browser's 3D grid (grid_3d.h: view pairs, the per-view quad and
     #   scissor, the mode borrow) and ViewPrefs::grid3D, for the browser's "2D | 3D"
-    #   switch (displayxr-common#99). PINNED TO #99's HEAD COMMIT until v2.39.0 is
-    #   tagged; then this becomes GIT_TAG v2.39.0 (and GIT_SHALLOW TRUE again: a
-    #   shallow clone cannot fetch a bare commit).
-    GIT_TAG 085ac8c6a27103af15c1a40d5b928cea527e810d
-    GIT_SHALLOW FALSE
+    #   switch (displayxr-common#99).
+    GIT_TAG v2.39.0
+    GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(displayxr_common)
 
