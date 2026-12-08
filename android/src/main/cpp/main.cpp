@@ -334,6 +334,11 @@ std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
 std::atomic<bool> g_reset_view_request{false};
 std::atomic<float> g_spin_yaw{0.0f};  // turntable angle; advanced per frame by android_main
 float g_spin_ramp = 1.0f;             // android_main only: 0 -> 1 ease-in after a reset glide
+// After a reset glide lands, the turntable holds still this long before it eases
+// in, so the home pose reads as settled instead of turning away at once.
+// debug.dxr.mv.spin_hold_s, 0 = start easing in at once (the old behaviour).
+float g_spin_hold_s = 2.0f;
+double g_spin_hold_until = 0.0;       // android_main only: orbit_now_s() the hold ends
 
 // Scene framing: the .spz is centered near the world origin, which is also
 // where the head/reference space sits — so by default the splat is right on
@@ -2558,6 +2563,8 @@ android_main(struct android_app *app)
 		g_orbit.setPitchLimit(0.0f);  // free pitch: tumbles through the poles
 		float idle_s = 0.0f;
 		if (orbit_prop_lookup("IDLE_RESET_S", &idle_s)) g_idle_reset_after_s = idle_s;
+		float hold_s = 0.0f;
+		if (orbit_prop_lookup("SPIN_HOLD_S", &hold_s) && hold_s >= 0.0f) g_spin_hold_s = hold_s;
 		LOGI("orbit: fling %s, tau %.2f s, reset omega %.1f", ocfg.flingEnabled ? "on" : "off",
 		     ocfg.tauS, ocfg.resetOmega);
 	}
@@ -2711,6 +2718,7 @@ android_main(struct android_app *app)
 					g_user_rotated.store(false, std::memory_order_relaxed);
 					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
 					g_spin_ramp = 1.0f;
+					g_spin_hold_until = 0.0;
 					load_model_path(path.c_str());
 				}
 			}
@@ -2783,8 +2791,11 @@ android_main(struct android_app *app)
 						g_orbit_reset_to_turntable = false;
 						tb_clear();
 						g_spin_ramp = 0.0f;
+						g_spin_hold_until = orbit_now + (double)g_spin_hold_s;
 						g_user_rotated.store(false, std::memory_order_relaxed);
 					}
+				} else if (orbit_now < g_spin_hold_until) {
+					// Just landed from a reset: hold the home pose before easing in.
 				} else {
 					// Turntable: 0.01 rad per frame as before, eased in (smoothstep
 					// over ~1.5 s) after a reset glide so it does not lurch off.
@@ -2833,6 +2844,7 @@ android_main(struct android_app *app)
 				g_user_rotated.store(false, std::memory_order_relaxed);
 				g_spin_yaw.store(0.0f, std::memory_order_relaxed);
 				g_spin_ramp = 1.0f;
+				g_spin_hold_until = 0.0;
 				load_model_index(app, req);
 			}
 			// Drive frames from READY (not SYNCHRONIZED+): a CTS-compliant
