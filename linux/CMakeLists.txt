@@ -14,7 +14,7 @@
 # platform by capability at startup (--platform=x11|wayland|auto) and passes
 # XR_DXR_xlib_window_binding or XR_DXR_wayland_surface_binding, so the runtime
 # weaves window-relative. Full mouse + keyboard parity with the Windows leg
-# (LMB orbit, wheel zoom, V/0-8 rendering mode, ...), a header bar, and a
+# (LMB orbit, wheel zoom, Ctrl+Shift+3 / 2 / 1 2D/3D keys, ...), a header bar, and a
 # phase-snapped window drag on RMB (X11). Falls back to hosted-NULL when no
 # window system answers, which also keeps CI compiling (CI builds, it does not
 # run — no GPU/display). See ../PORTING.md and the runtime's
