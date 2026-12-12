@@ -51,6 +51,7 @@
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
+#include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 
 #define LOG_TAG "model_viewer_vk_android"
@@ -274,6 +275,8 @@ float g_fit_ext_w = 0.0f;   // cached CONTENT extents (already fit-scaled);
                             // _w is the SWEPT horizontal extent hypot(W, D)
 float g_fit_ext_h = 0.0f;
 float g_fit_ext_d = 0.0f;   // depth, for the depth backstop
+float g_fit_rest_w = 0.0f;  // the portrait rule (common/model_fit.h): opening-pose width
+float g_fit_turn_w = 0.0f;  // ... and the width the turn needs (0 = unknown)
 float g_fit_vp_aspect = 0.0f; // aspect the current base was derived from
 float g_refit_from = 0.0f;
 float g_refit_to = 0.0f;
@@ -377,6 +380,8 @@ const float kDepthFrontK = 1.0f / 3.0f;
 // display space after the rotation and scaled with the model, puts the p75 depth
 // on the glass (desktop twin: common/model_orbit.h).
 float g_screen_shift = 0.0f;
+float g_turn_r99 = 0.0f;   // turn radii about the pivot (ModelRenderer::getTurnRadii), model units
+float g_turn_rmax = 0.0f;
 std::atomic<float> g_scene_push{1.5f};
 // glTF models come in arbitrary units (the Fox is ~155 units long); normalize
 // the model to ~kTargetSize metres so it fits the display + the 0.01–100 clip.
@@ -1382,6 +1387,7 @@ load_model_path(const char *path)
 			const float box_c[3] = {g_scene_center[0], g_scene_center[1], g_scene_center[2]};
 			const float box_e[3] = {ext[0], ext[1], ext[2]};
 			float rc[3], rext[3], zdp = 0.0f;
+			g_turn_r99 = g_turn_rmax = 0.0f;
 			const char *how = "box (debug.dxr.mv.center=box)";
 			g_screen_shift = 0.0f;
 			g_robust_delta[0] = g_robust_delta[1] = g_robust_delta[2] = 0.0f;
@@ -1394,6 +1400,7 @@ load_model_path(const char *path)
 						ext[i] = rext[i];
 					}
 					g_screen_shift = rc[2] - zdp;
+					if (!g_model.getTurnRadii(&g_turn_r99, &g_turn_rmax)) g_turn_r99 = g_turn_rmax = 0.0f;
 					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * rext[i];
 					how = "robust, screen plane follows the turn (k=1/3)";
 				} else {
@@ -1442,24 +1449,22 @@ load_model_path(const char *path)
 			vp_w = g_disp_px_w;
 			vp_h = g_disp_px_h;
 		}
-		const float fit_d = ext[2] * g_fit_scale;
-		const float fit_w =
-		    std::sqrt(ext[0] * ext[0] + ext[2] * ext[2]) * g_fit_scale;  // swept
-		const float fit_h = ext[1] * g_fit_scale;
-		float vh = fit_h / kAutoFitFill;
+		// The web rule on a landscape canvas, the portrait rule below aspect 1
+		// (common/model_fit.h, shared with the desktop legs): in portrait the
+		// opening pose fills the width and the turn only has to stay on the
+		// canvas, instead of the box diagonal at 80%.
+		const float scaled_ext[3] = {ext[0] * g_fit_scale, ext[1] * g_fit_scale, ext[2] * g_fit_scale};
+		const modelviewer::FitContent content =
+		    modelviewer::MakeFitContent(scaled_ext, g_turn_r99 * g_fit_scale, g_turn_rmax * g_fit_scale);
+		const float fit_d = content.extentD;
+		const float fit_w = content.sweptW; // swept
+		const float fit_h = content.extentH;
 		const bool have_vp = (vp_w > 0 && vp_h > 0);
 		const float vp_aspect = have_vp ? ((float)vp_w / (float)vp_h) : 0.0f;
-		if (have_vp && fit_w > 0.0f) {
-			const float vh_for_width = fit_w / (kAutoFitFill * vp_aspect);
-			if (vh_for_width > vh) {
-				vh = vh_for_width;
-			}
-		}
-		if (fit_d > 0.0f) {
-			const float vh_for_depth = fit_d / kFitDepthLimit;
-			if (vh_for_depth > vh) {
-				vh = vh_for_depth;
-			}
+		float vh = have_vp ? modelviewer::FitVHeightContent(content, (float)vp_w, (float)vp_h, kAutoFitFill)
+		                   : fit_h / kAutoFitFill;
+		if (!have_vp && fit_d / kFitDepthLimit > vh) {
+			vh = fit_d / kFitDepthLimit;
 		}
 		g_rig_vh = (vh > 1e-3f) ? vh : kTargetSize / kAutoFitFill;
 		// Cache for the viewport-change refit. The extents are CONTENT
@@ -1467,14 +1472,12 @@ load_model_path(const char *path)
 		g_fit_ext_w = fit_w;
 		g_fit_ext_h = fit_h;
 		g_fit_ext_d = fit_d;
+		g_fit_rest_w = content.restW;
+		g_fit_turn_w = content.turnW;
 		g_fit_vp_aspect = have_vp ? vp_aspect : 0.0f;
 		g_refit_t = 1.0f; // landed
 		const char *bound_by = !have_vp ? "height (no viewport)"
-		                       : (fit_d / kFitDepthLimit > fit_h / kAutoFitFill &&
-		                          fit_d / kFitDepthLimit > fit_w / (kAutoFitFill * vp_aspect))
-		                           ? "depth"
-		                       : (fit_w / vp_aspect > fit_h) ? "swept-width"
-		                                                     : "height";
+		                                : modelviewer::FitBoundByContent(content, vp_aspect, kAutoFitFill);
 		LOGI("scene center=(%.2f,%.2f,%.2f) extent W=%.2f H=%.2f D=%.2f "
 		     "viewport=%ux%u (aspect %.3f) bound-by=%s push=%.2f rig_vh=%.2f",
 		     g_scene_center[0], g_scene_center[1], g_scene_center[2], ext[0], ext[1], ext[2],
@@ -1722,11 +1725,13 @@ render_frame()
 				    (now_dbnc - s_pending_since_ns) > 120000000ll; // 120 ms
 				if (settled) {
 					s_pending_since_ns = 0;
-					float vh = g_fit_ext_h / kAutoFitFill;
-					const float vh_w = g_fit_ext_w / (kAutoFitFill * a);
-					if (vh_w > vh) vh = vh_w;
-					const float vh_d = g_fit_ext_d / kFitDepthLimit;
-					if (vh_d > vh) vh = vh_d;
+					modelviewer::FitContent content;
+					content.sweptW = g_fit_ext_w;
+					content.restW = g_fit_rest_w;
+					content.turnW = g_fit_turn_w;
+					content.extentH = g_fit_ext_h;
+					content.extentD = g_fit_ext_d;
+					const float vh = modelviewer::FitVHeightContent(content, (float)cw, (float)ch, kAutoFitFill);
 					if (vh > 1e-3f) {
 						g_refit_from = g_rig_vh;
 						g_refit_to = vh;

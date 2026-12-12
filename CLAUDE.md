@@ -203,6 +203,17 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   own pixel rect and sends no `--vh`, so the two rules disagreeing means the
   product visibly changes size as it leaves the page. Only a DEEP subject
   notices (`D > W / aspect`); `--vh` still overrides the whole thing.
+- **...except on a PORTRAIT canvas (`modelviewer::FitVHeightContent`).** There
+  the diagonal-at-80% width cap binds for nearly every model, so they opened
+  small (the helmet at 24% of a phone's height). Below aspect 1 the fit instead
+  fills the width with the OPENING pose (`restW` at `fill`) and only asks the
+  turn to stay on the canvas: `turnW = max(2·r99/0.9, 2·rMax)`, from
+  `ModelRenderer::getTurnRadii` (area-weighted 99th-percentile and farthest-vertex
+  horizontal distance from the pivot, swept over the clip). Blended linearly
+  from aspect 1 (pure web rule) to 0.75 (pure portrait rule), clamped to never
+  frame smaller than the web rule, so landscape/square is bit-identical and a
+  resize through square does not jump. Windows keeps the web rule for an undock
+  (`--rect`) launch. `model_common/tests/model_fit_tests.cpp` pins all of it.
 - **...fed by ROBUST CENTRING, not the bounding box (#192, default on every
   leg).** The centre and extents that go into `FitVHeight` come from an
   area-weighted surface sample (`ModelRenderer::getCenteringFrame`, built on

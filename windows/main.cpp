@@ -619,6 +619,10 @@ static std::atomic<float> g_fitExtentH{0.0f};
 // Also reconstructs the full-model world-space AABB (center ± extent/2) for the
 // v2 content-bounds ROI (#116 XR_DXR_depth_budget v2) without re-measuring.
 static std::atomic<float> g_fitExtentD{0.0f};  //!< depth, for the depth backstop
+// The portrait rule's content half (common/model_fit.h): the opening-pose
+// width (fit extent x) and the width the turn needs (0 = unknown).
+static std::atomic<float> g_fitRestW{0.0f};
+static std::atomic<float> g_fitTurnW{0.0f};
 static std::atomic<float> g_fitAspect{0.0f};   //!< viewport the current base was derived for
 static dxr::AutoFitCanvas g_autoFitCanvas;     //!< runtime-resolved canvas, published post-locate
 static dxr::FitTransition g_fitTransition;     //!< render-thread only
@@ -821,6 +825,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
     // (displayxr-web#327). DXR_MODELVIEWER_CENTER=box restores the AABB rule.
     g_robustDelta[0] = g_robustDelta[1] = g_robustDelta[2] = 0.0f;
     g_screenPlaneShift.store(0.0f, std::memory_order_relaxed);
+    bool robustCentring = false;
     if (ok) {
         const float boxCenter[3] = {center[0], center[1], center[2]};
         const float boxExtent[3] = {extent[0], extent[1], extent[2]};
@@ -828,6 +833,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
         const char* how = modelviewer::ApplyCentering(
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
             g_fitFill.load(std::memory_order_relaxed), center, extent, g_robustDelta, &shift);
+        robustCentring = how[0] == 'r';
         // EXPERIMENTAL, opt-in (default off): DXR_MODELVIEWER_SHIFT_RADIAL=<k> replaces the rest-pose p75
         // slide with a ROTATION-INVARIANT one: k x the subject's horizontal radius about the
         // pivot's vertical axis (half the swept diagonal of the fit extent). The glass then sits
@@ -882,9 +888,16 @@ static void ApplyAutoFitForLoadedScene_locked() {
         g_fitCenter[2] = center[2];
         float viewportW = 0.0f, viewportH = 0.0f;
         const bool fromCanvas = GetAutoFitViewportPx(viewportW, viewportH);
-        float sweptW = 0.0f;
         const float fill = g_fitFill.load(std::memory_order_relaxed);
-        float vh = modelviewer::FitVHeight(extent, viewportW, viewportH, &sweptW, fill);
+        // The portrait rule (common/model_fit.h) needs the turn radii about the
+        // pivot (none under box centring -> the web rule's width), and is off
+        // for an undock launch: the page tile framed with the web rule.
+        float r99 = 0.0f, rMax = 0.0f;
+        if (!(robustCentring && g_modelRenderer.getTurnRadii(&r99, &rMax))) r99 = rMax = 0.0f;
+        const modelviewer::FitContent content = modelviewer::MakeFitContent(extent, r99, rMax);
+        const bool portraitRule = !g_launch.hasRect;
+        const float sweptW = content.sweptW;
+        float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH, fill, portraitRule);
         // Degenerate scene (all splats in a thin slice) — fall back to a
         // sensible vHeight rather than failing the fit. Mirrors macOS:1399.
         if (!(vh > 1e-3f)) vh = kFallbackVirtualDisplayHeightM;
@@ -905,6 +918,8 @@ static void ApplyAutoFitForLoadedScene_locked() {
         g_fitExtentW.store(sweptW, std::memory_order_relaxed);
         g_fitExtentH.store(extent[1], std::memory_order_relaxed);
         g_fitExtentD.store(extent[2], std::memory_order_relaxed);
+        g_fitRestW.store(content.restW, std::memory_order_relaxed);
+        g_fitTurnW.store(content.turnW, std::memory_order_relaxed);
         g_fitAspect.store((viewportH > 0.0f) ? (viewportW / viewportH) : 0.0f,
                           std::memory_order_relaxed);
         g_fitTransition.start(vh, vh, 0.0f);
@@ -924,12 +939,12 @@ static void ApplyAutoFitForLoadedScene_locked() {
         const float aspect = haveViewport ? (viewportW / viewportH) : 0.0f;
         const char* boundBy = !haveViewport
                             ? "height (no viewport)"
-                            : modelviewer::FitBoundBy(sweptW, extent[1], extent[2], aspect, fill);
-        LOG_INFO("Auto-fit: center=(%.3f, %.3f, %.3f) extent W=%.3f H=%.3f D=%.3f swept-W=%.3f "
+                            : modelviewer::FitBoundByContent(content, aspect, fill, portraitRule);
+        LOG_INFO("Auto-fit: center=(%.3f, %.3f, %.3f) extent W=%.3f H=%.3f D=%.3f swept-W=%.3f turn-W=%.3f "
                  "viewport=%.3fx%.3f (%s) (aspect %.3f) bound-by=%s fill=%.0f%%%s vHeight=%.3f "
                  "yaw=%.0fdeg pitch=%.0fdeg zoom=%.2f",
                  center[0], center[1], center[2],
-                 extent[0], extent[1], extent[2], sweptW,
+                 extent[0], extent[1], extent[2], sweptW, content.turnW,
                  viewportW, viewportH,
                  fromCanvas ? "runtime canvas, m" : "client rect, px", aspect, boundBy,
                  fill * 100.0f, g_marginPinned.load(std::memory_order_relaxed) ? " (--margin)" : "",
@@ -1024,7 +1039,14 @@ static void RefitForViewport(float dtSeconds) {
     const float aspect = (vpH > 0.0f) ? (vpW / vpH) : 0.0f;
     if (dxr::AutoFitAspectChanged(g_fitAspect.load(std::memory_order_relaxed), aspect)) {
         const float fill = g_fitFill.load(std::memory_order_relaxed);
-        const float vh = modelviewer::FitVHeightFromCached(extW, extH, extD, vpW, vpH, fill);
+        modelviewer::FitContent content;
+        content.sweptW = extW;
+        content.restW = g_fitRestW.load(std::memory_order_relaxed);
+        content.turnW = g_fitTurnW.load(std::memory_order_relaxed);
+        content.extentH = extH;
+        content.extentD = extD;
+        const bool portraitRule = !g_launch.hasRect;
+        const float vh = modelviewer::FitVHeightContent(content, vpW, vpH, fill, portraitRule);
         if (vh > 1e-3f) {
             // Retarget rather than restart: a resize that settles in two steps
             // must not snap back to where it started.
@@ -1035,7 +1057,7 @@ static void RefitForViewport(float dtSeconds) {
             LOG_INFO("Auto-fit refit: viewport=%.3fx%.3f (%s) aspect=%.3f bound-by=%s "
                      "base %.3f -> %.3f (zoom preserved)",
                      vpW, vpH, fromCanvas ? "runtime canvas, m" : "client rect, px", aspect,
-                     modelviewer::FitBoundBy(extW, extH, extD, aspect, fill),
+                     modelviewer::FitBoundByContent(content, aspect, fill, portraitRule),
                      prev, vh);
         }
     }

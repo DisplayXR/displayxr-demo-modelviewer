@@ -2036,8 +2036,10 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     // For animated models, replace the bind-pose AABB with the swept animated
     // bounds (correct height/center for the auto-fit). Needs primitives_/nodes_/
     // animations_/skins_ (set above) plus the still-intact CPU verts + indices.
-    recomputeAnimatedBounds(md.vertices, md.indices);
+    // Surface stats FIRST: they need only the bind placement, and the clip
+    // sweep below measures the turn radius about their pivot.
     computeSurfaceStats(md.vertices, md.indices);
+    recomputeAnimatedBounds(md.vertices, md.indices);
     computeBackdropPalette(md.vertices, md.indices, md.textures);
 
     // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
@@ -2240,6 +2242,8 @@ glm::mat4 nodeLocal(const ModelNode& n);  // defined with the animation code bel
 void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
                                         const std::vector<uint32_t>& indices) {
     robustFrame_ = dxr::RobustFrame{};
+    turnRValid_ = false;
+    turnR99_ = turnRMax_ = 0.0f;
     if (verts.empty() || indices.size() < 3 || primitives_.empty()) return;
 
     // Skinned primitives, pre-placed: positions for the primitive's own vertex
@@ -2366,6 +2370,45 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
             "p75z=%.3f p01=(%.3f, %.3f, %.3f) p99=(%.3f, %.3f, %.3f)\n",
             dxr::kRobustFrameSamples, sampler.triangleCount(), f.median[0], f.median[1], f.median[2],
             f.zdpDepth, f.p01[0], f.p01[1], f.p01[2], f.p99[0], f.p99[1], f.p99[2]);
+
+    // Turn radii about the pivot's vertical axis (common/model_fit.h, the
+    // portrait rule): r99 = the area-weighted 99th percentile of the surface's
+    // horizontal distance from the pivot (the protoPts_ sample), rMax = the
+    // farthest vertex. An animated model's rMax is re-measured over its clip by
+    // recomputeAnimatedBounds, which runs next.
+    {
+        const float px = f.pivot[0], pz = f.pivot[2];
+        std::vector<float> r;
+        r.reserve(protoPts_.size() / 3);
+        for (size_t i = 0; i + 2 < protoPts_.size(); i += 3)
+            r.push_back(std::hypot(protoPts_[i] - px, protoPts_[i + 2] - pz));
+        float rMax = 0.0f;
+        for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+            View pv;
+            if (!viewOf(pi, pv)) continue;
+            for (size_t ii = 0; ii < pv.n; ++ii) {
+                if (pv.idx[ii] >= pv.vcount) continue;
+                float q[3];
+                placeVertex(pv, pv.idx[ii], q);
+                rMax = std::max(rMax, std::hypot(q[0] - px, q[2] - pz));
+            }
+        }
+        if (!r.empty() && std::isfinite(rMax)) {
+            const size_t k = std::min(r.size() - 1, (size_t)(0.99f * (float)(r.size() - 1) + 0.5f));
+            std::nth_element(r.begin(), r.begin() + (std::ptrdiff_t)k, r.end());
+            turnR99_ = r[k];
+            turnRMax_ = std::max(rMax, turnR99_);
+            turnRValid_ = true;
+            MV_LOG("turn radii about the pivot: r99=%.3f rMax=%.3f (bind pose)\n", turnR99_, turnRMax_);
+        }
+    }
+}
+
+bool ModelRenderer::getTurnRadii(float* outR99, float* outRMax) const {
+    if (!turnRValid_ || !robustFrame_.valid) return false;
+    if (outR99) *outR99 = turnR99_;
+    if (outRMax) *outRMax = turnRMax_;
+    return true;
 }
 
 bool ModelRenderer::getCenteringFrame(float fill, float outPivot[3], float outFitExtent[3],
@@ -3184,6 +3227,12 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
 
     bool has = false;
     glm::vec3 mn(0.0f), mx(0.0f);
+    // The farthest any vertex gets from the pivot's vertical axis over the
+    // clip (computeSurfaceStats measured the bind pose; the clip replaces it,
+    // as the swept box replaces the bind box).
+    const bool sweepR = turnRValid_ && robustFrame_.valid;
+    const float pivX = robustFrame_.pivot[0], pivZ = robustFrame_.pivot[2];
+    float rMaxClip = 0.0f;
     glm::dvec3 centroidSum(0.0);   // mean joint position summed over all samples
     uint32_t centroidCount = 0;    // (for the anchor visual-centre correction)
     for (int si = 0; si < N; ++si) {
@@ -3277,8 +3326,13 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
                 }
                 if (!has) { mn = mx = glm::vec3(wp); has = true; }
                 else { mn = glm::min(mn, glm::vec3(wp)); mx = glm::max(mx, glm::vec3(wp)); }
+                if (sweepR) rMaxClip = std::max(rMaxClip, std::hypot(wp.x - pivX, wp.z - pivZ));
             }
         }
+    }
+    if (has && sweepR && std::isfinite(rMaxClip) && rMaxClip > 0.0f) {
+        turnRMax_ = std::max(rMaxClip, turnR99_);
+        MV_LOG("turn radii about the pivot: r99=%.3f rMax=%.3f (swept over the clip)\n", turnR99_, turnRMax_);
     }
     if (has) {
         bboxMin_[0]=mn.x; bboxMin_[1]=mn.y; bboxMin_[2]=mn.z;

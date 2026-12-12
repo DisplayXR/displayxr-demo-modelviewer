@@ -306,6 +306,16 @@ if(MODELVIEWER_BUILD_TESTS)
     target_include_directories(orbit_motion_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME orbit_motion_tests COMMAND orbit_motion_tests)
 
+    # The load-time framing rule (common/model_fit.h): the web rule on a
+    # landscape canvas, the portrait rule below aspect 1. Header-only; needs
+    # displayxr::rules for auto_fit.h.
+    add_executable(model_fit_tests
+        tests/model_fit_tests.cpp
+    )
+    target_include_directories(model_fit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+    target_link_libraries(model_fit_tests PRIVATE displayxr::rules)
+    add_test(NAME model_fit_tests COMMAND model_fit_tests)
+
     # The skinned ghost hand: bone-name -> XR joint map, bone frames, and the
     # blend, run against the embedded asset itself. Pure C++ + tinygltf (its
     # implementation compiled into the test), no OpenXR, no Vulkan.
