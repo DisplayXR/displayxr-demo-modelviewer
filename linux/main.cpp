@@ -1579,12 +1579,14 @@ static void ApplyAutoFitForLoadedScene() {
     // (displayxr-web#327). DXR_MODELVIEWER_CENTER=box restores the AABB rule.
     g_robustDelta[0] = g_robustDelta[1] = g_robustDelta[2] = 0.0f;
     g_screenPlaneShift = 0.0f;
+    bool robustCentring = false;
     if (ok) {
         const float boxCenter[3] = {center[0], center[1], center[2]};
         const float boxExtent[3] = {extent[0], extent[1], extent[2]};
         const char* how = modelviewer::ApplyCentering(
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
             g_fitFill, center, extent, g_robustDelta, &g_screenPlaneShift);
+        robustCentring = how[0] == 'r';
         {
             const bool robust = how[0] == 'r';
             g_turnK = robust ? modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE")) : -1.0f;
@@ -1604,8 +1606,13 @@ static void ApplyAutoFitForLoadedScene() {
         // Viewport: the app-owned X window when we have one, else the runtime's
         // presentation surface (the panel). Only its aspect matters.
         const float viewportW = (float)g_windowW, viewportH = (float)g_windowH;
-        float sweptW = 0.0f;
-        float vh = modelviewer::FitVHeight(extent, viewportW, viewportH, &sweptW, g_fitFill);
+        // The portrait rule (common/model_fit.h) needs the turn radii about the
+        // pivot; under box centring there are none and the web rule applies.
+        float r99 = 0.0f, rMax = 0.0f;
+        if (!(robustCentring && g_modelRenderer.getTurnRadii(&r99, &rMax))) r99 = rMax = 0.0f;
+        const modelviewer::FitContent content = modelviewer::MakeFitContent(extent, r99, rMax);
+        const float sweptW = content.sweptW;
+        float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH, g_fitFill);
         g_fitExtentW = sweptW;
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM;
         // --vh wins over the fit: the caller is asserting the scale the asset
@@ -1622,7 +1629,7 @@ static void ApplyAutoFitForLoadedScene() {
         const float aspect = haveViewport ? (viewportW / viewportH) : 0.0f;
         const char* boundBy = !haveViewport
                             ? "height (no viewport)"
-                            : modelviewer::FitBoundBy(sweptW, extent[1], extent[2], aspect, g_fitFill);
+                            : modelviewer::FitBoundByContent(content, aspect, g_fitFill);
         LOG_INFO("Auto-fit: center=(%.3f,%.3f,%.3f) extent W=%.3f H=%.3f D=%.3f swept-W=%.3f "
                  "viewport=%.0fx%.0f (aspect %.3f) bound-by=%s fill=%.2f%s vHeight=%.3f",
                  center[0], center[1], center[2], extent[0], extent[1], extent[2], sweptW,

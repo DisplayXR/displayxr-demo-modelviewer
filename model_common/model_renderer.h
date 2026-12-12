@@ -209,6 +209,14 @@ struct ModelRenderer {
     //! Returns false when the model has no usable surface (callers keep the box).
     bool getCenteringFrame(float fill, float outPivot[3], float outFitExtent[3],
                            float* outScreenPlaneZ) const;
+    //! The model's turn radii about the getCenteringFrame pivot's vertical
+    //! axis (common/model_fit.h, the portrait rule): `outR99` = 99th percentile
+    //! of the surface's horizontal distance from the pivot (area-weighted,
+    //! bind pose), `outRMax` = the farthest vertex (swept over the clip for an
+    //! animated model). Twice either is the canvas width the model sweeps as it
+    //! turns, which the box diagonal hypot(W, D) overstates for anything that
+    //! is not a box. False when getCenteringFrame is.
+    bool getTurnRadii(float* outR99, float* outRMax) const;
     // Smoothed world-space centroid of the active skeleton (mean joint
     // position), updated by updateAnimation. Lets the platform bind the
     // display rig to a moving/skinned subject so it stays centered + at the
@@ -1001,6 +1009,10 @@ private:
     // EXPERIMENTAL (used only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): area-weighted surface points (xyz), kept for a per-orientation
     // percentile of depth (the all-angle screen plane).
     std::vector<float> protoPts_;
+    // getTurnRadii() output, from computeSurfaceStats (+ the clip sweep).
+    float turnR99_ = 0.0f;
+    float turnRMax_ = 0.0f;
+    bool  turnRValid_ = false;
 public:
     const std::vector<float>& protoSurfacePoints() const { return protoPts_; }
 private:
