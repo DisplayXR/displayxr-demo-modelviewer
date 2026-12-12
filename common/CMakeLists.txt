@@ -86,8 +86,11 @@ FetchContent_Declare(
     #   key, replacing bare V / 0 / 1 (input_handler.cpp on Windows; every leg here).
     # v2.40.1: the legacy "V" chord setting keeps bare V as the toggle only; bare 0 / 1
     #   stay retired.
-    GIT_TAG v2.41.0
-    GIT_SHALLOW TRUE
+    # feat/ui-kit (displayxr-common#106): displayxr::ui, the viewers' responsive
+    #   control kit (top bar, dock, More, sheets, help, the 2D|3D switch, auto-hide);
+    #   the viewer chrome and the browser draw with it. Pinned by sha until it is tagged.
+    GIT_TAG b12db224fcb1d742fca3590b22dd9d91e466568e
+    GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)
 

@@ -46,7 +46,6 @@
 #include "dxr_view_config.h" // displayxr-common: DxrSelectViewConfigType (#1486/#1500) + DxrAliasInactiveViews (ADR-041)
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "mode_switch.h"     // displayxr-common: dxr::ModeSwitch, the smooth 2D<->3D ramp
-#include "hud_bar.h"
 #include "asset_model_io.h"  // the browser's APK-asset reader + Samples catalog
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
 #include "sample_models.h"   // the bundled models, shared with desktop
@@ -130,7 +129,6 @@ PFN_xrRequestDisplayRenderingModeDXR g_pfnReqMode = nullptr;
 uint32_t g_rmode_count = 0;
 std::atomic<uint32_t> g_rmode_current{0};
 bool g_rmode_requestable = false;
-std::atomic<bool> g_cycle_mode_request{false};
 // Every mode request (the Mode button, the browser's 2D borrow, the
 // debug.dxr.mode hook) goes through dxr::ModeSwitch on the main thread: it eases
 // the rig's ipdFactor AND parallaxFactor to 0 before a 3D->2D request fires (so
@@ -168,40 +166,18 @@ uint32_t g_atlas_h = 0;
 // zero on an older runtime: the mode bound stands.
 XrDisplayRenderingWorstCaseDXR g_render_worst_case = {};
 
-// ── On-screen button bar ─────────────────────────────────────────────────────
-// Tap anywhere → a top button bar appears ([Open] [Mode] [Anim], the same
-// chrome as the Windows leg); it fades out after 5 s without any touch.
-//
-// TWO implementations:
-// 1. DEFAULT (interim): Android-widget bar in MainActivity.kt — a separate
-//    WindowManager window added ABOVE the runtime's MonadoView weave window.
-//    Kotlin drives show/fade/clicks and calls the nativeCycleMode /
-//    nativeAnimAction / label JNI below; native services the requests on the
-//    android_main thread.
-// 2. XrCompositionLayerWindowSpaceDXR bar (hud_bar.{h,cpp}) — the proper
-//    cross-platform path, currently REJECTED by the runtime on Android OOP
-//    sessions (runtime#506). Kept behind `adb shell setprop debug.dxr.mv.ws_ui 1`
-//    as the ready-made #506 test client; flip the default once #506 lands.
-HudBar g_hud_bar;
-// Default to the XrCompositionLayerWindowSpaceDXR bar now that the runtime
-// supports window-space layers on Android OOP (#506/#529 landed). Override with
-// `setprop debug.dxr.mv.ws_ui 0` to fall back to the interim Kotlin widget bar.
-bool g_use_ws_ui = true;
-// Cached labels for the Kotlin bar (written on the android_main thread, read
-// from the UI thread via JNI — the renderer itself is not thread-safe to poll).
-std::mutex g_ui_label_mutex;
-std::string g_ui_anim_label;  // clip name / "Paused"; empty = no animations
-std::atomic<bool> g_ui_visible{false};
-std::atomic<int64_t> g_ui_last_touch_ms{0};
-// Set when the runtime rejects the window-space layer (XR_ERROR_LAYER_INVALID
-// — the Android OOP session doesn't pass oxr's verify_window_space_layer gate
-// yet); the whole button UI then stays off for the session. Auto-heals on a
-// runtime that accepts the layer: nothing to change app-side.
-std::atomic<bool> g_ws_layer_unsupported{false};
-std::atomic<bool> g_ui_tap_pending{false};
-std::atomic<float> g_ui_tap_x{0.0f};
-std::atomic<float> g_ui_tap_y{0.0f};
-std::atomic<bool> g_anim_cycle_request{false};
+// ── The viewer chrome (displayxr::ui via model_common/browser/browser_hud.h) ──
+// The top bar (Back to Library, title, Open, Help, More), the dock (2D | 3D,
+// play / pause, the clip picker, auto-rotate, reset, lighting) and More, drawn
+// into the browser's full-window HUD layer while the Library page is hidden. It
+// replaced the hud_bar window-space strip and the Kotlin pill bar. Touches land
+// here from MainActivity: a press on the chrome goes to it (push_touch), any
+// other to the orbit; every touch shows it again (in 3D it fades after 4 s).
+// System-bar / cutout insets (window fractions l, t, r, b), from MainActivity.
+std::atomic<float> g_inset_frac[4] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}};
+bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances
+bool g_info_panel = false;         // More > Info
+std::string g_model_title;         // the loaded model's file name (load_model_path)
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
 std::mutex g_picked_path_mutex;
 std::string g_picked_path;
@@ -223,19 +199,6 @@ uint32_t g_disp_px_h = 0;
 // where the panel would claim 1.600 and leave the fit height-bound.
 std::atomic<uint32_t> g_native_win_px_w{0};
 std::atomic<uint32_t> g_native_win_px_h{0};
-
-constexpr int64_t kUiHideMs = 5000;  // idle time before the bar starts fading
-constexpr int64_t kUiFadeMs = 400;   // fade-out duration
-
-// Bar geometry — mirrors the Windows leg's top button bar (windows/main.cpp):
-// absolute window fractions used both for hit-testing and pill placement (the
-// bar layer spans the full window width, so window-x == bar-texture-x).
-constexpr float kBarYFrac = 0.008f;
-constexpr float kOpenBtnX = 0.010f, kOpenBtnW = 0.080f;
-constexpr float kModeBtnX = 0.100f, kModeBtnW = 0.160f;
-constexpr float kAnimBtnW = 0.160f, kAnimBtnMargin = 0.010f;
-constexpr uint32_t kBarTexW = 1920;
-constexpr uint32_t kBarTexH = 112;  // thicker than Windows' 56 px — finger targets
 
 int64_t
 now_ms()
@@ -1183,9 +1146,7 @@ create_swapchains()
 	// lifted blacks, desaturated). With `_SRGB`, renderEye sees
 	// swapchainIsSrgb_: the shaders emit scene-linear, the opaque clear is
 	// linearized, and the UNORM->_SRGB blit's write does the one encode. The
-	// debug button-bar swapchain (hud_bar) takes this same format; its CPU
-	// display-referred bytes land via vkCmdCopyBufferToImage (no conversion),
-	// so they are now honestly declared as encoded. UNORM stays the fallback.
+	// UNORM stays the fallback.
 	//
 	// Cost note (#168): on the runtime's in-process Vulkan compositor an
 	// `_SRGB` swapchain is composed through a per-frame vkCmdCopyImage into an
@@ -1354,6 +1315,10 @@ load_model_path(const char *path)
 		return false;
 	}
 	LOGI("Loaded model: %s", path);
+	{
+		const char *slash = std::strrchr(path, '/');
+		g_model_title = slash != nullptr ? slash + 1 : path;
+	}
 
 	// Auto-frame: recenter on the model and pick a push-back distance from the
 	// scene extent so it starts at a comfortable size.
@@ -1610,6 +1575,115 @@ poll_xr_events()
 		} else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
 			g_exit_requested = true;
 		}
+	}
+}
+
+// ── The viewer chrome's state and presses (model_common/browser/browser_hud.h) ──
+// Both run on android_main, inside render_frame (the renderer is not thread-safe).
+
+mvbrowser::ViewerState
+build_viewer_state(float hud_w, float hud_h)
+{
+	mvbrowser::ViewerState v;
+	v.title = g_model_title;
+	v.library = mvbrowser::available();
+	v.touch = true;
+	bool any3d = false, requestable3d = false;
+	for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
+		if (!m.hardwareDisplay3D) continue;
+		any3d = true;
+		if (m.isRequestable) requestable3d = true;
+	}
+	const uint32_t cur = g_rmode_current.load(std::memory_order_relaxed);
+	v.have3D = any3d;
+	v.mode_locked = !requestable3d || g_pfnReqMode == nullptr;
+	v.is3D = cur < 8 && g_rmode_vc[cur] > 1;
+	v.mode_busy = g_mode_switch.active();
+	v.has_animations = g_model.hasAnimations();
+	v.playing = v.has_animations && !g_model.isPaused();
+	for (int i = 0; i < g_model.animationCount(); ++i) {
+		std::string name;
+		float dur = 0.0f;
+		if (!g_model.getAnimationInfo(i, name, dur)) continue;
+		char d[32];
+		std::snprintf(d, sizeof(d), "%.1f s", dur);
+		v.clips.push_back(name.empty() ? "Clip " + std::to_string(i + 1) : name);
+		v.clip_details.push_back(d);
+	}
+	v.clip = g_model.activeAnimation();
+	v.auto_rotate = g_auto_rotate;
+	v.see_through_available = false;  // the Android window has no see-through mode
+	v.lighting = g_model.lightingModeName();
+	char ev[32];
+	std::snprintf(ev, sizeof(ev), "%+.2f EV", g_model.exposureEV());
+	v.exposure = ev;
+	v.tone = g_model.toneCurveName();
+	v.info = g_info_panel;
+	if (g_info_panel) {
+		char line[160];
+		v.info_lines.push_back(g_model_title.empty() ? std::string("No model loaded") : "Model: " + g_model_title);
+		std::snprintf(line, sizeof(line), "Mode: %s (%s)",
+		              cur < 8 && g_rmode_names[cur][0] != '\0' ? g_rmode_names[cur] : "?", v.is3D ? "3D" : "2D");
+		v.info_lines.push_back(line);
+		std::snprintf(line, sizeof(line), "Lighting: %s  EV %+.2f  Tone: %s", g_model.lightingModeName(),
+		              g_model.exposureEV(), g_model.toneCurveName());
+		v.info_lines.push_back(line);
+		std::snprintf(line, sizeof(line), "Window: %.0fx%.0f px", hud_w, hud_h);
+		v.info_lines.push_back(line);
+	}
+	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
+	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
+	v.insets[1] = g_inset_frac[1].load(std::memory_order_relaxed) * hud_h;
+	v.insets[2] = g_inset_frac[2].load(std::memory_order_relaxed) * hud_w;
+	v.insets[3] = g_inset_frac[3].load(std::memory_order_relaxed) * hud_h;
+	return v;
+}
+
+void
+handle_viewer_press(const mvbrowser::ViewerPress &p)
+{
+	switch (p.action) {
+	case mvbrowser::ViewerAction::Back:
+		if (!mvbrowser::request_show()) g_open_picker_request.store(true, std::memory_order_relaxed);
+		break;
+	case mvbrowser::ViewerAction::Open: g_open_picker_request.store(true, std::memory_order_relaxed); break;
+	case mvbrowser::ViewerAction::Mode2D:
+	case mvbrowser::ViewerAction::Mode3D: {
+		// Through dxr::ModeSwitch (g_ms_want), as every other mode request here.
+		const bool want3d = p.action == mvbrowser::ViewerAction::Mode3D;
+		for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
+			if (!m.isRequestable) continue;
+			if (want3d ? m.hardwareDisplay3D : (!m.hardwareDisplay3D && m.viewCount == 1)) {
+				g_ms_want = (int32_t)m.modeIndex;
+				break;
+			}
+		}
+		break;
+	}
+	case mvbrowser::ViewerAction::PlayPause: g_model.setPaused(!g_model.isPaused()); break;
+	case mvbrowser::ViewerAction::Clip:
+		if (p.option >= 0 && p.option < g_model.animationCount()) {
+			g_model.setActiveAnimation(p.option);
+			g_model.setPaused(false);
+		}
+		break;
+	case mvbrowser::ViewerAction::AutoRotate:
+		g_auto_rotate = !g_auto_rotate;
+		LOGI("auto-rotate %s", g_auto_rotate ? "on" : "off");
+		break;
+	case mvbrowser::ViewerAction::Reset: g_reset_view_request.store(true, std::memory_order_relaxed); break;
+	case mvbrowser::ViewerAction::Lighting:
+		g_model.cycleLightingMode();
+		LOGI("lighting: %s", g_model.lightingModeName());
+		break;
+	case mvbrowser::ViewerAction::ExposureDown:
+	case mvbrowser::ViewerAction::ExposureUp:
+		g_model.setExposureEV(g_model.exposureEV() +
+		                      (p.action == mvbrowser::ViewerAction::ExposureUp ? 0.25f : -0.25f));
+		break;
+	case mvbrowser::ViewerAction::Tone: g_model.cycleToneCurve(); break;
+	case mvbrowser::ViewerAction::Info: g_info_panel = !g_info_panel; break;
+	case mvbrowser::ViewerAction::SeeThrough: break;  // not offered here
 	}
 }
 
@@ -1910,7 +1984,15 @@ render_frame()
 				// today the runtime ends every xrEndFrame with vkQueueWaitIdle
 				// on this queue, so at most one is ever pending; the overlap
 				// arrives for free once the runtime stops draining the queue.
-				browser_drawn = mvbrowser::render(&browser_layer);
+				{
+					// The HUD at the live canvas size (rotation), with the chrome's state.
+					const uint32_t hw = g_win_px_w.load(std::memory_order_relaxed);
+					const uint32_t hh = g_win_px_h.load(std::memory_order_relaxed);
+					const mvbrowser::ViewerState viewer = build_viewer_state((float)hw, (float)hh);
+					std::vector<mvbrowser::ViewerPress> presses;
+					browser_drawn = mvbrowser::render(&browser_layer, hw, hh, 0.0f, &viewer, &presses);
+					for (const mvbrowser::ViewerPress &press : presses) handle_viewer_press(press);
+				}
 				const bool grid_3d = browser_drawn &&
 				                     mvbrowser::render_grid_3d(g_views[0].images[img_idx].image, g_swapchain_format,
 				                                               g_views[0].width, g_views[0].height, tile_w, tile_h,
@@ -1980,80 +2062,6 @@ render_frame()
 		}
 	}
 
-	// ── Button bar (window-space layer): shown on tap, fades after 5 s idle ──
-	float ui_alpha = 0.0f;
-	if (g_ui_visible.load(std::memory_order_relaxed)) {
-		const int64_t idle = now_ms() - g_ui_last_touch_ms.load(std::memory_order_relaxed);
-		if (idle < kUiHideMs) {
-			ui_alpha = 1.0f;
-		} else if (idle < kUiHideMs + kUiFadeMs) {
-			ui_alpha = 1.0f - (float)(idle - kUiHideMs) / (float)kUiFadeMs;
-		} else {
-			g_ui_visible.store(false, std::memory_order_relaxed);
-		}
-	}
-	XrCompositionLayerWindowSpaceDXR bar_layer = {};
-	bool bar_active = false;
-	if (ui_alpha > 0.0f && g_hud_bar.ready && rendered && !mvbrowser::showing() &&
-	    !g_ws_layer_unsupported.load(std::memory_order_relaxed)) {
-		char mode_label[80];
-		const uint32_t cur = g_rmode_current.load(std::memory_order_relaxed);
-		std::snprintf(mode_label, sizeof(mode_label), "Mode: %s",
-		              (cur < 8 && g_rmode_names[cur][0] != '\0') ? g_rmode_names[cur] : "n/a");
-		const bool anim_enabled = g_model.hasAnimations();
-		std::string anim_label;
-		if (anim_enabled) {
-			std::string nm;
-			int ai = 0, ac = 0;
-			float t = 0, d = 0;
-			bool playing = false;
-			if (g_model.getPlaybackInfo(nm, ai, ac, t, d, playing)) {
-				anim_label = playing ? nm : "Paused";
-			}
-		}
-		static std::string s_last_mode, s_last_anim;
-		static bool s_last_anim_en = false;
-		static float s_last_alpha = -1.0f;
-		const bool content_changed = s_last_mode != mode_label || s_last_anim != anim_label ||
-		                             s_last_anim_en != anim_enabled;
-		if (content_changed) {
-			const HudBarButton btns[3] = {
-			    {kOpenBtnX, kOpenBtnW, "Open", true},
-			    {kModeBtnX, kModeBtnW, mode_label, true},
-			    {1.0f - kAnimBtnW - kAnimBtnMargin, kAnimBtnW, anim_label, anim_enabled},
-			};
-			hud_bar_render(g_hud_bar, btns, 3);
-			s_last_mode = mode_label;
-			s_last_anim = anim_label;
-			s_last_anim_en = anim_enabled;
-		}
-		if (content_changed || ui_alpha != s_last_alpha) {
-			hud_bar_upload(g_hud_bar, ui_alpha);
-			s_last_alpha = ui_alpha;
-		}
-		uint32_t ww = g_win_px_w.load(std::memory_order_relaxed);
-		uint32_t wh = g_win_px_h.load(std::memory_order_relaxed);
-		if (ww == 0 || wh == 0) {
-			ww = 2560;
-			wh = 1600;
-		}
-		// Full window width; height preserves the texture aspect (Windows-leg
-		// BtnBarHeightFraction): h_frac = windowAR / texAR.
-		const float bar_h = ((float)ww / (float)wh) / ((float)kBarTexW / (float)kBarTexH);
-		bar_layer.type = (XrStructureType)XR_TYPE_COMPOSITION_LAYER_WINDOW_SPACE_DXR;
-		bar_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-		bar_layer.subImage.swapchain = g_hud_bar.swapchain;
-		bar_layer.subImage.imageRect.offset = {0, 0};
-		bar_layer.subImage.imageRect.extent = {(int32_t)kBarTexW, (int32_t)kBarTexH};
-		bar_layer.subImage.imageArrayIndex = 0;
-		bar_layer.x = 0.0f;
-		bar_layer.y = kBarYFrac;
-		bar_layer.width = 1.0f;
-		bar_layer.height = bar_h;
-		bar_layer.disparity = 0.0f;
-		bar_active = true;
-	}
-
 	XrCompositionLayerProjection projection_layer = {};
 	projection_layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
 	projection_layer.space = g_app_space;
@@ -2064,7 +2072,6 @@ render_frame()
 	const XrCompositionLayerBaseHeader *layers[3] = {
 	    reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection_layer)};
 	uint32_t layer_count = 1;
-	if (bar_active) layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&bar_layer);
 	if (browser_active) layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>(&browser_layer);
 
 	XrFrameEndInfo end_info = {};
@@ -2074,15 +2081,12 @@ render_frame()
 	end_info.layerCount = rendered ? layer_count : 0;
 	end_info.layers = rendered ? layers : nullptr;
 	res = xrEndFrame(g_session, &end_info);
-	if (res == XR_ERROR_LAYER_INVALID && (bar_active || browser_active)) {
-		// The runtime's window-space gate doesn't accept this session (Android
-		// OOP — see the runtime issue on verify_window_space_layer). Disable
-		// the button UI for this run and resubmit the frame without the bar so
-		// frame discipline is preserved.
-		g_ws_layer_unsupported.store(true, std::memory_order_relaxed);
-		g_ui_visible.store(false, std::memory_order_relaxed);
-		if (browser_active) mvbrowser::disable();
-		LOGW("window-space layer rejected by the runtime — button UI disabled this session");
+	if (res == XR_ERROR_LAYER_INVALID && browser_active) {
+		// The runtime's window-space gate doesn't accept this session (an old
+		// Android OOP runtime). Turn the HUD (Library + chrome) off for this run
+		// and resubmit the frame without it so frame discipline is preserved.
+		mvbrowser::disable();
+		LOGW("window-space layer rejected by the runtime — the HUD is off this session");
 		end_info.layerCount = 1;
 		res = xrEndFrame(g_session, &end_info);
 	}
@@ -2140,7 +2144,6 @@ destroy_all()
 		g_model.cleanup();
 		g_model_ready = false;
 	}
-	hud_bar_destroy(g_hud_bar);
 	mvbrowser::hud_destroy();
 	if (g_session != XR_NULL_HANDLE) {
 		xrDestroySession(g_session);
@@ -2203,13 +2206,6 @@ handle_cmd(struct android_app *app, int32_t cmd)
 			    create_reference_space() &&
 			    gs_init() &&
 			    load_model_index(app, 0);
-			if (ok && g_use_ws_ui) {
-				// #506 test path only (debug.dxr.mv.ws_ui=1); the default
-				// button UI is the Kotlin bar in MainActivity. Non-fatal.
-				hud_bar_init(g_hud_bar, g_session, g_vk_phys_device, g_vk_device,
-				             g_vk_queue, g_vk_queue_family, g_swapchain_format,
-				             kBarTexW, kBarTexH);
-			}
 			if (ok) {
 				// The in-app model browser (non-fatal: without it Open goes to the picker).
 				mvbrowser::HudInit bi;
@@ -2232,7 +2228,13 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				if (__system_property_get("debug.dxr.mv.browser", prop) > 0 && prop[0] == '0') {
 					LOGI("browser: disabled by debug.dxr.mv.browser=0");
 				} else {
-					mvbrowser::hud_init(bi);
+					// The Library is the home screen (debug.dxr.mv.browser=model skips it:
+					// captures, demos). The sample loaded at bring-up sits behind it.
+					if (mvbrowser::hud_init(bi) &&
+					    !(__system_property_get("debug.dxr.mv.browser", prop) > 0 &&
+					      std::strcmp(prop, "model") == 0)) {
+						mvbrowser::request_show();
+					}
 				}
 			}
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
@@ -2296,10 +2298,8 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	std::lock_guard<std::mutex> orbit_lock(g_orbit_mutex);
 	g_last_touch_s.store(orbit_now_s(), std::memory_order_relaxed);  // idle-reset clock
 
-	// Any touch while the button bar is visible re-arms its 5 s idle timer.
-	if (g_ui_visible.load(std::memory_order_relaxed)) {
-		g_ui_last_touch_ms.store(now_ms(), std::memory_order_relaxed);
-	}
+	// Any touch shows the chrome again (in 3D it fades after 4 s without one).
+	mvbrowser::chrome_poke();
 
 	/*
 	 * EXACTLY two pointers. This panel delivers phantom contacts during an
@@ -2439,18 +2439,6 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeResetView(
 	g_reset_view_request.store(true, std::memory_order_relaxed);
 }
 
-// Single tap (GestureDetector onSingleTapConfirmed — fires only when it's NOT
-// part of a double-tap). Coords are view pixels; hit-testing runs on the
-// android_main thread.
-extern "C" JNIEXPORT void JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTap(
-    JNIEnv * /*env*/, jobject /*thiz*/, jfloat x, jfloat y)
-{
-	g_ui_tap_x.store((float)x, std::memory_order_relaxed);
-	g_ui_tap_y.store((float)y, std::memory_order_relaxed);
-	g_ui_tap_pending.store(true, std::memory_order_relaxed);
-}
-
 // Kotlin polls this; true means the native Open button was tapped and the
 // SAF document picker should be launched (native code can't start an Intent).
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2461,55 +2449,6 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeOpenRequ
 	                                                                        : JNI_FALSE;
 }
 
-// ── Kotlin widget-bar JNI (the default UI while runtime#506 is open) ────────
-
-// Which bar implementation this run uses (debug.dxr.mv.ws_ui).
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeUseWindowSpaceUi(
-    JNIEnv * /*env*/, jobject /*thiz*/)
-{
-	return g_use_ws_ui ? JNI_TRUE : JNI_FALSE;
-}
-
-// Mode button: request the next display rendering mode (serviced on the
-// android_main thread; the label updates via the mode-changed event).
-extern "C" JNIEXPORT void JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeCycleMode(
-    JNIEnv * /*env*/, jobject /*thiz*/)
-{
-	g_cycle_mode_request.store(true, std::memory_order_relaxed);
-}
-
-// Animation button: next clip / play-pause toggle (serviced on android_main).
-extern "C" JNIEXPORT void JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeAnimAction(
-    JNIEnv * /*env*/, jobject /*thiz*/)
-{
-	g_anim_cycle_request.store(true, std::memory_order_relaxed);
-}
-
-// "Mode: <name>" — names are published by apply_mode_table (bring-up and the
-// v27 table-changed event, built off to the side then copied in), the index via
-// the mode-changed / table-changed events; a torn read costs one label frame.
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeGetModeLabel(
-    JNIEnv *env, jobject /*thiz*/)
-{
-	char label[80];
-	const uint32_t cur = g_rmode_current.load(std::memory_order_relaxed);
-	std::snprintf(label, sizeof(label), "Mode: %s",
-	              (cur < 8 && g_rmode_names[cur][0] != '\0') ? g_rmode_names[cur] : "n/a");
-	return env->NewStringUTF(label);
-}
-
-// Clip name / "Paused"; empty string = model has no animations (hide button).
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeGetAnimLabel(
-    JNIEnv *env, jobject /*thiz*/)
-{
-	std::lock_guard<std::mutex> lock(g_ui_label_mutex);
-	return env->NewStringUTF(g_ui_anim_label.c_str());
-}
 
 // A picked document, already copied by Kotlin into app-private storage (the
 // glTF loader needs a filesystem path). Loaded on the android_main thread.
@@ -2529,14 +2468,6 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelPath(
 }
 
 // ── In-app model browser JNI (browser/browser_hud.h); UI thread ─────────────
-
-// Open: show the browser. False when it is unavailable — launch the picker instead.
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserOpen(
-    JNIEnv * /*env*/, jobject /*thiz*/)
-{
-	return mvbrowser::request_show() ? JNI_TRUE : JNI_FALSE;
-}
 
 // True while the browser shows: touches go to it, not to the orbit.
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2559,7 +2490,36 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBrowserBack(
     JNIEnv * /*env*/, jobject /*thiz*/)
 {
+	// An open chrome sheet (More, a menu, Gestures) closes first, then the Library.
+	if (mvbrowser::chrome_escape()) return JNI_TRUE;
 	return mvbrowser::request_back() ? JNI_TRUE : JNI_FALSE;
+}
+
+// ── The viewer chrome JNI (UI thread) ────────────────────────────────────────
+
+// Does a press at window fraction (fx, fy) land on the chrome (its bars, or anywhere
+// while a sheet is open)? True: MainActivity sends the whole gesture to
+// nativeBrowserTouch instead of the orbit.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeChromeHit(
+    JNIEnv * /*env*/, jobject /*thiz*/, jfloat fx, jfloat fy)
+{
+	const uint32_t w = g_win_px_w.load(std::memory_order_relaxed);
+	const uint32_t h = g_win_px_h.load(std::memory_order_relaxed);
+	if (w == 0 || h == 0) return JNI_FALSE;
+	return mvbrowser::chrome_hit((float)fx * (float)w, (float)fy * (float)h) ? JNI_TRUE : JNI_FALSE;
+}
+
+// The system bars' and the display cutout's insets, as fractions of the window
+// (left, top, right, bottom): the chrome keeps its controls inside them.
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeSetInsets(
+    JNIEnv * /*env*/, jobject /*thiz*/, jfloat l, jfloat t, jfloat r, jfloat b)
+{
+	g_inset_frac[0].store((float)l, std::memory_order_relaxed);
+	g_inset_frac[1].store((float)t, std::memory_order_relaxed);
+	g_inset_frac[2].store((float)r, std::memory_order_relaxed);
+	g_inset_frac[3].store((float)b, std::memory_order_relaxed);
 }
 
 extern "C" void
@@ -2579,16 +2539,6 @@ android_main(struct android_app *app)
 		if (orbit_prop_lookup("SPIN_HOLD_S", &hold_s) && hold_s >= 0.0f) g_spin_hold_s = hold_s;
 		LOGI("orbit: fling %s, tau %.2f s, reset omega %.1f", ocfg.flingEnabled ? "on" : "off",
 		     ocfg.tauS, ocfg.resetOmega);
-	}
-	{
-		// Window-space bar is the default now (#506/#529 landed). Allow an
-		// explicit override either way: `setprop debug.dxr.mv.ws_ui 0` forces the
-		// interim Kotlin widget bar, `=1` forces the window-space bar.
-		char prop[PROP_VALUE_MAX] = {};
-		if (__system_property_get("debug.dxr.mv.ws_ui", prop) > 0 && (prop[0] == '0' || prop[0] == '1')) {
-			g_use_ws_ui = (prop[0] == '1');
-		}
-		LOGI("button UI: %s", g_use_ws_ui ? "window-space layer (#506 test)" : "Kotlin widget bar");
 	}
 	app->onAppCmd = handle_cmd;
 	// Touch is NOT consumed via app->onInputEvent: the runtime's MonadoView
@@ -2618,52 +2568,6 @@ android_main(struct android_app *app)
 				destroy_all();
 				return;
 			}
-			// Single tap: first tap shows the button bar; while visible, taps
-			// hit-test the buttons (window fractions, mirroring the Windows
-			// hit-test). All servicing on this thread.
-			if (g_ui_tap_pending.exchange(false, std::memory_order_relaxed) &&
-			    !g_ws_layer_unsupported.load(std::memory_order_relaxed)) {
-				if (!g_ui_visible.load(std::memory_order_relaxed)) {
-					g_ui_visible.store(true, std::memory_order_relaxed);
-					LOGI("UI: bar shown");
-				} else {
-					uint32_t ww = g_win_px_w.load(std::memory_order_relaxed);
-					uint32_t wh = g_win_px_h.load(std::memory_order_relaxed);
-					if (ww == 0 || wh == 0) {
-						ww = 2560;
-						wh = 1600;
-					}
-					const float fx = g_ui_tap_x.load(std::memory_order_relaxed) / (float)ww;
-					const float fy = g_ui_tap_y.load(std::memory_order_relaxed) / (float)wh;
-					const float bar_h =
-					    ((float)ww / (float)wh) / ((float)kBarTexW / (float)kBarTexH);
-					if (fy >= kBarYFrac && fy <= kBarYFrac + bar_h) {
-						if (fx >= kOpenBtnX && fx <= kOpenBtnX + kOpenBtnW) {
-							LOGI("UI: Open tapped");
-							if (mvbrowser::request_show()) {
-								g_ui_visible.store(false, std::memory_order_relaxed);
-							} else {
-								g_open_picker_request.store(true, std::memory_order_relaxed);
-							}
-						} else if (fx >= kModeBtnX && fx <= kModeBtnX + kModeBtnW) {
-							LOGI("UI: Mode tapped");
-							g_cycle_mode_request.store(true, std::memory_order_relaxed);
-						} else if (fx >= 1.0f - kAnimBtnW - kAnimBtnMargin &&
-						           fx <= 1.0f - kAnimBtnMargin && g_model.hasAnimations()) {
-							LOGI("UI: Animation tapped");
-							g_anim_cycle_request.store(true, std::memory_order_relaxed);
-						}
-					}
-				}
-				g_ui_last_touch_ms.store(now_ms(), std::memory_order_relaxed);
-			}
-			if (g_cycle_mode_request.exchange(false, std::memory_order_relaxed) &&
-			    g_pfnReqMode != nullptr && g_rmode_count > 1) {
-				const uint32_t next =
-				    (g_rmode_current.load(std::memory_order_relaxed) + 1) % g_rmode_count;
-				LOGI("UI: requesting rendering mode %u", next);
-				g_ms_want = (int32_t)next;
-			}
 			// #533 test hook: absolute mode select via adb (the UI button bar is
 			// dormant pending the window-space layer). `setprop debug.dxr.mode N` →
 			// request mode N (0=2D, 1=3D). Re-request only on change.
@@ -2678,39 +2582,6 @@ android_main(struct android_app *app)
 						LOGI("debug.dxr.mode=%d -> requesting rendering mode", want);
 						g_ms_want = want;
 					}
-				}
-			}
-			if (g_anim_cycle_request.exchange(false, std::memory_order_relaxed)) {
-				// Multiple clips → next clip (the Windows 'N' semantics);
-				// single clip → toggle play/pause so the button still does
-				// something visible.
-				if (g_model.animationCount() > 1) {
-					g_model.cycleAnimation();
-				} else if (g_model.hasAnimations()) {
-					std::string nm;
-					int ai = 0, ac = 0;
-					float t = 0, d = 0;
-					bool playing = false;
-					g_model.getPlaybackInfo(nm, ai, ac, t, d, playing);
-					g_model.setPaused(playing);
-				}
-			}
-			// Refresh the Kotlin bar's animation label cache (renderer state is
-			// only safe to read on this thread).
-			if (g_scene_loaded.load(std::memory_order_relaxed)) {
-				std::string label;
-				if (g_model.hasAnimations()) {
-					std::string nm;
-					int ai = 0, ac = 0;
-					float t = 0, d = 0;
-					bool playing = false;
-					if (g_model.getPlaybackInfo(nm, ai, ac, t, d, playing)) {
-						label = playing ? nm : "Paused";
-					}
-				}
-				std::lock_guard<std::mutex> lock(g_ui_label_mutex);
-				if (g_ui_anim_label != label) {
-					g_ui_anim_label = label;
 				}
 			}
 			// A model picked via SAF (Kotlin copies it to app storage first).
@@ -2808,6 +2679,8 @@ android_main(struct android_app *app)
 					}
 				} else if (orbit_now < g_spin_hold_until) {
 					// Just landed from a reset: hold the home pose before easing in.
+				} else if (!g_auto_rotate) {
+					// The dock's Auto-rotate is off: the turntable holds its angle.
 				} else {
 					// Turntable: 0.01 rad per frame as before, eased in (smoothstep
 					// over ~1.5 s) after a reset glide so it does not lurch off.

@@ -158,46 +158,6 @@ static const float HUD_WIDTH_FRACTION = 0.30f;
 static const float HUD_HEIGHT_FRACTION = 1.0f;
 static const float HUD_FONT_BASE_FRACTION = 0.50f;
 
-// ── Top button bar ────────────────────────────────────────────────────────
-// All chrome buttons live in ONE full-width window-space layer at the top:
-// Open + Mode packed at the left, the Animation pill pinned to the right, and a
-// transparent center so the model shows through. This replaces the old split
-// (Open/Mode baked into the HUD layer + Animation on its own separate layer) —
-// per runtime issue #389: group co-planar controls into a single layer and keep
-// the HUD info panel as its own (toggleable) layer. Positions below are absolute
-// window-fractions, used both for hit-testing and for placing the pills inside
-// the bar texture (the bar layer spans the full window width, so window-x maps
-// straight onto bar-texture-x).
-static const float OPEN_BTN_X_FRACTION = 0.010f;
-static const float OPEN_BTN_WIDTH_FRACTION  = 0.060f;
-
-static const float MODE_BTN_X_FRACTION = 0.075f;
-static const float MODE_BTN_WIDTH_FRACTION  = 0.140f;
-
-// Animation pill — right-aligned within the bar. Only drawn/clickable when the
-// model has clips. Label = current clip name, or "Paused"; click = next clip
-// (same as 'N').
-static const float ANIM_BTN_WIDTH_FRACTION  = 0.140f;
-static const float ANIM_BTN_MARGIN_FRACTION = 0.010f;
-static inline float AnimBtnXFraction() {
-    return 1.0f - ANIM_BTN_WIDTH_FRACTION - ANIM_BTN_MARGIN_FRACTION;
-}
-
-// Bar swapchain texture (wide + thin) and its window-space layer geometry. The
-// layer spans the full window width; its height preserves the texture aspect so
-// the pills aren't distorted as the tile is resized. The pills fill ~70% of the
-// bar height, vertically centered.
-static const uint32_t BTN_BAR_TEX_W = 1920;
-static const uint32_t BTN_BAR_TEX_H = 56;
-static const uint32_t BTN_BAR_FONT_BASE = BTN_BAR_TEX_H * 14;
-static const float    BTN_BAR_Y_FRACTION = 0.008f;
-static inline float BtnBarHeightFraction(uint32_t windowW, uint32_t windowH) {
-    if (windowW == 0 || windowH == 0) return 0.05f;
-    const float windowAR = (float)windowW / (float)windowH;
-    const float texAR = (float)BTN_BAR_TEX_W / (float)BTN_BAR_TEX_H;
-    return windowAR / texAR;  // layer width fraction = 1.0
-}
-
 // ── Toast layer (transient confirmation chip) ────────────────────────────────
 // Its own window-space layer, bottom-centre, submitted ONLY while a toast is
 // live (dxr::ToastState decides) — so it is a true toggle, not a transparent
@@ -548,8 +508,8 @@ static std::atomic<bool> g_hasAnimations{false};
 // calls return NULL and every path below degrades to the legacy frame.
 static dxr::FullWindowZone g_fwZone;
 
-// Toast layer resources — same shape as the button-bar set below, but the layer
-// is only submitted on the frames dxr::ToastState says a message is live.
+// Toast layer resources (the legacy chip, when the viewer chrome is not drawing
+// it); the layer is only submitted on the frames dxr::ToastState says a message is live.
 static dxr::ToastState g_toast;
 
 // Post a toast from a printf-style ASCII string. Every user-visible confirmation
@@ -576,15 +536,6 @@ static void*          g_toastStagingMapped = nullptr;
 static VkCommandPool  g_toastCmdPool = VK_NULL_HANDLE;
 static std::vector<XrSwapchainImageVulkanKHR> g_toastSwapImages;
 
-static SwapchainInfo  g_animBtnSwapchain;                // app-owned window-space swapchain
-static bool           g_hasAnimBtnSwapchain = false;
-static HudRenderer    g_animBtnHud = {};                 // own D3D11 text renderer (256×80)
-static bool           g_animBtnReady = false;            // all resources created
-static VkBuffer       g_animBtnStaging = VK_NULL_HANDLE;
-static VkDeviceMemory g_animBtnStagingMem = VK_NULL_HANDLE;
-static void*          g_animBtnStagingMapped = nullptr;
-static VkCommandPool  g_animBtnCmdPool = VK_NULL_HANDLE;
-static std::vector<XrSwapchainImageVulkanKHR> g_animBtnSwapImages;
 
 // Fallback vHeight when no scene is loaded or auto-fit hits a degenerate
 // extent. Matches macOS demo's kDefaultVirtualDisplayHeightM (1.5m).
@@ -1614,37 +1565,6 @@ static void ToggleFullscreen(HWND hwnd) {
     }
 }
 
-static bool PointInFractionRect(int mouseX, int mouseY, int windowW, int windowH,
-                                float xf, float yf, float wf, float hf) {
-    if (windowW <= 0 || windowH <= 0) return false;
-    float fx = (float)mouseX / (float)windowW;
-    float fy = (float)mouseY / (float)windowH;
-    return (fx >= xf && fx <= xf + wf && fy >= yf && fy <= yf + hf);
-}
-
-// All three buttons share the top bar's vertical band [BTN_BAR_Y, +barHeight];
-// each owns its own x-column. Keeps hit-testing aligned with the rendered pills.
-static bool IsClickOnLoadButton(int mouseX, int mouseY, int windowW, int windowH) {
-    return PointInFractionRect(mouseX, mouseY, windowW, windowH,
-        OPEN_BTN_X_FRACTION, BTN_BAR_Y_FRACTION,
-        OPEN_BTN_WIDTH_FRACTION, BtnBarHeightFraction(windowW, windowH));
-}
-
-static bool IsClickOnModeButton(int mouseX, int mouseY, int windowW, int windowH) {
-    return PointInFractionRect(mouseX, mouseY, windowW, windowH,
-        MODE_BTN_X_FRACTION, BTN_BAR_Y_FRACTION,
-        MODE_BTN_WIDTH_FRACTION, BtnBarHeightFraction(windowW, windowH));
-}
-
-static bool IsClickOnAnimButton(int mouseX, int mouseY, int windowW, int windowH) {
-    // Only live when the model actually has clips (else the top-right corner
-    // stays a normal scene-rotate region).
-    if (!g_hasAnimations.load()) return false;
-    return PointInFractionRect(mouseX, mouseY, windowW, windowH,
-        AnimBtnXFraction(), BTN_BAR_Y_FRACTION,
-        ANIM_BTN_WIDTH_FRACTION, BtnBarHeightFraction(windowW, windowH));
-}
-
 // Atlas capture is runtime-owned via xrCaptureAtlasDXR (XR_DXR_atlas_capture).
 // App-side helpers (filename numbering + flash overlay) live in
 // common/atlas_capture* — see dxr_capture::MakeCaptureAtlasPrefix /
@@ -2202,7 +2122,7 @@ static void ApplyForwardedLaunch(HWND hwnd, const dxr::LaunchArgs& a) {
 static void OpenSystemLoadDialog(HWND hwnd);
 
 // ── In-app model browser (model_common/browser/) ──────────────────────────
-// Standalone (no workspace controller), Ctrl+O and the Load button show the
+// Standalone (no workspace controller), Ctrl+O and the chrome's Library show the
 // browser: Samples, Recent and the user's folders, with "Other files..." for the
 // dialog below (WM_USER + 2). Under a workspace controller Open keeps asking the
 // workspace for the file (XR_DXR_workspace_file_dialog, Path A). The browser is
@@ -2371,8 +2291,250 @@ static bool BrowserWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
 }
 
+// ── The viewer chrome (displayxr::ui via browser_hud.h) ────────────────────
+// The top bar, the dock, More, the shortcuts sheet, the info panel and the toast:
+// the browser's full-window HUD layer, drawn by model_common/browser/browser_hud.cpp
+// while the Library page is hidden. Replaces the old D2D top button bar and the
+// Tab info panel. The window thread routes presses on it here; the render thread
+// describes the viewer every frame (BuildViewerState) and services the presses
+// (HandleViewerPress).
+// Transparent (see-through, Ctrl+T) mode shows NO chrome at all: the model floats
+// clean over the desktop (product call); Ctrl+T leaves it. Only the toast stays,
+// through the legacy toast layer.
+static bool g_chromeCapture = false;     // window thread: a left press started on the chrome
+
+// The chrome's share of a window message while the Library page is hidden; true =
+// consumed (the model never sees it). HUD pixels are client pixels.
+static bool ChromeWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_MOUSEMOVE: {
+        mvbrowser::pointer_move((float)GET_X_LPARAM(lParam), (float)GET_Y_LPARAM(lParam));  // hover, tooltips
+        mvbrowser::chrome_poke();
+        TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        return g_chromeCapture;
+    }
+    case WM_MOUSELEAVE:
+        mvbrowser::pointer_leave();
+        return false;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        mvbrowser::chrome_poke();
+        const float x = (float)GET_X_LPARAM(lParam), y = (float)GET_Y_LPARAM(lParam);
+        if (!mvbrowser::chrome_hit(x, y)) return false;
+        g_chromeCapture = true;
+        SetCapture(hwnd);
+        mvbrowser::pointer_move(x, y);
+        mvbrowser::pointer_button(0, true);
+        return true;
+    }
+    case WM_LBUTTONUP:
+        if (!g_chromeCapture) return false;
+        g_chromeCapture = false;
+        ReleaseCapture();
+        mvbrowser::pointer_move((float)GET_X_LPARAM(lParam), (float)GET_Y_LPARAM(lParam));
+        mvbrowser::pointer_button(0, false);
+        return true;
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+        mvbrowser::chrome_poke();
+        return false;
+    case WM_MOUSEWHEEL: {
+        mvbrowser::chrome_poke();
+        POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};  // screen coordinates
+        ScreenToClient(hwnd, &pt);
+        if (!mvbrowser::chrome_hit((float)pt.x, (float)pt.y)) return false;
+        mvbrowser::pointer_wheel((float)GET_WHEEL_DELTA_WPARAM(wParam) / (float)WHEEL_DELTA);
+        return true;
+    }
+    case WM_KEYDOWN:
+        mvbrowser::chrome_poke();
+        if (wParam == VK_F1) {
+            mvbrowser::chrome_toggle_help();
+            return true;
+        }
+        // Esc closes the chrome's open sheet first; with none open it quits as before.
+        if (wParam == VK_ESCAPE && mvbrowser::chrome_escape()) return true;
+        return false;
+    case WM_CHAR:
+        if (wParam == L'?') {
+            mvbrowser::chrome_toggle_help();
+            return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+// DXR_MODELVIEWER_CHROME_LAYER=window keeps the chrome a window-space layer at
+// disparity 0 even on a zones frame (A/B against the Local2D post-weave zone).
+static bool ChromeAsLocal2D() {
+    static const bool s_local2D = [] {
+        char v[16] = {};
+        GetEnvironmentVariableA("DXR_MODELVIEWER_CHROME_LAYER", v, sizeof(v));
+        const bool local2D = strcmp(v, "window") != 0;
+        LOG_INFO("Viewer chrome layer: %s", local2D ? "Local2D on zones frames (post-weave 2D zone)"
+                                                    : "window-space, disparity 0 (DXR_MODELVIEWER_CHROME_LAYER=window)");
+        return local2D;
+    }();
+    return s_local2D;
+}
+
+static std::string ChromeUtf8(const std::wstring& w) {
+    if (w.empty()) return std::string();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+// Render thread, every frame: the viewer as the chrome shows it. `in` is this
+// frame's input snapshot; `autoRotate` the user's M state (the snapshot's flag is
+// cleared for a frame the auto-orbit is held); `chromeToast`: the chrome draws the
+// toast (dxr::ToastState) this frame.
+static mvbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const InputState& in, float hudW,
+                                               float hudH, float fps, bool autoRotate, bool orbitHeld,
+                                               bool chromeToast) {
+    mvbrowser::ViewerState v;
+    v.title = g_loadedFileName;
+    v.library = IsStandaloneSession(xr) && mvbrowser::available();
+    v.mac_keys = false;
+    bool any3D = false, requestable3D = false;
+    for (uint32_t i = 0; i < xr->renderingModeCount && i < 8; i++) {
+        if (!xr->renderingModeDisplay3D[i]) continue;
+        any3D = true;
+        if (xr->renderingModeIsRequestable[i]) requestable3D = true;
+    }
+    v.have3D = any3D;
+    v.mode_locked = !requestable3D;  // a workspace controller owns the mode
+    v.is3D = xr->renderingModeCount > 0 && xr->currentModeIndex < xr->renderingModeCount &&
+             xr->renderingModeDisplay3D[xr->currentModeIndex];
+    v.mode_busy = xr->modeSwitch.active();
+    v.has_animations = g_modelRenderer.hasAnimations();
+    v.playing = v.has_animations && !g_modelRenderer.isPaused();
+    for (int i = 0; i < g_modelRenderer.animationCount(); i++) {
+        std::string name;
+        float dur = 0.0f;
+        if (!g_modelRenderer.getAnimationInfo(i, name, dur)) continue;
+        char d[32];
+        snprintf(d, sizeof(d), "%.1f s", dur);
+        v.clips.push_back(name.empty() ? "Clip " + std::to_string(i + 1) : name);
+        v.clip_details.push_back(d);
+    }
+    v.clip = g_modelRenderer.activeAnimation();
+    v.auto_rotate = autoRotate;
+    // Ctrl+T works in every session (standalone: borderless + region punch-through).
+    v.see_through_available = true;
+    v.see_through = g_transparentBg.load();
+    // Transparent: draw nothing (no bars, no dock, no mini dock); the toast layer
+    // carries the confirmations.
+    v.visible = !v.see_through;
+    v.lighting = g_modelRenderer.lightingModeName();
+    char ev[32];
+    snprintf(ev, sizeof(ev), "%+.2f EV", g_modelRenderer.exposureEV());
+    v.exposure = ev;
+    v.tone = g_modelRenderer.toneCurveName();
+    v.info = in.hudVisible;
+    if (in.hudVisible) {
+        char line[256];
+        v.info_lines.push_back(g_modelRenderer.hasModel() ? "Model: " + g_loadedFileName
+                                                          : std::string("No model loaded (Ctrl+O)"));
+        const uint32_t m = xr->currentModeIndex;
+        const char* modeName = (xr->renderingModeCount > 0 && m < xr->renderingModeCount) ? xr->renderingModeNames[m] : "";
+        snprintf(line, sizeof(line), "%s  Mode %u of %u: %s (%s)%s", xr->systemName, m, xr->renderingModeCount,
+                 modeName, v.is3D ? "3D" : "2D", v.mode_locked ? " [locked]" : "");
+        v.info_lines.push_back(line);
+        snprintf(line, sizeof(line), "%.0f fps  Window %ux%u  Display %.3f x %.3f m", fps, (unsigned)hudW,
+                 (unsigned)hudH, xr->displayWidthM, xr->displayHeightM);
+        v.info_lines.push_back(line);
+        snprintf(line, sizeof(line), "Eye tracking: %s", xr->isEyeTracking ? "tracking" : "not tracking");
+        v.info_lines.push_back(line);
+        snprintf(line, sizeof(line), "Lighting: %s  EV %+.2f  Tone: %s  Env: %s", g_modelRenderer.lightingModeName(),
+                 g_modelRenderer.exposureEV(), g_modelRenderer.toneCurveName(),
+                 g_modelRenderer.environmentName().c_str());
+        v.info_lines.push_back(line);
+        snprintf(line, sizeof(line), "vHeight %.3f  Depth/IPD %d%%  Zoom %.2fx  Auto-Orbit %s",
+                 in.viewParams.virtualDisplayHeight, (int)(in.viewParams.ipdFactor * 100.0f + 0.5f),
+                 in.viewParams.scaleFactor,
+                 !autoRotate ? "OFF" : orbitHeld ? "ON (held)" : in.animationActive ? "ON (running)" : "ON (idle)");
+        v.info_lines.push_back(line);
+        char pin[24];
+        g_recenter.hudLabel(pin, sizeof(pin));
+        snprintf(line, sizeof(line), "Recenter: %s", pin);
+        v.info_lines.push_back(line);
+    }
+    if (chromeToast) {
+        std::wstring text;
+        float alpha = 0.0f;
+        if (g_toast.Snapshot(text, alpha)) {
+            v.toast = ChromeUtf8(text);
+            v.toast_alpha = alpha;
+        }
+    }
+    return v;
+}
+
+// Render thread: one press on the chrome. Every request goes through the door the
+// matching key uses, so the result is the same (the 2D/3D switch raises the
+// Ctrl+Shift+2/1 request and the dxr::ModeSwitch glide runs; Lighting queues on
+// g_lightingCyclePending, drained by this thread next frame).
+static void HandleViewerPress(HWND hwnd, const XrSessionManager* xr, const mvbrowser::ViewerPress& p) {
+    (void)xr;
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        g_inputState.lastInputTimeSec = OrbitNowSec();  // user input: the idle clocks restart
+        g_inputState.animationActive = false;
+        switch (p.action) {
+        case mvbrowser::ViewerAction::Mode2D: dxr::ApplyModeKey(g_inputState, dxr::ModeKeyAction::To2D); break;
+        case mvbrowser::ViewerAction::Mode3D: dxr::ApplyModeKey(g_inputState, dxr::ModeKeyAction::To3D); break;
+        case mvbrowser::ViewerAction::PlayPause: g_inputState.playPauseRequested = true; break;
+        case mvbrowser::ViewerAction::AutoRotate: g_inputState.animateToggleRequested = true; break;
+        case mvbrowser::ViewerAction::Reset: g_inputState.resetViewRequested = true; break;
+        case mvbrowser::ViewerAction::SeeThrough: g_inputState.transparentBgToggleRequested = true; break;
+        case mvbrowser::ViewerAction::Info: g_inputState.hudVisible = !g_inputState.hudVisible; break;
+        default: break;
+        }
+    }
+    switch (p.action) {
+    case mvbrowser::ViewerAction::Back:
+        if (!mvbrowser::request_show()) PostMessage(hwnd, kBrowserOtherFilesMsg, 0, 0);
+        break;
+    case mvbrowser::ViewerAction::Open:
+        // The Library has "Other files..."; Open goes to the system's dialog directly.
+        PostMessage(hwnd, kBrowserOtherFilesMsg, 0, 0);
+        break;
+    case mvbrowser::ViewerAction::Clip:
+        if (p.option >= 0 && p.option < g_modelRenderer.animationCount()) {
+            g_modelRenderer.setActiveAnimation(p.option);
+            if (g_modelRenderer.isPaused()) g_modelRenderer.togglePaused();
+        }
+        break;
+    case mvbrowser::ViewerAction::Lighting:
+        g_lightingCyclePending.fetch_add(1, std::memory_order_release);
+        break;
+    case mvbrowser::ViewerAction::ExposureDown:
+    case mvbrowser::ViewerAction::ExposureUp:
+        g_modelRenderer.setExposureEV(g_modelRenderer.exposureEV() +
+                                      (p.action == mvbrowser::ViewerAction::ExposureUp ? 0.25f : -0.25f));
+        LOG_INFO("Exposure: %+.2f EV", g_modelRenderer.exposureEV());
+        break;
+    case mvbrowser::ViewerAction::Tone:
+        g_modelRenderer.cycleToneCurve();
+        LOG_INFO("Tone curve: %s", g_modelRenderer.toneCurveName());
+        break;
+    default: break;
+    }
+}
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (mvbrowser::showing() && BrowserWindowMessage(hwnd, msg, wParam, lParam)) return 0;
+    if (mvbrowser::showing()) {
+        g_chromeCapture = false;  // the page owns the mouse now (it releases any capture)
+        if (BrowserWindowMessage(hwnd, msg, wParam, lParam)) return 0;
+    } else if (ChromeWindowMessage(hwnd, msg, wParam, lParam)) {
+        return 0;
+    }
     // #833: RMB-drag moves the borderless punch-through window (Unity
     // desktop-avatar convention). Consumed BEFORE the input handler so a
     // window-drag doesn't double as camera input. Opaque-element gating is
@@ -2402,39 +2564,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     switch (msg) {
     case WM_LBUTTONDOWN: {
-        int mx = LOWORD(lParam);
-        int my = HIWORD(lParam);
-        // UpdateInputState above already set leftButton/dragging=true. For
-        // button clicks (which post a message to run a modal dialog or change
-        // mode), clear that drag state — otherwise the modal eats the
-        // matching WM_LBUTTONUP and subsequent mouse motion is interpreted as
-        // a scene drag.
-        if (IsClickOnLoadButton(mx, my, g_windowWidth, g_windowHeight)) {
-            {
-                std::lock_guard<std::mutex> lock(g_inputMutex);
-                g_inputState.leftButton = false;
-                g_inputState.dragging = false;
-            }
-            PostMessage(hwnd, WM_USER + 1, 0, 0);
-            return 0;
-        }
-        if (IsClickOnModeButton(mx, my, g_windowWidth, g_windowHeight)) {
-            std::lock_guard<std::mutex> lock(g_inputMutex);
-            g_inputState.leftButton = false;
-            g_inputState.dragging = false;
-            // Mode button = cycle request (Ctrl+Shift+3 equivalent). Main loop
-            // reads runtime's current mode and computes the target.
-            g_inputState.cycleRenderingModeRequested = true;
-            return 0;
-        }
-        if (IsClickOnAnimButton(mx, my, g_windowWidth, g_windowHeight)) {
-            std::lock_guard<std::mutex> lock(g_inputMutex);
-            g_inputState.leftButton = false;
-            g_inputState.dragging = false;
-            // Animation button = next clip (N-key equivalent).
-            g_inputState.cycleClipRequested = true;
-            return 0;
-        }
+        // A press on the viewer chrome never gets here (ChromeWindowMessage).
         {
             // A press on the model catches a coasting spin or a reset glide,
             // like a hand on a spinning globe.
@@ -3355,8 +3485,6 @@ static void RenderThreadFunc(
                 // froze the panel on the last 3D frame in 2D mode. 0 until set.
                 uint32_t submittedViewCount = 0;
                 bool rendered = false;
-                bool hudSubmitted = false;
-                bool loadBtnSubmitted = false;
                 // #116 v2 (XR_DXR_depth_budget content-bounds ROI, brief §5):
                 // populated inside the LocateViews block below (which does not
                 // survive to the Submit-frame section further down — this
@@ -3378,9 +3506,26 @@ static void RenderThreadFunc(
                 // The in-app browser's page, over everything (last), at the window's
                 // client size and DPI scale. Laid out BEFORE the projection: its 3D
                 // grid is drawn there, in place of the model (render_grid_3d below).
+                // While the page is hidden the same HUD draws the viewer chrome
+                // (displayxr::ui): the top bar, the dock, More, help, the info panel
+                // and the toast, sized in dp at the window's DPI / 96 px per dp.
+                // HUD pixels = client pixels (the window thread's chrome_hit).
                 XrCompositionLayerWindowSpaceDXR browserLayer = {};
-                const bool browserOn = mvbrowser::render(&browserLayer, g_windowWidth, g_windowHeight,
-                                                         (float)GetDpiForWindow(hwnd) / 96.0f);
+                const uint32_t hudW = g_windowWidth, hudH = g_windowHeight;
+                // The chrome draws the toast, except in transparent mode, where
+                // the chrome is hidden and the legacy toast layer (which keeps
+                // its own chip band in the window region) draws it.
+                bool chromeToast = mvbrowser::available() && !mvbrowser::showing() && !g_transparentBg.load();
+                const mvbrowser::ViewerState viewer = BuildViewerState(xr, inputSnapshot, (float)hudW, (float)hudH,
+                    perfStats.fps, orbitEnabledByUser, orbitSuppressed, chromeToast);
+                std::vector<mvbrowser::ViewerPress> presses;
+                const bool browserOn = mvbrowser::render(&browserLayer, hudW, hudH,
+                                                         (float)GetDpiForWindow(hwnd) / 96.0f, &viewer, &presses);
+                // What was drawn: showing() is only set inside render(), so read
+                // right after it, it names this frame's content (page or chrome).
+                const bool chromeDrawn = browserOn && !mvbrowser::showing();
+                if (!chromeDrawn) chromeToast = false;  // the chrome did not draw it: the toast layer does
+                for (const mvbrowser::ViewerPress& press : presses) HandleViewerPress(hwnd, xr, press);
 
                 // Aspect-preserving HUD layer footprint (fixes demo-gs#8).
                 // The HUD swapchain has a fixed pixel aspect (hudWidth × hudHeight,
@@ -4248,7 +4393,7 @@ static void RenderThreadFunc(
                             // #833 punch-through: while Ctrl+T transparent AND
                             // borderless, shape the window from view 0's alpha
                             // (fence-pipelined, ~2-frame lag — no waits). The
-                            // button-bar band stays in-region. Leaving the mode
+                            // toast band stays in-region. Leaving the mode
                             // un-shapes; the framed style returns via
                             // kBorderlessMsg.
                             if (g_transparentBg.load() && g_borderless.load()) {
@@ -4257,23 +4402,33 @@ static void RenderThreadFunc(
                                     s_punchInit = g_punch.init(vkDevice, physDevice, queueFamilyIndex);
                                 }
                                 if (s_punchInit) {
-                                    // Chrome is hidden in transparent mode (see
-                                    // the bar block) — only the live toast band
-                                    // stays in-region.
-                                    RECT chrome[1];
-                                    uint32_t nChrome = 0;
+                                    // In-region: the live toast band, plus any
+                                    // live chrome rects (none while transparent:
+                                    // the chrome is hidden then; the union only
+                                    // matters for the frames around a toggle).
+                                    std::vector<RECT> chrome;
                                     {
                                         // Previous frame's toast band — the region
                                         // lags a couple frames anyway.
                                         std::lock_guard<std::mutex> tb(g_toastBandMtx);
-                                        if (g_toastBandLive) chrome[nChrome++] = g_toastBand;
+                                        if (g_toastBandLive) chrome.push_back(g_toastBand);
                                     }
+                                    for (const auto& r : mvbrowser::chrome_rects()) {
+                                        RECT cr;
+                                        cr.left = (LONG)std::floor(r[0]);
+                                        cr.top = (LONG)std::floor(r[1]);
+                                        cr.right = (LONG)std::ceil(r[0] + r[2]);
+                                        cr.bottom = (LONG)std::ceil(r[1] + r[3]);
+                                        chrome.push_back(cr);
+                                    }
+                                    const uint32_t nChrome = (uint32_t)chrome.size();
                                     // Union the LAST view's tile too — a view-0-only
                                     // region clips the other views' parallax edges
                                     // once content moves off ZDP.
                                     const uint32_t lastV = (uint32_t)(eyeCount - 1);
                                     g_punch.update(graphicsQueue, (*swapchainVkImages)[imageIndex],
-                                                   renderW, renderH, hwnd, windowW, windowH, chrome, nChrome,
+                                                   renderW, renderH, hwnd, windowW, windowH,
+                                                   nChrome ? chrome.data() : nullptr, nChrome,
                                                    (lastV % cols) * renderW, (lastV / cols) * renderH,
                                                    eyeCount > 1);
 
@@ -4341,313 +4496,6 @@ static void RenderThreadFunc(
                         } else {
                             rendered = false;
                         }
-
-                        // Render the HUD info-panel window-space layer. Body-only
-                        // now (chrome buttons moved to the top-bar layer below).
-                        // The TAB toggle hides the body via the `drawBody` flag;
-                        // the layer footprint stays the aspect-locked left strip.
-                        // Only render/acquire the HUD swapchain when the panel is
-                        // visible — when hidden the layer is dropped entirely (true
-                        // toggle), so we must NOT acquire its image this frame.
-                        if (rendered && hud && xr->hasHudSwapchain && hudSwapchainImages &&
-                            inputSnapshot.hudVisible) {
-                            {
-                                std::wstring sessionText(xr->systemName, xr->systemName + strlen(xr->systemName));
-                                sessionText += L"\nSession: ";
-                                sessionText += FormatSessionState((int)xr->sessionState);
-                                std::wstring modeText = xr->hasWin32WindowBindingExt ?
-                                    L"XR_DXR_win32_window_binding: ACTIVE (Vulkan + glTF)" :
-                                    L"XR_DXR_win32_window_binding: NOT AVAILABLE";
-
-                                // Scene info
-                                std::wstring sceneText = L"\n--- Model ---";
-                                {
-                                    std::lock_guard<std::mutex> lock(g_sceneMutex);
-                                    if (g_modelRenderer.hasModel()) {
-                                        std::wstring fname(g_loadedFileName.begin(), g_loadedFileName.end());
-                                        sceneText += L"\nLoaded: " + fname;
-                                    } else {
-                                        sceneText += L"\nNo scene loaded (Ctrl+O or click Load)";
-                                    }
-                                }
-                                modeText += sceneText;
-
-                                // Per-view extent for HUD display — same formula as the
-                                // render path (window × view_scale of the current mode).
-                                float dispScaleX, dispScaleY;
-                                if (xr->renderingModeCount > 0) {
-                                    uint32_t mode = xr->currentModeIndex;
-                                    dispScaleX = xr->renderingModeScaleX[mode];
-                                    dispScaleY = xr->renderingModeScaleY[mode];
-                                } else {
-                                    dispScaleX = xr->recommendedViewScaleX;
-                                    dispScaleY = xr->recommendedViewScaleY;
-                                }
-                                uint32_t dispRenderW = (uint32_t)((double)windowW * dispScaleX);
-                                uint32_t dispRenderH = (uint32_t)((double)windowH * dispScaleY);
-                                if (dispRenderW == 0) dispRenderW = 1;
-                                if (dispRenderH == 0) dispRenderH = 1;
-                                std::wstring perfText = FormatPerformanceInfo(perfStats.fps, perfStats.frameTimeMs,
-                                    dispRenderW, dispRenderH, windowW, windowH);
-                                std::wstring dispText = FormatDisplayInfo(xr->displayWidthM, xr->displayHeightM,
-                                    xr->nominalViewerX, xr->nominalViewerY, xr->nominalViewerZ);
-                                dispText += L"\n" + FormatScaleInfo(xr->recommendedViewScaleX, xr->recommendedViewScaleY);
-                                dispText += L"\n" + FormatMode(xr->currentModeIndex, xr->pfnRequestDisplayRenderingModeEXT != nullptr,
-                                    (xr->renderingModeCount > 0 && xr->currentModeIndex < xr->renderingModeCount) ? xr->renderingModeNames[xr->currentModeIndex] : nullptr,
-                                    xr->renderingModeCount,
-                                    xr->renderingModeCount > 0 ? xr->renderingModeDisplay3D[xr->currentModeIndex] : true,
-                                    xr->renderingModeCount > 0 ? xr->renderingModeIsRequestable[xr->currentModeIndex] : true);
-                                std::wstring eyeText = FormatEyeTrackingInfo(
-                                    xr->eyePositions, (uint32_t)eyeCount,
-                                    xr->eyeTrackingActive, xr->isEyeTracking,
-                                    xr->activeEyeTrackingMode, xr->supportedEyeTrackingModes,
-                                    /*showModeToggleHint=*/false); // no T toggle in this demo
-
-                                float fwdX = -sinf(inputSnapshot.yaw) * cosf(inputSnapshot.pitch);
-                                float fwdY =  sinf(inputSnapshot.pitch);
-                                float fwdZ = -cosf(inputSnapshot.yaw) * cosf(inputSnapshot.pitch);
-                                std::wstring cameraText = FormatCameraInfo(
-                                    inputSnapshot.cameraPosX, inputSnapshot.cameraPosY, inputSnapshot.cameraPosZ,
-                                    fwdX, fwdY, fwdZ);
-                                {
-                                    char pinBuf[24];
-                                    g_recenter.hudLabel(pinBuf, sizeof(pinBuf));
-                                    wchar_t pinW[32];
-                                    swprintf(pinW, 32, L"\nRecenter: %hs", pinBuf);
-                                    cameraText += pinW;
-                                }
-                                float hudM2v = 1.0f;
-                                if (inputSnapshot.viewParams.virtualDisplayHeight > 0.0f && xr->displayHeightM > 0.0f)
-                                    hudM2v = inputSnapshot.viewParams.virtualDisplayHeight / xr->displayHeightM;
-                                std::wstring stereoText = FormatViewParams(
-                                    // Parallax: the user's setting, not the ramp's per-frame
-                                    // value (that reads 0 in 2D).
-                                    inputSnapshot.viewParams.ipdFactor, inputSnapshot.viewParams.steadyParallaxFactor,
-                                    inputSnapshot.viewParams.perspectiveFactor, inputSnapshot.viewParams.scaleFactor);
-                                {
-                                    wchar_t vhBuf[128];  // fits the longest "held:" label
-                                    int depthPct = (int)(inputSnapshot.viewParams.ipdFactor * 100.0f + 0.5f);
-                                    // orbitEnabledByUser, not the snapshot flag —
-                                    // the gate clears the latter for the frame, and
-                                    // reporting that as "OFF" would blame the M key
-                                    // for a hold the content asked for.
-                                    const wchar_t* orbitLbl =
-                                        !orbitEnabledByUser ? L"OFF"
-                                        : orbitSuppressed
-                                            ? (g_hasAnimations.load() ? L"ON (held: clip playing)"
-                                                                      : L"ON (held: transparent)")
-                                            : (inputSnapshot.animationActive ? L"ON (running)"
-                                                                             : L"ON (idle countdown)");
-                                    swprintf(vhBuf, 128, L"\nvHeight: %.3f  m2v: %.3f\nDepth/IPD: %d%%  Auto-Orbit: %s",
-                                        inputSnapshot.viewParams.virtualDisplayHeight, hudM2v, depthPct, orbitLbl);
-                                    stereoText += vhBuf;
-                                }
-                                // #116 (XR_DXR_depth_budget): only meaningful once the
-                                // extension resolved a value for this locate (see
-                                // rearBudgetPtr above) — silent (no line) otherwise, same
-                                // as every other extension-gated HUD readout in this file.
-                                if (rearBudgetPtr) {
-                                    // #116 v2: append the content-bounds ROI (canvas-
-                                    // normalised, 2 decimals) to the SAME line when this
-                                    // frame computed one — cheap (a few floats), and only
-                                    // ever present alongside the budget it fed.
-                                    wchar_t rearBuf[128];
-                                    if (haveContentBounds) {
-                                        swprintf(rearBuf, 128, L"\nrear: %hs %.0f  roi %.2f,%.2f-%.2f,%.2f",
-                                            dxr::RearDepthBudgetStateName(rearBudgetPtr->state),
-                                            rearBudgetPtr->farOffsetVH,
-                                            contentBoundsUV.offset.x, contentBoundsUV.offset.y,
-                                            contentBoundsUV.offset.x + contentBoundsUV.extent.width,
-                                            contentBoundsUV.offset.y + contentBoundsUV.extent.height);
-                                    } else {
-                                        swprintf(rearBuf, 128, L"\nrear: %hs %.0f",
-                                            dxr::RearDepthBudgetStateName(rearBudgetPtr->state),
-                                            rearBudgetPtr->farOffsetVH);
-                                    }
-                                    stereoText += rearBuf;
-                                    // #116 v3: mark whether a silhouette mask actually
-                                    // chained this frame (vs. just the v2 bounds rect
-                                    // above) — the same silent-unless-computed rule.
-                                    if (haveContentMask) stereoText += L" mask";
-                                }
-                                std::wstring helpText = L"[WASDEQ] Move | [LMB-drag] Rotate | [Scroll] Zoom\n"
-                                    L"[DblClick] Focus | [-/=] Depth | [Space] Reset | [N] Clip | [K] Play/Pause\n"
-                                    L"[M] Auto-Orbit | [Ctrl+Shift+3] 2D/3D | [Ctrl+O] Load | [Tab] HUD | [ESC] Quit\n"
-                                    L"[P then X/Y/Z] Pin recenter axis";
-
-                                // Chrome buttons no longer live here — they are a
-                                // separate full-width top-bar window-space layer
-                                // (see the button-bar block below). This layer is
-                                // the info panel only, toggled by Tab via drawBody.
-                                //
-                                // #837 overlay kit: rasterize + upload only when the
-                                // content changed. The panel is all live readouts, so
-                                // the hash rides a 250 ms bucket (4 Hz refresh) plus
-                                // the stable strings; the upload submits with a fence
-                                // and never waits (the old per-frame vkQueueWaitIdle
-                                // drained the frame's queued GPU work on the iGPU).
-                                static dxr::CachedLayerUploader s_hudUp;
-                                static bool s_hudUpInit = false;
-                                static bool s_hudUploadedOnce = false;
-                                if (!s_hudUpInit) {
-                                    s_hudUpInit = s_hudUp.init(vkDevice, physDevice,
-                                        queueFamilyIndex, hudWidth, hudHeight);
-                                }
-                                uint64_t hh = dxr::HashBytes(sessionText.data(),
-                                    sessionText.size() * sizeof(wchar_t));
-                                hh = dxr::HashBytes(modeText.data(), modeText.size() * sizeof(wchar_t), hh);
-                                hh = dxr::HashBytes(dispText.data(), dispText.size() * sizeof(wchar_t), hh);
-                                const uint64_t bucket = GetTickCount64() / 250;
-                                hh = dxr::HashBytes(&bucket, sizeof(bucket), hh);
-
-                                if (s_hudUpInit && s_hudUp.needsUpload(hh)) {
-                                    uint32_t hudImageIndex;
-                                    if (AcquireHudSwapchainImage(*xr, hudImageIndex)) {
-                                        uint32_t srcRowPitch = 0;
-                                        const void* pixels = RenderHudAndMap(*hud, &srcRowPitch, sessionText, modeText, perfText, dispText, eyeText,
-                                            cameraText, stereoText, helpText, {},
-                                            /*drawBody=*/true,
-                                            /*bodyAtBottom=*/true);
-                                        if (pixels) {
-                                            VkImage hudImg = (*hudSwapchainImages)[hudImageIndex].image;
-                                            if (s_hudUp.upload(graphicsQueue, hudImg, pixels,
-                                                    srcRowPitch, hudWidth * 4, hudHeight, hh)) {
-                                                s_hudUploadedOnce = true;
-                                            }
-                                            UnmapHud(*hud);
-                                        }
-                                        ReleaseHudSwapchainImage(*xr);
-                                    }
-                                }
-                                hudSubmitted = s_hudUploadedOnce;
-                            }
-                        }
-
-                    }
-                }
-
-                // ── Top button bar: ONE full-width window-space layer holding all
-                //    chrome buttons — Open + Mode packed left, Animation pinned
-                //    right, transparent center. Always submitted (decoupled from
-                //    the Tab-toggled HUD panel); the Animation pill is only added
-                //    when the model has clips. Reuses the window-space-layer
-                //    machinery (own swapchain / text renderer / staging) widened
-                //    to a bar — see runtime issue #389. ──
-                XrCompositionLayerWindowSpaceDXR barLayer = {};
-                bool barLayerReady = false;
-                // #833: chrome is hidden in transparent/punch-through mode by
-                // design (product call 2026-08-03) — the model floats clean
-                // over the live desktop; Ctrl+T back brings the buttons back.
-                // (Also sidesteps leia-plugin's WSUI-content-under-compose
-                // bug, filed separately.)
-                if (g_animBtnReady && g_hasAnimBtnSwapchain && !g_transparentBg.load()) {
-                    const float mxf = (g_windowWidth > 0)
-                        ? (float)inputSnapshot.mouseX / (float)g_windowWidth : 0.0f;
-                    const float myf = (g_windowHeight > 0)
-                        ? (float)inputSnapshot.mouseY / (float)g_windowHeight : 0.0f;
-                    const float barY = BTN_BAR_Y_FRACTION;
-                    const float barH = BtnBarHeightFraction(windowW, windowH);
-                    // Bar layer spans the full window width, so a button at
-                    // window-x-fraction xf maps straight onto bar-texture-x. Pills
-                    // fill ~70% of the bar height, vertically centered.
-                    const float pillY = (float)BTN_BAR_TEX_H * 0.15f;
-                    const float pillH = (float)BTN_BAR_TEX_H * 0.70f;
-                    auto makeBtn = [&](float xf, float wf, const std::wstring& label) {
-                        HudButton b;
-                        b.label = label;
-                        b.x = xf * (float)BTN_BAR_TEX_W;
-                        b.y = pillY;
-                        b.width = wf * (float)BTN_BAR_TEX_W;
-                        b.height = pillH;
-                        b.hovered = (mxf >= xf && mxf <= xf + wf &&
-                                     myf >= barY && myf <= barY + barH);
-                        return b;
-                    };
-                    std::vector<HudButton> barButtons;
-                    barButtons.push_back(makeBtn(OPEN_BTN_X_FRACTION, OPEN_BTN_WIDTH_FRACTION, L"Open…"));
-                    std::wstring modeLabel = L"Mode";
-                    if (xr->renderingModeCount > 0 &&
-                        xr->currentModeIndex < xr->renderingModeCount &&
-                        xr->renderingModeNames[xr->currentModeIndex]) {
-                        const char* nm = xr->renderingModeNames[xr->currentModeIndex];
-                        modeLabel = L"Mode: " + std::wstring(nm, nm + strlen(nm));
-                    }
-                    // Surface workspace mode-lock so the user knows clicking Mode
-                    // is a no-op in a locked workspace.
-                    if (xr->renderingModeCount > 0 &&
-                        xr->currentModeIndex < xr->renderingModeCount &&
-                        !xr->renderingModeIsRequestable[xr->currentModeIndex]) {
-                        modeLabel += L" [locked]";
-                    }
-                    barButtons.push_back(makeBtn(MODE_BTN_X_FRACTION, MODE_BTN_WIDTH_FRACTION, modeLabel));
-                    if (g_hasAnimations.load()) {
-                        std::wstring animLabel = L"Anim";
-                        {
-                            std::string clip; int ci, cn; float ct, cd; bool playing;
-                            std::lock_guard<std::mutex> lk(g_sceneMutex);
-                            if (g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing))
-                                animLabel = playing ? std::wstring(clip.begin(), clip.end()) : L"Paused";
-                        }
-                        barButtons.push_back(makeBtn(AnimBtnXFraction(), ANIM_BTN_WIDTH_FRACTION, animLabel));
-                    }
-
-                    // #837 overlay kit: the bar is static except for hover state
-                    // and label changes (mode/anim) — rasterize + upload only when
-                    // those change; the last-released image keeps serving the
-                    // layer. Upload submits with a fence, never waits.
-                    static dxr::CachedLayerUploader s_barUp;
-                    static bool s_barUpInit = false;
-                    static bool s_barUploadedOnce = false;
-                    if (!s_barUpInit) {
-                        s_barUpInit = s_barUp.init(vkDevice, physDevice, queueFamilyIndex,
-                            BTN_BAR_TEX_W, BTN_BAR_TEX_H);
-                    }
-                    uint64_t bh = 1469598103934665603ull;
-                    for (const HudButton& b : barButtons) {
-                        bh = dxr::HashBytes(b.label.data(), b.label.size() * sizeof(wchar_t), bh);
-                        bh = dxr::HashBytes(&b.hovered, sizeof(b.hovered), bh);
-                    }
-
-                    if (s_barUpInit && s_barUp.needsUpload(bh)) {
-                        uint32_t pitch = 0;
-                        const void* px = RenderHudAndMap(g_animBtnHud, &pitch,
-                            L"", L"", L"", L"", L"", L"", L"", L"",
-                            barButtons, /*drawBody=*/false, /*bodyAtBottom=*/true);
-                        uint32_t idx = 0;
-                        if (px && AcquireWindowSpaceImage(g_animBtnSwapchain, idx)) {
-                            if (s_barUp.upload(graphicsQueue, g_animBtnSwapImages[idx].image, px,
-                                    pitch, BTN_BAR_TEX_W * 4, BTN_BAR_TEX_H, bh)) {
-                                s_barUploadedOnce = true;
-                            } else {
-                                static bool s_warned = false;
-                                if (!s_warned) { s_warned = true; LOG_WARN("bar: kit upload FAILED"); }
-                            }
-                            UnmapHud(g_animBtnHud);
-                            ReleaseWindowSpaceImage(g_animBtnSwapchain);
-                        } else {
-                            static bool s_warned2 = false;
-                            if (!s_warned2) { s_warned2 = true; LOG_WARN("bar: px=%d acquire failed", px != nullptr); }
-                            if (px) UnmapHud(g_animBtnHud);
-                        }
-                    }
-                    {
-                        static bool s_logged = false;
-                        if (!s_logged) { s_logged = true; LOG_INFO("bar: kit init=%d uploadedOnce=%d", (int)s_barUpInit, (int)s_barUploadedOnce); }
-                    }
-
-                    if (s_barUploadedOnce) {
-                        barLayer.type = (XrStructureType)XR_TYPE_COMPOSITION_LAYER_WINDOW_SPACE_DXR;
-                        barLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-                        barLayer.subImage.swapchain = g_animBtnSwapchain.swapchain;
-                        barLayer.subImage.imageRect.offset = {0, 0};
-                        barLayer.subImage.imageRect.extent = {(int32_t)BTN_BAR_TEX_W, (int32_t)BTN_BAR_TEX_H};
-                        barLayer.subImage.imageArrayIndex = 0;
-                        barLayer.x = 0.0f;
-                        barLayer.y = BTN_BAR_Y_FRACTION;
-                        barLayer.width = 1.0f;
-                        barLayer.height = barH;
-                        barLayer.disparity = 0.0f;
-                        barLayerReady = true;
                     }
                 }
 
@@ -4661,6 +4509,9 @@ static void RenderThreadFunc(
                 // the legacy fallback it stays a window-space layer (stamped
                 // into the atlas; silhouette-clipped in transparent mode — the
                 // pre-#63 behaviour, kept for old runtimes).
+                // While the viewer chrome is up (chromeToast, set where it was
+                // drawn) the chrome draws the toast above its dock instead, and
+                // this layer stays out of the submission.
                 XrCompositionLayerWindowSpaceDXR toastLayer = {};
                 XrCompositionLayerLocal2DDXR toastLayer2D = {(XrStructureType)XR_TYPE_COMPOSITION_LAYER_LOCAL_2D_DXR};
                 bool toastLayerReady = false;       // window-space shape valid
@@ -4672,7 +4523,7 @@ static void RenderThreadFunc(
                         std::lock_guard<std::mutex> tb(g_toastBandMtx);
                         g_toastBandLive = false; // republished below while live
                     }
-                    if (g_toastReady && g_hasToastSwapchain &&
+                    if (!chromeToast && g_toastReady && g_hasToastSwapchain &&
                         g_toast.Snapshot(toastText, toastAlpha)) {
                         // #837 overlay kit: re-rasterize only when the text or the
                         // (quantized, 1/32 steps) fade alpha changes — the fade
@@ -4770,21 +4621,16 @@ static void RenderThreadFunc(
                 if (submitViewCount == 0) submitViewCount = 1;
                 if (submitViewCount > 8) submitViewCount = 8;  // matches projectionViews[8] sizing
                 if (rendered) {
-                    // Always go through the window-space-layers path so the top
-                    // button bar (an extra layer) shows. The HUD info-panel layer
-                    // is gated by `submitHud = hudSubmitted`: when the panel is
-                    // toggled off it was never rendered/acquired this frame, so we
-                    // drop it entirely (true toggle, not a transparent layer).
-                    // SOURCE_ALPHA on the projection layer: displayxr::common
-                    // defaults projectionLayerFlags to 0, so pass the bit
-                    // explicitly (the vendored copy hardcoded it; required for
-                    // the Ctrl+T transparent-background path).
-                    // Extra window-space layers, submitted in order: the top
-                    // button bar, then (legacy fallback only) the window-space
-                    // toast on top of it.
-                    XrCompositionLayerWindowSpaceDXR uiLayers[2] = {};
+                    // The window-space-layers path. The common HUD layer is never
+                    // submitted any more (submitHud = false): the Tab info panel is
+                    // the viewer chrome's (BuildViewerState). SOURCE_ALPHA on the
+                    // projection layer: displayxr::common defaults
+                    // projectionLayerFlags to 0, so pass the bit explicitly
+                    // (required for the Ctrl+T transparent-background path).
+                    // Extra window-space layers: the toast, on the legacy
+                    // (non-zones) fallback only.
+                    XrCompositionLayerWindowSpaceDXR uiLayers[1] = {};
                     uint32_t uiLayerCount = 0;
-                    if (barLayerReady) uiLayers[uiLayerCount++] = barLayer;
                     if (toastLayerReady) uiLayers[uiLayerCount++] = toastLayer;
                     // Zones frame (#63): the same XrDisplayZoneDXR instance the
                     // locate used chains on the projection layer, and the toast
@@ -4795,9 +4641,22 @@ static void RenderThreadFunc(
                     uint32_t extraLayerCount = 0;
                     if (toastLayer2DReady)
                         extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&toastLayer2D;
-                    // The in-app browser's page (laid out above), over everything, last.
-                    if (browserOn)
+                    // The in-app browser's page or the viewer chrome (laid out above),
+                    // over everything, last. On a zones frame the chrome (never the
+                    // page) goes in as a full-window Local2D layer, the flat
+                    // post-weave 2D zone: same swapchain, same image rect, the
+                    // window's client pixels as its rect. The page keeps its
+                    // window-space shape (its 3D grid shows through it).
+                    XrCompositionLayerLocal2DDXR chromeLayer2D = {(XrStructureType)XR_TYPE_COMPOSITION_LAYER_LOCAL_2D_DXR};
+                    if (browserOn && chromeDrawn && g_fwZone.available && ChromeAsLocal2D()) {
+                        chromeLayer2D.layerFlags = browserLayer.layerFlags;
+                        chromeLayer2D.subImage = browserLayer.subImage;
+                        chromeLayer2D.rect.offset = {0, 0};
+                        chromeLayer2D.rect.extent = browserLayer.subImage.imageRect.extent;
+                        extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&chromeLayer2D;
+                    } else if (browserOn) {
                         extraLayers[extraLayerCount++] = (const XrCompositionLayerBaseHeader*)&browserLayer;
+                    }
                     // #116 v2: displayxr-common v2.11.1's EndFrameWithWindowSpaceLayers
                     // gained a trailing frameEndNext param that lands straight on
                     // XrFrameEndInfo::next — build XrContentBoundsDXR here and hand it
@@ -4838,7 +4697,7 @@ static void RenderThreadFunc(
                     const bool ended = EndFrameWithWindowSpaceLayers(*xr, frameState.predictedDisplayTime, projectionViews,
                         0.0f, 0.0f, layerFracW, layerFracH, 0.0f, submitViewCount,
                         uiLayerCount ? uiLayers : nullptr, uiLayerCount,
-                        0, 0, -1, -1, /*submitHud=*/hudSubmitted,
+                        0, 0, -1, -1, /*submitHud=*/false,
                         XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
                         dxr::FullWindowZoneSubmitChain(g_fwZone),
                         extraLayerCount ? extraLayers : nullptr, extraLayerCount,
@@ -5395,59 +5254,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         }
     }
 
-    // ── Top button-bar window-space layer resources ──────────────────────────
-    // Own swapchain + text renderer + staging + cmd pool for the full-width top
-    // button bar (Open + Mode + Animation in one layer). Reuses the
-    // g_animBtnSwapchain / g_animBtn* slots (named before the buttons were
-    // unified into a bar). Only when window-space layers are available.
-    if (hudOk && xr.hasHudSwapchain) {
-        if (InitializeHudRenderer(g_animBtnHud, BTN_BAR_TEX_W, BTN_BAR_TEX_H, BTN_BAR_FONT_BASE) &&
-            CreateWindowSpaceSwapchain(xr, g_animBtnSwapchain, BTN_BAR_TEX_W, BTN_BAR_TEX_H)) {
-            g_hasAnimBtnSwapchain = true;
-            uint32_t c = g_animBtnSwapchain.imageCount;
-            g_animBtnSwapImages.resize(c, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
-            xrEnumerateSwapchainImages(g_animBtnSwapchain.swapchain, c, &c,
-                (XrSwapchainImageBaseHeader*)g_animBtnSwapImages.data());
-
-            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bi.size = (VkDeviceSize)BTN_BAR_TEX_W * BTN_BAR_TEX_H * 4;
-            bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            bool ok = vkCreateBuffer(vkDevice, &bi, nullptr, &g_animBtnStaging) == VK_SUCCESS;
-            if (ok) {
-                VkMemoryRequirements mr; vkGetBufferMemoryRequirements(vkDevice, g_animBtnStaging, &mr);
-                VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(physDevice, &mp);
-                uint32_t mt = UINT32_MAX;
-                for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
-                    if ((mr.memoryTypeBits & (1u << i)) &&
-                        (mp.memoryTypes[i].propertyFlags &
-                         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) { mt = i; break; }
-                if (mt != UINT32_MAX) {
-                    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-                    ai.allocationSize = mr.size; ai.memoryTypeIndex = mt;
-                    vkAllocateMemory(vkDevice, &ai, nullptr, &g_animBtnStagingMem);
-                    vkBindBufferMemory(vkDevice, g_animBtnStaging, g_animBtnStagingMem, 0);
-                    vkMapMemory(vkDevice, g_animBtnStagingMem, 0, bi.size, 0, &g_animBtnStagingMapped);
-                } else ok = false;
-            }
-            if (ok) {
-                VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-                pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-                pci.queueFamilyIndex = queueFamilyIndex;
-                ok = vkCreateCommandPool(vkDevice, &pci, nullptr, &g_animBtnCmdPool) == VK_SUCCESS;
-            }
-            g_animBtnReady = ok;
-            LOG_INFO("Animation-button layer resources %s", ok ? "created" : "FAILED");
-        } else {
-            LOG_WARN("Animation-button layer init failed — button will not show");
-        }
-    }
-
     // ── Toast window-space layer resources ───────────────────────────────────
-    // Same shape as the button bar above (own swapchain + text renderer +
-    // staging + cmd pool), sized to the chip. Failure is non-fatal: without it
-    // the toast simply doesn't draw and the HUD's Recenter line still reports.
+    // Own swapchain + text renderer + staging + cmd pool, sized to the chip: the
+    // toast whenever the viewer chrome is not drawing it. Failure is non-fatal:
+    // without it that toast simply doesn't draw.
     if (hudOk && xr.hasHudSwapchain) {
         if (InitializeHudRenderer(g_toastHud, TOAST_TEX_W, TOAST_TEX_H, TOAST_FONT_BASE) &&
             CreateWindowSpaceSwapchain(xr, g_toastSwapchain, TOAST_TEX_W, TOAST_TEX_H)) {
@@ -5552,7 +5362,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // The in-app model browser (non-fatal: without it Open is today's dialog).
     // Made on its first show, at the window's size, on the render thread; lists
     // on its own thread. DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it
-    // at start (captures).
+    // at start, =model never. While it is hidden the same HUD draws the viewer
+    // chrome (BuildViewerState).
     {
         char browserEnv[16] = {};
         GetEnvironmentVariableA("DXR_MODELVIEWER_BROWSER", browserEnv, sizeof(browserEnv));
@@ -5579,7 +5390,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             };
             bi.async = true;
             bi.places = &g_places;
-            if (mvbrowser::hud_init(bi) && strcmp(browserEnv, "open") == 0) mvbrowser::request_show();
+            // The Library is the home screen: a standalone launch that named no model
+            // (no path, no --src) opens on it, with the bundled sample loaded behind it
+            // so Back shows a model at once. DXR_MODELVIEWER_BROWSER=open always opens
+            // on it, =model never (captures); a deterministic capture never does.
+            const bool namedModel = !cliModelPath.empty() || g_launch.srcKind == dxr::LaunchSrcKind::Url;
+            const bool home = browserEnv[0] != '\0'
+                                  ? strcmp(browserEnv, "open") == 0
+                                  : IsStandaloneSession(&xr) && !namedModel && !DeterministicCaptureRequested();
+            if (mvbrowser::hud_init(bi) && home) mvbrowser::request_show();
         }
     }
 
@@ -5620,24 +5439,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (hudStagingMemory != VK_NULL_HANDLE) vkFreeMemory(vkDevice, hudStagingMemory, nullptr);
     if (hudOk) CleanupHudRenderer(hudRenderer);
 
-    // Animation-button layer resources.
-    if (g_animBtnCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice, g_animBtnCmdPool, nullptr);
-    if (g_animBtnStaging != VK_NULL_HANDLE) {
-        if (g_animBtnStagingMapped) vkUnmapMemory(vkDevice, g_animBtnStagingMem);
-        vkDestroyBuffer(vkDevice, g_animBtnStaging, nullptr);
-    }
-    if (g_animBtnStagingMem != VK_NULL_HANDLE) vkFreeMemory(vkDevice, g_animBtnStagingMem, nullptr);
-    if (g_animBtnReady) CleanupHudRenderer(g_animBtnHud);
-
-    // App-owned animation-button swapchain: destroy before CleanupOpenXR tears
-    // the session down (used to live in the vendored XrSessionManager cleanup).
-    if (g_animBtnSwapchain.swapchain != XR_NULL_HANDLE) {
-        xrDestroySwapchain(g_animBtnSwapchain.swapchain);
-        g_animBtnSwapchain.swapchain = XR_NULL_HANDLE;
-        g_hasAnimBtnSwapchain = false;
-    }
-
-    // Toast layer resources (same teardown order as the button bar above).
+    // Toast layer resources.
     if (g_toastCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(vkDevice, g_toastCmdPool, nullptr);
     if (g_toastStaging != VK_NULL_HANDLE) {
         if (g_toastStagingMapped) vkUnmapMemory(vkDevice, g_toastStagingMem);

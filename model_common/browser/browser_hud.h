@@ -43,10 +43,12 @@
 
 #include "model_provider.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace mvbrowser {
 
@@ -63,9 +65,12 @@ struct HudInit {
 	// is made on the first show at render()'s size.
 	uint32_t width = 0, height = 0;
 	bool touch = false;
-	// HUD pixels per design unit (ui/UiScale.h): Android's density / 240 (touch), the
+	// HUD pixels per design unit (dxr_ui/ui_scale.h): Android's density / 240 (touch), the
 	// window's display scale on desktop. 0 = 1.
 	float ui_scale = 0.0f;
+	// HUD pixels per dp for the viewer chrome (displayxr::ui): Android's density / 160,
+	// the backing / DPI scale on desktop. 0 = derive it from ui_scale (x 1.5 on touch).
+	float px_per_dp = 0.0f;
 	// The content: the models' bytes, the list, and whether to list on a worker thread.
 	std::shared_ptr<ModelIo> io;
 	Catalog catalog;
@@ -134,6 +139,90 @@ bool render_grid_3d(VkImage image, VkFormat format, uint32_t atlas_width, uint32
 // a mode.
 void update_mode_borrow(uint32_t active, int32_t flat, int32_t mode3d,
                         const std::function<void(uint32_t mode)> &request);
+
+
+// ── The viewer chrome (displayxr::ui) ──────────────────────────────────────
+// While the browser page is not showing, render() draws the viewer's own chrome into the
+// same HUD: the top bar (Back to Library, the model's title, Open, Help, More), the dock
+// (2D | 3D, play / pause, the clip picker, auto-rotate, reset, lighting), More (see-
+// through, lighting, exposure, tone, info, help) and the shortcuts sheet. In see-through
+// nothing is drawn: the window is the model alone. The leg describes its state each frame and services
+// the presses; the chrome itself holds no viewer state.
+
+struct ViewerState {
+	std::string title;              // the model's name; empty: "Model Viewer"
+	bool library = true;            // the top bar's way back to the Library (standalone only)
+	bool touch = false;             // finger-sized targets, bottom sheets, no tooltips
+	bool mac_keys = false;          // name keys the macOS way (Control+Shift+3, Cmd+T)
+	// 2D / 3D
+	bool have3D = false;            // the display has a 3D mode (false: no switch)
+	bool is3D = false;              // the mode in force
+	bool mode_locked = false;       // a workspace controller owns the mode: the switch shows disabled
+	bool mode_busy = false;         // the app's dxr::ModeSwitch is gliding
+	// Animation
+	bool has_animations = false;
+	bool playing = false;
+	std::vector<std::string> clips;         // names (two or more: the clip picker shows)
+	std::vector<std::string> clip_details;  // per clip, e.g. "2.4 s"
+	int clip = -1;
+	bool auto_rotate = false;
+	// Background
+	bool see_through_available = false;
+	bool see_through = false;
+	// Look
+	std::string lighting;           // the lighting mode in force ("Studio")
+	std::string exposure;           // "+0.25 EV"; empty: no exposure row
+	std::string tone;               // the tone curve; empty: no tone row
+	// Info (Tab)
+	bool info = false;
+	std::vector<std::string> info_lines;
+	// A transient message, drawn by the kit (legs that draw their own pass empty).
+	std::string toast;
+	float toast_alpha = 0.0f;
+	// Safe-area insets, HUD pixels (left, top, right, bottom): status / navigation bars and
+	// cutouts on Android, 0 on desktop.
+	float insets[4] = {0, 0, 0, 0};
+	bool visible = true;            // false: draw nothing this frame (Tab hides everything)
+};
+
+enum class ViewerAction {
+	Back,          // back to the Library
+	Open,          // Open (the Library standalone, else the file dialog)
+	Mode2D,        // the switch asked for 2D (raise the app's 2D request, mode_keys.h)
+	Mode3D,        // ... for 3D
+	PlayPause,
+	Clip,          // option = the clip index
+	AutoRotate,
+	Reset,
+	Lighting,      // cycle the lighting mode (L)
+	SeeThrough,    // toggle the see-through background (Ctrl+T)
+	ExposureDown,
+	ExposureUp,
+	Tone,          // cycle the tone curve (G)
+	Info,          // toggle the info panel (Tab)
+};
+struct ViewerPress {
+	ViewerAction action;
+	int option = -1;
+};
+
+// render() with the viewer chrome: when the page shows, it draws the page (the chrome is
+// hidden); otherwise, with `viewer` set, the chrome. `presses` receives what was pressed
+// this frame. Returns true when `layer` was filled (submit it last).
+bool render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height, float ui_scale,
+            const ViewerState *viewer, std::vector<ViewerPress> *presses);
+
+// Any thread: does a pointer-down at HUD pixel (x, y) belong to the chrome (the last frame
+// drawn)? True: send the press to the chrome (pointer_* / push_touch), not to the model.
+bool chrome_hit(float x, float y);
+// Any thread: the chrome's interactive rects (HUD pixels, x y w h), e.g. for click-through.
+std::vector<std::array<float, 4>> chrome_rects();
+// Any thread: user input happened (in 3D the chrome fades after 4 s without any).
+void chrome_poke();
+// Any thread: Esc / Back: close the chrome's open sheet. True when one was open.
+bool chrome_escape();
+// Any thread: F1 / ?: toggle the shortcuts sheet.
+void chrome_toggle_help();
 
 // The runtime rejected the layer: stop showing it this session (Open falls back to the
 // caller's dialog).

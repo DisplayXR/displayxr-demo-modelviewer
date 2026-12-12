@@ -1702,6 +1702,70 @@ static bool g_pickerFolder = false;  // the open dialog picks a folder for the b
 // in EndFrame); while it shows, the panel is asked for its 2D mode and handed
 // back its previous one on close, and the window's mouse and keys go to it.
 static mvbrowser::DesktopPlaces g_places;
+
+// ── The viewer chrome (displayxr::ui via browser_hud.h) ────────────────────
+// The top bar, the dock, More, the shortcuts sheet, the info panel and the toast:
+// one HUD layer, drawn by model_common/browser/browser_hud.cpp while the Library
+// page is hidden. This leg had no on-window controls before (keys only).
+static bool g_chromeCapture = false;     // a left press started on the chrome
+static std::string g_toastText;          // the toast (the chrome draws it)
+static double g_toastUntilSec = 0.0;
+static std::vector<std::string> g_infoLines;
+static double ChromeNowSec() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static void ShowToast(const std::string& text) {
+    g_toastText = text;
+    g_toastUntilSec = ChromeNowSec() + 1.6;
+}
+static float ToastAlpha() {
+    const double left = g_toastUntilSec - ChromeNowSec();
+    if (g_toastText.empty() || left <= 0.0) return 0.0f;
+    return left >= 0.25 ? 1.0f : (float)(left / 0.25);
+}
+
+// The chrome's share of a window event while the Library page is hidden; true =
+// consumed (the model never sees it).
+static bool ChromeWindowEvent(const DxrWindowEvent& ev) {
+    switch (ev.type) {
+    case DxrWindowEvent::Type::KeyDown:
+        mvbrowser::chrome_poke();
+        if (ev.keysym == XK_F1 || ev.keysym == XK_question) {
+            mvbrowser::chrome_toggle_help();
+            return true;
+        }
+        if (ev.keysym == XK_Escape && mvbrowser::chrome_escape()) return true;
+        return false;
+    case DxrWindowEvent::Type::Motion:
+        mvbrowser::pointer_move((float)ev.x, (float)ev.y);  // hover: tooltips, auto-hide
+        mvbrowser::chrome_poke();
+        return g_chromeCapture;
+    case DxrWindowEvent::Type::ButtonDown:
+        mvbrowser::chrome_poke();
+        if (ev.window_drag || ev.button != 1) return false;
+        if (!mvbrowser::chrome_hit((float)ev.x, (float)ev.y)) return false;
+        g_chromeCapture = true;
+        mvbrowser::pointer_move((float)ev.x, (float)ev.y);
+        mvbrowser::pointer_button(0, true);
+        return true;
+    case DxrWindowEvent::Type::ButtonUp:
+        if (ev.button != 1 || !g_chromeCapture) return false;
+        g_chromeCapture = false;
+        mvbrowser::pointer_move((float)ev.x, (float)ev.y);
+        mvbrowser::pointer_button(0, false);
+        return true;
+    case DxrWindowEvent::Type::Scroll:
+        mvbrowser::chrome_poke();
+        if (!mvbrowser::chrome_hit((float)ev.x, (float)ev.y)) return false;
+        mvbrowser::pointer_wheel((float)ev.scroll_steps);
+        return true;
+    case DxrWindowEvent::Type::PointerLeave:
+        mvbrowser::pointer_leave();
+        return false;
+    default:
+        return false;
+    }
+}
 static bool g_openRequested = false;  // Ctrl+O, serviced in the main loop (it needs the session)
 
 static void StartFilePicker(bool folder = false) {
@@ -2193,6 +2257,7 @@ static bool HandleModeKey(const DxrWindowEvent& ev) {
 
 static void HandleWindowEvent(const DxrWindowEvent& ev) {
     if (mvbrowser::showing() && BrowserWindowEvent(ev)) return;
+    if (!mvbrowser::showing() && ChromeWindowEvent(ev)) return;
     switch (ev.type) {
 
     case DxrWindowEvent::Type::KeyDown: {
@@ -2289,6 +2354,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
                              g_modelRenderer.lightingModeName(),
                              g_modelRenderer.environmentName().c_str(),
                              g_modelRenderer.exposureEV(), g_modelRenderer.toneCurveName());
+                    ShowToast(std::string("Lighting  ") + g_modelRenderer.lightingModeName());
                 }
                 break;
 
@@ -2614,6 +2680,113 @@ static void SignalHandler(int) { g_running = false; }
 // main
 // ============================================================================
 
+// ── The viewer chrome's state and presses (model_common/browser/browser_hud.h) ──
+static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hudW, float hudH) {
+    mvbrowser::ViewerState v;
+    v.title = g_loadedFileName;
+    v.library = IsStandaloneSession(xr) && mvbrowser::available();
+    bool any3D = false, requestable3D = false;
+    for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+        if (!xr.renderingModeDisplay3D[i]) continue;
+        any3D = true;
+        if (xr.renderingModeIsRequestable[i]) requestable3D = true;
+    }
+    v.have3D = any3D;
+    v.mode_locked = !requestable3D;
+    v.is3D = xr.currentRenderingMode < xr.renderingModeCount && xr.renderingModeDisplay3D[xr.currentRenderingMode];
+    v.mode_busy = g_modeSwitch.active();
+    v.has_animations = g_modelRenderer.hasAnimations();
+    v.playing = v.has_animations && !g_modelRenderer.isPaused();
+    for (int i = 0; i < g_modelRenderer.animationCount(); i++) {
+        std::string name;
+        float dur = 0.0f;
+        if (!g_modelRenderer.getAnimationInfo(i, name, dur)) continue;
+        char d[32];
+        snprintf(d, sizeof(d), "%.1f s", dur);
+        v.clips.push_back(name.empty() ? "Clip " + std::to_string(i + 1) : name);
+        v.clip_details.push_back(d);
+    }
+    v.clip = g_modelRenderer.activeAnimation();
+    v.auto_rotate = g_input.animateEnabled;
+    v.see_through_available = g_transparentCapable;
+    v.see_through = g_transparentBg;
+    v.lighting = g_modelRenderer.lightingModeName();
+    char ev[32];
+    snprintf(ev, sizeof(ev), "%+.2f EV", g_modelRenderer.exposureEV());
+    v.exposure = ev;
+    v.tone = g_modelRenderer.toneCurveName();
+    v.info = g_input.hudVisible;
+    if (g_input.hudVisible) {
+        g_infoLines.clear();
+        char line[256];
+        g_infoLines.push_back(g_modelRenderer.hasModel() ? "Model: " + g_loadedFileName : "No model loaded (Ctrl+O)");
+        const uint32_t m = xr.currentRenderingMode;
+        snprintf(line, sizeof(line), "Mode: %u of %u (%s)", m, xr.renderingModeCount, v.is3D ? "3D" : "2D");
+        g_infoLines.push_back(line);
+        snprintf(line, sizeof(line), "Lighting: %s  EV %+.2f  Tone: %s", g_modelRenderer.lightingModeName(),
+                 g_modelRenderer.exposureEV(), g_modelRenderer.toneCurveName());
+        g_infoLines.push_back(line);
+        snprintf(line, sizeof(line), "Depth/IPD: %.0f%%  Zoom: %.2fx", g_input.viewParams.ipdFactor * 100.0f,
+                 g_input.viewParams.scaleFactor);
+        g_infoLines.push_back(line);
+        snprintf(line, sizeof(line), "Window: %ux%u  Display: %.3f x %.3f m", (unsigned)hudW, (unsigned)hudH,
+                 xr.displayWidthM, xr.displayHeightM);
+        g_infoLines.push_back(line);
+        v.info_lines = g_infoLines;
+    }
+    v.toast = g_toastText;
+    v.toast_alpha = ToastAlpha();
+    return v;
+}
+
+static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPress& p) {
+    MarkUserInput(g_input);
+    switch (p.action) {
+    case mvbrowser::ViewerAction::Back:
+        if (!mvbrowser::request_show()) StartFilePicker();
+        break;
+    case mvbrowser::ViewerAction::Open: StartFilePicker(); break;
+    case mvbrowser::ViewerAction::Mode2D:
+    case mvbrowser::ViewerAction::Mode3D: {
+        // The request Ctrl+Shift+2 / +1 raise, through the dxr::ModeSwitch glide.
+        const bool want3D = p.action == mvbrowser::ViewerAction::Mode3D;
+        for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+            if (xr.renderingModeIsRequestable[i] && xr.renderingModeDisplay3D[i] == want3D) {
+                g_input.absoluteRenderingModeRequested = (int32_t)i;
+                break;
+            }
+        }
+        break;
+    }
+    case mvbrowser::ViewerAction::PlayPause: g_input.playPauseRequested = true; break;
+    case mvbrowser::ViewerAction::Clip:
+        if (p.option >= 0 && p.option < g_modelRenderer.animationCount()) {
+            g_modelRenderer.setActiveAnimation(p.option);
+            if (g_modelRenderer.isPaused()) g_modelRenderer.togglePaused();
+        }
+        break;
+    case mvbrowser::ViewerAction::AutoRotate: g_input.animateToggleRequested = true; break;
+    case mvbrowser::ViewerAction::Reset: g_input.resetViewRequested = true; break;
+    case mvbrowser::ViewerAction::Lighting:
+        g_modelRenderer.cycleLightingMode();
+        LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
+        ShowToast(std::string("Lighting  ") + g_modelRenderer.lightingModeName());
+        break;
+    case mvbrowser::ViewerAction::SeeThrough: g_input.transparentBgToggleRequested = true; break;
+    case mvbrowser::ViewerAction::ExposureDown:
+    case mvbrowser::ViewerAction::ExposureUp:
+        g_modelRenderer.setExposureEV(g_modelRenderer.exposureEV() +
+                                      (p.action == mvbrowser::ViewerAction::ExposureUp ? 0.25f : -0.25f));
+        LOG_INFO("Exposure: %+.2f EV", g_modelRenderer.exposureEV());
+        break;
+    case mvbrowser::ViewerAction::Tone:
+        g_modelRenderer.cycleToneCurve();
+        LOG_INFO("Tone curve: %s", g_modelRenderer.toneCurveName());
+        break;
+    case mvbrowser::ViewerAction::Info: g_input.hudVisible = !g_input.hudVisible; break;
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -2858,7 +3031,7 @@ int main(int argc, char** argv) {
 
     // The in-app model browser (non-fatal: without it Ctrl+O is the zenity
     // dialog). Made on its first show, at the window's size; lists on its own
-    // thread. DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start.
+    // thread. DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start, =model never.
     const char* browserEnv = getenv("DXR_MODELVIEWER_BROWSER");
     if (!xr.hasAppWindow) {
         LOG_INFO("In-app browser off: no app window (hosted)");
@@ -2879,8 +3052,14 @@ int main(int argc, char** argv) {
         };
         bi.async = true;
         bi.places = &g_places;
-        if (mvbrowser::hud_init(bi) && browserEnv != nullptr && strcmp(browserEnv, "open") == 0)
-            mvbrowser::request_show();
+        // The Library is the home screen: a standalone launch that named no model (no
+        // path, no --src) opens on it, with the bundled sample loaded behind it so Back
+        // shows a model at once. DXR_MODELVIEWER_BROWSER=open always opens on it, =model
+        // never (captures).
+        const bool namedModel = !cliModelPath.empty() || !g_launchSrcUrl.empty();
+        const bool home = browserEnv != nullptr ? strcmp(browserEnv, "open") == 0
+                                                : IsStandaloneSession(xr) && !namedModel;
+        if (mvbrowser::hud_init(bi) && home) mvbrowser::request_show();
     }
     bool browserHeldCursor = false;  // the browser parked the depth cursor off the canvas
 
@@ -3076,7 +3255,10 @@ int main(int argc, char** argv) {
             uint32_t bw = 0, bh = 0;
             g_window.current_size(&bw, &bh);
             if (bw == 0 || bh == 0) { bw = g_windowW; bh = g_windowH; }
-            browserOn = mvbrowser::render(&browserLayer, bw, bh, s_uiScale);
+            const mvbrowser::ViewerState viewer = BuildViewerState(xr, (float)bw, (float)bh);
+            std::vector<mvbrowser::ViewerPress> presses;
+            browserOn = mvbrowser::render(&browserLayer, bw, bh, s_uiScale, &viewer, &presses);
+            for (const mvbrowser::ViewerPress& press : presses) HandleViewerPress(xr, press);
         }
 
         if (frameState.shouldRender) {

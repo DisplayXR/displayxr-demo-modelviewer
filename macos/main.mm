@@ -47,6 +47,7 @@
 #include <array>
 #include <cstdlib>   // getenv (deterministic-capture switch)
 #include <chrono>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -603,57 +604,14 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
 }
 
 // ============================================================================
-// HUD overlay (simple NSView with CoreText)
+// Viewer chrome (displayxr::ui, drawn by model_common/browser/browser_hud.cpp)
 // ============================================================================
-
-@interface HudOverlayView : NSView
-@property (nonatomic, strong) NSString *hudText;
-@end
-
-@implementation HudOverlayView
-
-- (BOOL)isFlipped { return YES; }
-
-- (void)drawRect:(NSRect)dirtyRect {
-    if (!_hudText) return;
-    // No backdrop fill — the enclosing NSVisualEffectView provides frosted
-    // vibrancy that auto-adapts to whatever is behind the window.
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular],
-        NSForegroundColorAttributeName: [NSColor labelColor]
-    };
-    NSRect textRect = NSInsetRect(self.bounds, 10, 8);
-    [_hudText drawInRect:textRect withAttributes:attrs];
-}
-
-@end
-
-static HudOverlayView   *g_hudView = nil;      // text view
-static NSVisualEffectView *g_hudBackdrop = nil;  // frosted wrapper sized to hudView
-
-// ============================================================================
-// Top-bar overlay (Open / Auto-Orbit / Mode buttons)
-// ============================================================================
-
-static NSView   *g_topBar = nil;
-static NSButton *g_openButton = nil;
-static NSButton *g_modeButton = nil;
-static NSButton *g_animButton = nil;   // right-justified clip button; hidden w/o clips
-static NSView   *g_animButtonBackdrop = nil;
-
-// Translucent dark background view used behind the top bar.
-@interface TopBarBackdropView : NSView
-@end
-@implementation TopBarBackdropView
-- (BOOL)isFlipped { return NO; }
-- (void)drawRect:(NSRect)r {
-    [[NSColor colorWithCalibratedWhite:0.0 alpha:0.55] set];
-    NSRectFill(self.bounds);
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.08] set];
-    NSRect hr = NSMakeRect(0, 0, self.bounds.size.width, 1);
-    NSRectFill(hr);
-}
-@end
+// The top bar, the dock, More, the shortcuts sheet, the info panel (Tab) and the toast are
+// one ImGui HUD layer submitted with the frame -- no AppKit views over the CAMetalLayer
+// (which made WindowServer composite the Metal layer, and could resample the weave).
+static std::vector<std::string> g_infoLines;  // the info panel (Tab), rebuilt twice a second
+static bool g_chromeCapture = false;          // a left press started on the chrome: it owns the drag
+static void ShowToast(const char *fmt, ...);   // below: the chrome draws it
 
 // ── In-app model browser (model_common/browser/) ──────────────────────────
 // Standalone (no workspace controller), Ctrl+O and the Open button show the
@@ -807,13 +765,31 @@ static void OpenLoadDialog() {
 - (BOOL)acceptsFirstResponder { return YES; }
 // The browser's tiles answer the click that also brings the window forward; the
 // model view keeps AppKit's default (that click only activates, so it never spins).
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return mvbrowser::showing(); }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    if (mvbrowser::showing()) return YES;
+    float x = 0, y = 0;
+    BrowserPointFromView(self, [event locationInWindow], x, y);
+    return mvbrowser::chrome_hit(x, y) ? YES : NO;  // a chrome button answers the activating click
+}
 
 - (void)mouseDown:(NSEvent *)event {
+    mvbrowser::chrome_poke();
     if (mvbrowser::showing()) {
         BrowserPointerFromEvent(self, event);
         mvbrowser::pointer_button(0, true);
         return;
+    }
+    {
+        // The viewer chrome: a press on it (or anywhere while a sheet is open) is the
+        // chrome's, with its drag and release; never an orbit.
+        float x = 0, y = 0;
+        BrowserPointFromView(self, [event locationInWindow], x, y);
+        if (mvbrowser::chrome_hit(x, y)) {
+            g_chromeCapture = true;
+            mvbrowser::pointer_move(x, y);
+            mvbrowser::pointer_button(0, true);
+            return;
+        }
     }
     MarkUserInput(g_input);
     // A press on the model catches a coasting spin or a reset glide.
@@ -828,7 +804,8 @@ static void OpenLoadDialog() {
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-    if (mvbrowser::showing()) {
+    mvbrowser::chrome_poke();
+    if (mvbrowser::showing() || g_chromeCapture) {
         BrowserPointerFromEvent(self, event);
         return;
     }
@@ -852,7 +829,8 @@ static void OpenLoadDialog() {
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    if (mvbrowser::showing()) {
+    if (mvbrowser::showing() || g_chromeCapture) {
+        g_chromeCapture = false;
         BrowserPointerFromEvent(self, event);
         mvbrowser::pointer_button(0, false);
         g_orbitMotion.cancelDrag();
@@ -933,7 +911,10 @@ static bool AppOwnsRmbWindowMove(NSWindow *w) {
 }
 
 - (void)scrollWheel:(NSEvent *)event {
-    if (mvbrowser::showing()) {
+    mvbrowser::chrome_poke();
+    float sx = 0, sy = 0;
+    BrowserPointFromView(self, [event locationInWindow], sx, sy);
+    if (mvbrowser::showing() || mvbrowser::chrome_hit(sx, sy)) {
         // Wheel notches; a trackpad's precise deltas are points (about 90 a notch).
         const CGFloat dy = [event scrollingDeltaY];
         mvbrowser::pointer_wheel((float)([event hasPreciseScrollingDeltas] ? dy / 90.0 : dy));
@@ -1035,11 +1016,23 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         return;
     }
     MarkUserInput(g_input);
+    mvbrowser::chrome_poke();
     // The 2D/3D keys first, before every bare key (mode_keys.h).
     if (HandleModeKey(event)) return;
+    // F1 (kVK_F1) or ? : the shortcuts sheet.
+    if ([event keyCode] == 0x7A) {
+        mvbrowser::chrome_toggle_help();
+        return;
+    }
     NSString *chars = [event charactersIgnoringModifiers];
     if ([chars length] == 0) return;
     unichar ch = [chars characterAtIndex:0];
+    if (ch == '?' || (ch == '/' && ([event modifierFlags] & NSEventModifierFlagShift))) {
+        mvbrowser::chrome_toggle_help();
+        return;
+    }
+    // Esc closes an open sheet first; with none open it quits, as before.
+    if (ch == 27 && mvbrowser::chrome_escape()) return;
     // Ctrl+O = open a model. Literal Ctrl (NOT Cmd) on every platform — uniform
     // with the Win/Linux demos AND the mediaplayer (SDL SDL_KMOD_CTRL). Strict:
     // Ctrl must be held. (Was bare L — retired for the uniform chord.)
@@ -1125,6 +1118,11 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
             g_modelRenderer.cycleToneCurve();
             LOG_INFO("Tone curve: %s", g_modelRenderer.toneCurveName());
             break;
+        case 'l': case 'L':   // cycle the lighting mode (the other legs' L)
+            g_modelRenderer.cycleLightingMode();
+            LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
+            ShowToast("Lighting  %s", g_modelRenderer.lightingModeName());
+            break;
         case '\t':
             g_input.hudVisible = !g_input.hudVisible;
             break;
@@ -1197,11 +1195,10 @@ static void ToggleSignalHandler(int sig) {
 }
 
 // ---------------------------------------------------------------------------
-// Toast — a transient confirmation chip, bottom-centre (the Windows leg's
-// dxr::ToastState, as an AppKit view: the macOS HUD is AppKit already).
+// Toast — a transient confirmation chip above the dock (the Windows leg's
+// dxr::ToastState), drawn by the viewer chrome.
 // ---------------------------------------------------------------------------
-static NSVisualEffectView *g_toastBackdrop = nil;
-static NSTextField *g_toastLabel = nil;
+static std::string g_toastText;
 static double g_toastUntilSec = 0.0;
 
 static void ShowToast(const char *fmt, ...) {
@@ -1210,23 +1207,18 @@ static void ShowToast(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    if (g_toastBackdrop == nil || g_toastLabel == nil || g_metalView == nil) return;
-    [g_toastLabel setStringValue:[NSString stringWithUTF8String:buf]];
-    [g_toastLabel sizeToFit];
-    const NSSize ts = g_toastLabel.frame.size;
-    const CGFloat padX = 18.0, padY = 10.0;
-    const NSSize vs = g_metalView.bounds.size;
-    const CGFloat w = ceil(ts.width + 2 * padX), h = ceil(ts.height + 2 * padY);
-    [g_toastBackdrop setFrame:NSMakeRect(floor((vs.width - w) * 0.5), floor(vs.height * 0.10), w, h)];
-    [g_toastLabel setFrameOrigin:NSMakePoint(padX, padY)];
-    [g_toastBackdrop setHidden:mvbrowser::showing() ? YES : NO];
+    g_toastText = buf;
     g_toastUntilSec = NowSec() + 1.6;
 }
 
-static void UpdateToast() {
-    if (g_toastBackdrop != nil && !g_toastBackdrop.hidden && NowSec() >= g_toastUntilSec)
-        [g_toastBackdrop setHidden:YES];
+// The toast's opacity now: 1, fading out over its last 0.25 s.
+static float ToastAlpha() {
+    const double left = g_toastUntilSec - NowSec();
+    if (g_toastText.empty() || left <= 0.0) return 0.0f;
+    return left >= 0.25 ? 1.0f : (float)(left / 0.25);
 }
+
+static void UpdateToast() {}
 
 static bool CreateMacOSWindow(uint32_t width, uint32_t height,
                               int32_t screenLeft, int32_t screenTop) {
@@ -1299,157 +1291,11 @@ static bool CreateMacOSWindow(uint32_t width, uint32_t height,
     // Accept drag-and-drop of .glb / .gltf files
     [g_metalView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 
-    // Add HUD overlay — frosted backdrop + text view inside
-    NSRect hudFrame = NSMakeRect(8, 8, 320, 520);
-    g_hudBackdrop = [[NSVisualEffectView alloc] initWithFrame:hudFrame];
-    [g_hudBackdrop setMaterial:NSVisualEffectMaterialHUDWindow];
-    [g_hudBackdrop setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
-    [g_hudBackdrop setState:NSVisualEffectStateActive];
-    [g_hudBackdrop setWantsLayer:YES];
-    g_hudBackdrop.layer.cornerRadius = 8.0;
-    g_hudBackdrop.layer.masksToBounds = YES;
-    [g_metalView addSubview:g_hudBackdrop];
-
-    g_hudView = [[HudOverlayView alloc] initWithFrame:g_hudBackdrop.bounds];
-    [g_hudView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [g_hudBackdrop addSubview:g_hudView];
-
-    // --- Top bar (Open / Mode) — transparent so the buttons sit directly
-    // over the rendered content (no frosted panel hiding the top of the scene).
-    const CGFloat barH = 48.0;
-    NSRect barFrame = NSMakeRect(0, height - barH, width, barH);
-    NSView *topBar = [[NSView alloc] initWithFrame:barFrame];
-    [topBar setWantsLayer:YES];
-    [[topBar layer] setBackgroundColor:[[NSColor clearColor] CGColor]];
-    [topBar setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-    g_topBar = topBar;
-    [g_metalView addSubview:g_topBar];
-
-    const CGFloat btnH = 32.0, btnY = (barH - btnH) * 0.5f;
-    const CGFloat gap = 10.0;
-    CGFloat x = 12.0;
-    CGFloat openW = 96.0, modeW = 220.0;
-
-    // Helper: wrap a button in a glassy NSVisualEffectView backdrop matching
-    // the HUD's HUDWindow material so the controls have the same look.
-    NSView * (^makeGlassyButton)(NSRect, NSString*, SEL, NSButton **) =
-        ^NSView *(NSRect frame, NSString *title, SEL act, NSButton **outBtn) {
-        NSVisualEffectView *bd = [[NSVisualEffectView alloc] initWithFrame:frame];
-        [bd setMaterial:NSVisualEffectMaterialHUDWindow];
-        [bd setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
-        [bd setState:NSVisualEffectStateActive];
-        [bd setWantsLayer:YES];
-        bd.layer.cornerRadius = 6.0;
-        bd.layer.masksToBounds = YES;
-        NSButton *b = [[NSButton alloc] initWithFrame:bd.bounds];
-        [b setTitle:title];
-        [b setBezelStyle:NSBezelStyleInline];
-        [b setBordered:NO];
-        [b setTarget:nil];
-        [b setAction:act];
-        [b setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        [bd addSubview:b];
-        if (outBtn) *outBtn = b;
-        return bd;
-    };
-
-    NSView *openBd = makeGlassyButton(NSMakeRect(x, btnY, openW, btnH),
-                                       @"Open…", @selector(openButtonClicked:),
-                                       &g_openButton);
-    [g_topBar addSubview:openBd];
-    x += openW + gap;
-
-    NSView *modeBd = makeGlassyButton(NSMakeRect(x, btnY, modeW, btnH),
-                                       @"Mode: —", @selector(modeButtonClicked:),
-                                       &g_modeButton);
-    [g_topBar addSubview:modeBd];
-
-    // Animation button — right-justified (pinned to the right edge via
-    // NSViewMinXMargin so it stays put on resize). Hidden until a model with
-    // clips loads (see UpdateTopBarButtonTitles). Click = next clip (N-key).
-    const CGFloat animW = 160.0;
-    NSView *animBd = makeGlassyButton(NSMakeRect(width - animW - 12.0, btnY, animW, btnH),
-                                       @"", @selector(animationButtonClicked:),
-                                       &g_animButton);
-    [animBd setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
-    [animBd setHidden:YES];
-    g_animButtonBackdrop = animBd;
-    [g_topBar addSubview:animBd];
-
-    // Toast chip (hidden until ShowToast).
-    g_toastBackdrop = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
-    [g_toastBackdrop setMaterial:NSVisualEffectMaterialHUDWindow];
-    [g_toastBackdrop setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
-    [g_toastBackdrop setState:NSVisualEffectStateActive];
-    [g_toastBackdrop setWantsLayer:YES];
-    g_toastBackdrop.layer.cornerRadius = 10.0;
-    g_toastBackdrop.layer.masksToBounds = YES;
-    [g_toastBackdrop setHidden:YES];
-    g_toastLabel = [NSTextField labelWithString:@""];
-    [g_toastLabel setFont:[NSFont systemFontOfSize:15 weight:NSFontWeightSemibold]];
-    [g_toastLabel setTextColor:[NSColor labelColor]];
-    [g_toastBackdrop addSubview:g_toastLabel];
-    [g_metalView addSubview:g_toastBackdrop];
-
-    // A/B knob (diagnostic): DISPLAYXR_MV_OVERLAYS=0 removes every AppKit view
-    // stacked over the CAMetalLayer (frosted HUD + top-bar NSVisualEffectViews).
-    // Overlapping AppKit/vibrancy views make WindowServer composite the Metal
-    // layer instead of presenting it directly, which can resample a lenticular
-    // weave. Controls stay on the keyboard.
-    {
-        const char *ov = getenv("DISPLAYXR_MV_OVERLAYS");
-        if (ov != nullptr && strcmp(ov, "0") == 0) {
-            [g_hudBackdrop removeFromSuperview];
-            [g_topBar removeFromSuperview];
-            g_hudBackdrop = nil;
-            g_hudView = nil;
-            g_topBar = nil;
-            g_openButton = nil;
-            g_modeButton = nil;
-            g_animButton = nil;
-            g_animButtonBackdrop = nil;
-            [g_toastBackdrop removeFromSuperview];
-            g_toastBackdrop = nil;
-            g_toastLabel = nil;
-            LOG_INFO("DISPLAYXR_MV_OVERLAYS=0: HUD and top bar removed (nothing over the Metal layer)");
-        }
-    }
-
     [NSApp activateIgnoringOtherApps:YES];
     LOG_INFO("macOS window created (%ux%u)", width, height);
     return true;
 }
 
-// Button action handlers (added as category on NSApplication)
-@interface NSApplication (TopBarActions)
-- (void)openButtonClicked:(id)sender;
-- (void)modeButtonClicked:(id)sender;
-- (void)animationButtonClicked:(id)sender;
-@end
-
-@implementation NSApplication (TopBarActions)
-- (void)openButtonClicked:(id)sender {
-    (void)sender;
-    MarkUserInput(g_input);
-    g_input.loadRequested = true;
-}
-- (void)modeButtonClicked:(id)sender {
-    (void)sender;
-    MarkUserInput(g_input);
-    if (g_input.renderingModeCount > 0) {
-        g_input.currentRenderingMode = (g_input.currentRenderingMode + 1) % g_input.renderingModeCount;
-    }
-    g_input.renderingModeChangeRequested = true;
-}
-- (void)animationButtonClicked:(id)sender {
-    (void)sender;
-    MarkUserInput(g_input);
-    g_input.cycleClipRequested = true;   // next clip (N-key equivalent)
-}
-@end
-
-// NOTE: UpdateTopBarButtonTitles() body lives after the AppXrSession struct
-// definition further below, since it accesses its members.
 
 static void PumpMacOSEvents() {
     @autoreleasepool {
@@ -1524,7 +1370,6 @@ static void ApplyTransparentWindowState() {
     // both (the toast is unioned into its click region). A hidden view is also
     // out of UpdateClickThrough's chrome hit-test, so the bar's area passes
     // clicks through like any other transparent surround.
-    if (g_topBar != nil) [g_topBar setHidden:(g_transparentBg || mvbrowser::showing()) ? YES : NO];
     [g_window setHasShadow:g_transparentBg ? NO : YES];
     if (!g_transparentBg && g_ignoringMouse) {
         [g_window setIgnoresMouseEvents:NO];
@@ -1556,8 +1401,9 @@ static void UpdateClickThrough() {
             // the header bar in". The transparent top-bar container itself
             // does not count.
             const NSPoint inWin = [g_window convertPointFromScreen:p];
-            NSView *hv = [g_metalView hitTest:[g_metalView.superview convertPoint:inWin fromView:nil]];
-            const bool overChrome = hv != nil && hv != g_metalView && hv != g_topBar;
+            float hx = 0, hy = 0;
+            BrowserPointFromView(g_metalView, inWin, hx, hy);
+            const bool overChrome = mvbrowser::chrome_hit(hx, hy);
             bool hit = false;
             const float u = (float)((p.x - content.origin.x) / content.size.width);
             const float v = 1.0f - (float)((p.y - content.origin.y) / content.size.height);
@@ -1704,49 +1550,10 @@ struct AppXrSession {
 // animation-tool registration. Set in main() right after CreateSession.
 static AppXrSession* g_xrForMcp = nullptr;
 
-static void UpdateTopBarButtonTitles(AppXrSession& xr) {
-    if (g_modeButton) {
-        const char *name = "Unknown";
-        if (xr.renderingModeCount > 0 &&
-            g_input.currentRenderingMode < xr.renderingModeCount &&
-            xr.renderingModeNames[g_input.currentRenderingMode][0] != '\0') {
-            name = xr.renderingModeNames[g_input.currentRenderingMode];
-        }
-        [g_modeButton setTitle:[NSString stringWithFormat:@"Mode: %s", name]];
-    }
-}
-
-// Refresh the right-justified animation button: shown only when the model has
-// clips; label = current clip name, or "Paused". Called on load + N/K events.
-// xr-free so the load hook (ApplyAutoFitForLoadedScene) can call it.
-static void UpdateAnimButton() {
-    if (!g_animButton || !g_animButtonBackdrop) return;
-    std::string clip; int ci, cn; float ct, cd; bool playing;
-    if (g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing)) {
-        [g_animButtonBackdrop setHidden:mvbrowser::showing() ? YES : NO];
-        [g_animButton setTitle:playing ? [NSString stringWithUTF8String:clip.c_str()] : @"Paused"];
-    } else {
-        [g_animButtonBackdrop setHidden:YES];
-    }
-}
-
-// The browser opened or closed: hide the AppKit chrome over it, or bring it back
-// (the HUD returns on its next refresh). Main thread, once a frame.
-static void SyncBrowserChrome() {
-    static bool s_shown = false;
-    const bool shown = mvbrowser::showing();
-    if (shown == s_shown) return;
-    s_shown = shown;
-    if (g_topBar != nil) [g_topBar setHidden:(g_transparentBg || shown) ? YES : NO];
-    if (shown) {
-        if (g_hudBackdrop != nil) [g_hudBackdrop setHidden:YES];
-        if (g_animButtonBackdrop != nil) [g_animButtonBackdrop setHidden:YES];
-        if (g_toastBackdrop != nil) [g_toastBackdrop setHidden:YES];
-    } else {
-        UpdateAnimButton();
-        g_hudUpdateTimer = 1.0f;  // refresh the HUD on the next frame
-    }
-}
+// The viewer chrome reads the mode and the clips every frame (BuildViewerState): nothing
+// to refresh on a change any more. Kept as no-ops for the call sites.
+static void UpdateTopBarButtonTitles(AppXrSession& xr) { (void)xr; }
+static void UpdateAnimButton() {}
 
 // ★ XR_DXR_mcp_tools late registration (#22): the animation tools exist only
 // while a model with clips is loaded; they are unregistered when the model is
@@ -3091,6 +2898,106 @@ static void TryAutoLoadBundledScene() {
 // Main
 // ============================================================================
 
+// ── The viewer chrome's state and presses (model_common/browser/browser_hud.h) ──
+
+static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hudW, float hudH) {
+    mvbrowser::ViewerState v;
+    v.title = g_loadedFileName;
+    v.library = IsStandaloneSession(xr) && mvbrowser::available();
+    v.mac_keys = true;
+    bool any3D = false, requestable3D = false;
+    for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+        if (!xr.renderingModeDisplay3D[i]) continue;
+        any3D = true;
+        if (xr.renderingModeIsRequestable[i]) requestable3D = true;
+    }
+    v.have3D = any3D;
+    v.mode_locked = !requestable3D;  // a workspace controller owns the mode
+    v.is3D = xr.renderingModeCount > 0 && g_input.currentRenderingMode < xr.renderingModeCount &&
+             xr.renderingModeDisplay3D[g_input.currentRenderingMode];
+    v.mode_busy = g_modeSwitch.active();
+    v.has_animations = g_modelRenderer.hasAnimations();
+    v.playing = v.has_animations && !g_modelRenderer.isPaused();
+    for (int i = 0; i < g_modelRenderer.animationCount(); i++) {
+        std::string name;
+        float dur = 0.0f;
+        if (!g_modelRenderer.getAnimationInfo(i, name, dur)) continue;
+        char d[32];
+        snprintf(d, sizeof(d), "%.1f s", dur);
+        v.clips.push_back(name.empty() ? "Clip " + std::to_string(i + 1) : name);
+        v.clip_details.push_back(d);
+    }
+    v.clip = g_modelRenderer.activeAnimation();
+    v.auto_rotate = g_input.animateEnabled;
+    v.see_through_available = g_transparentCapable;
+    v.see_through = g_transparentBg;
+    v.lighting = g_modelRenderer.lightingModeName();
+    char ev[32];
+    snprintf(ev, sizeof(ev), "%+.2f EV", g_modelRenderer.exposureEV());
+    v.exposure = ev;
+    v.tone = g_modelRenderer.toneCurveName();
+    v.info = g_input.hudVisible;
+    v.info_lines = g_infoLines;
+    v.toast = g_toastText;
+    v.toast_alpha = ToastAlpha();
+    return v;
+}
+
+static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPress& p) {
+    MarkUserInput(g_input);
+    switch (p.action) {
+    case mvbrowser::ViewerAction::Back:
+        if (!mvbrowser::request_show()) OpenLoadDialog();
+        break;
+    case mvbrowser::ViewerAction::Open:
+        // Standalone the Library has "Other files..."; Open goes to the files directly.
+        OpenLoadDialog();
+        break;
+    case mvbrowser::ViewerAction::Mode2D:
+    case mvbrowser::ViewerAction::Mode3D: {
+        // The same request Control+Shift+2 / +1 raise, so the dxr::ModeSwitch glide runs.
+        const bool want3D = p.action == mvbrowser::ViewerAction::Mode3D;
+        for (uint32_t i = 0; i < xr.renderingModeCount; i++) {
+            if (xr.renderingModeIsRequestable[i] && xr.renderingModeDisplay3D[i] == want3D) {
+                g_input.currentRenderingMode = i;
+                g_input.renderingModeChangeRequested = true;
+                break;
+            }
+        }
+        break;
+    }
+    case mvbrowser::ViewerAction::PlayPause: g_input.playPauseRequested = true; break;
+    case mvbrowser::ViewerAction::Clip:
+        if (p.option >= 0 && p.option < g_modelRenderer.animationCount()) {
+            g_modelRenderer.setActiveAnimation(p.option);
+            if (g_modelRenderer.isPaused()) g_modelRenderer.togglePaused();
+        }
+        break;
+    case mvbrowser::ViewerAction::AutoRotate: g_input.animateToggleRequested = true; break;
+    case mvbrowser::ViewerAction::Reset: g_input.resetViewRequested = true; break;
+    case mvbrowser::ViewerAction::Lighting:
+        g_modelRenderer.cycleLightingMode();
+        LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
+        ShowToast("Lighting  %s", g_modelRenderer.lightingModeName());
+        break;
+    case mvbrowser::ViewerAction::SeeThrough: g_input.transparentBgToggleRequested = true; break;
+    case mvbrowser::ViewerAction::ExposureDown:
+    case mvbrowser::ViewerAction::ExposureUp:
+        g_modelRenderer.setExposureEV(g_modelRenderer.exposureEV() +
+                                      (p.action == mvbrowser::ViewerAction::ExposureUp ? 0.25f : -0.25f));
+        LOG_INFO("Exposure: %+.2f EV", g_modelRenderer.exposureEV());
+        break;
+    case mvbrowser::ViewerAction::Tone:
+        g_modelRenderer.cycleToneCurve();
+        LOG_INFO("Tone curve: %s", g_modelRenderer.toneCurveName());
+        break;
+    case mvbrowser::ViewerAction::Info:
+        g_input.hudVisible = !g_input.hudVisible;
+        g_hudUpdateTimer = 1.0f;  // rebuild the lines this frame
+        break;
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -3177,6 +3084,12 @@ int main(int argc, char** argv) {
 
     // Step 2: Create macOS window at the panel's desktop position
     g_windowW = 1280; g_windowH = 720;
+    // DXR_MODELVIEWER_WINDOW=<w>x<h> (points): the window's starting size, for layout
+    // sweeps of the viewer chrome (the window still resizes freely afterwards).
+    if (const char* ws = getenv("DXR_MODELVIEWER_WINDOW")) {
+        unsigned w = 0, h = 0;
+        if (sscanf(ws, "%ux%u", &w, &h) == 2 && w >= 200 && h >= 150) { g_windowW = w; g_windowH = h; }
+    }
     if (!CreateMacOSWindow(g_windowW, g_windowH,
                            xr.displayScreenLeft, xr.displayScreenTop)) {
         LOG_ERROR("Failed to create macOS window");
@@ -3352,7 +3265,7 @@ int main(int argc, char** argv) {
 
     // The in-app model browser (non-fatal: without it Open is the NSOpenPanel).
     // Made on its first show, at the window's size; lists on its own thread.
-    // DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start (captures).
+    // DXR_MODELVIEWER_BROWSER=0 turns it off; =open shows it at start, =model never.
     const char* browserEnv = getenv("DXR_MODELVIEWER_BROWSER");
     if (browserEnv != nullptr && browserEnv[0] == '0') {
         LOG_INFO("In-app browser off (DXR_MODELVIEWER_BROWSER=0)");
@@ -3371,8 +3284,15 @@ int main(int argc, char** argv) {
         };
         bi.async = true;
         bi.places = &g_places;
-        if (mvbrowser::hud_init(bi) && browserEnv != nullptr && strcmp(browserEnv, "open") == 0)
-            mvbrowser::request_show();
+        // The Library is the home screen: a standalone launch with no model named (no
+        // argument, no DXR_MODELVIEWER_MODEL) opens on it; the bundled sample still loads
+        // behind it, so Back shows a model at once. DXR_MODELVIEWER_BROWSER=model opens on
+        // the model instead (captures), =open on the Library whatever was named.
+        const bool namedModel = !g_launchModelPath.empty() || (getenv("DXR_MODELVIEWER_MODEL") != nullptr &&
+                                                              getenv("DXR_MODELVIEWER_MODEL")[0] != '\0');
+        const bool home = browserEnv != nullptr ? strcmp(browserEnv, "open") == 0
+                                                : (IsStandaloneSession(xr) && !namedModel && !DeterministicCaptureRequested());
+        if (mvbrowser::hud_init(bi) && home) mvbrowser::request_show();
     }
 
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -3441,20 +3361,26 @@ int main(int argc, char** argv) {
                 g_input.currentRenderingMode = mode;
                 g_input.renderingModeChangeRequested = true;
             });
-            SyncBrowserChrome();
-            if (mvbrowser::showing()) {
-                // Hover: the pointer is polled (the view has no tracking area), and
-                // handed on only when it moved, so it never undoes a click's position.
+            {
+                // Hover, for the page and the viewer chrome (tooltips, auto-hide): the
+                // pointer is polled (the view has no tracking area), and handed on only
+                // when it moved, so it never undoes a click's position.
                 static float s_lastX = -1.0f, s_lastY = -1.0f;
                 static bool s_lastIn = false;
                 float bx = 0, by = 0;
-                const bool in = g_window != nil &&
+                const bool in = g_window != nil && [g_window isKeyWindow] &&
                                 BrowserPointFromView(g_metalView, [g_window mouseLocationOutsideOfEventStream], bx, by);
-                if (in && (!s_lastIn || bx != s_lastX || by != s_lastY)) mvbrowser::pointer_move(bx, by);
-                else if (!in && s_lastIn) mvbrowser::pointer_leave();
+                if (in && (!s_lastIn || bx != s_lastX || by != s_lastY)) {
+                    mvbrowser::pointer_move(bx, by);
+                    mvbrowser::chrome_poke();
+                } else if (!in && s_lastIn) {
+                    mvbrowser::pointer_leave();
+                }
                 s_lastIn = in;
                 s_lastX = bx;
                 s_lastY = by;
+            }
+            if (mvbrowser::showing()) {
                 cursor.setPointerUV(-1.0f, -1.0f);  // off the canvas: the OS cursor, no depth cursor
                 browserHeldCursor = true;
             } else if (browserHeldCursor) {
@@ -3623,13 +3549,17 @@ int main(int argc, char** argv) {
                 // pixel size; its UI scale is the backing scale factor). Laid out
                 // BEFORE the projection: its 3D grid is drawn there, in place of the
                 // model (mvbrowser::render_grid_3d below).
+                // The same HUD carries the viewer chrome while the page is hidden.
                 XrCompositionLayerWindowSpaceDXR browserLayer = {};
                 bool browserOn = false;
                 if (g_metalView != nil && g_window != nil) {
                     const CGFloat bs = g_window.backingScaleFactor > 0 ? g_window.backingScaleFactor : 1.0;
                     const NSSize vs = g_metalView.bounds.size;
-                    browserOn = mvbrowser::render(&browserLayer, (uint32_t)lround(vs.width * bs),
-                                                  (uint32_t)lround(vs.height * bs), (float)bs);
+                    const uint32_t hw = (uint32_t)lround(vs.width * bs), hh = (uint32_t)lround(vs.height * bs);
+                    const mvbrowser::ViewerState viewer = BuildViewerState(xr, (float)hw, (float)hh);
+                    std::vector<mvbrowser::ViewerPress> presses;
+                    browserOn = mvbrowser::render(&browserLayer, hw, hh, (float)bs, &viewer, &presses);
+                    for (const mvbrowser::ViewerPress &press : presses) HandleViewerPress(xr, press);
                 }
 
                 if (frameState.shouldRender) {
@@ -4358,7 +4288,7 @@ int main(int argc, char** argv) {
         if (g_hudUpdateTimer >= 0.5f) {
             g_hudUpdateTimer = 0.0f;
             @autoreleasepool {
-                if (g_input.hudVisible && g_hudView != nil) {
+                if (g_input.hudVisible) {
                     double fps = (g_avgFrameTime > 0) ? 1.0 / g_avgFrameTime : 0;
                     NSString *sceneInfo = g_modelRenderer.hasModel()
                         ? [NSString stringWithFormat:@"Model: %s", g_loadedFileName.c_str()]
@@ -4415,13 +4345,7 @@ int main(int argc, char** argv) {
                         "Display: %.3f x %.3f m\n"
                         "%@"
                         "Vdisplay: (%.2f, %.2f, %.2f)\n"
-                        "%@"
-                        "\nWASDEQ=Move  LMB-drag=Rotate  Scroll=Zoom\n"
-                        "DblClick=Focus  -/= Depth  Space=Reset  N=Clip  K=Play/Pause\n"
-                        "M=Auto-Orbit  Ctrl+Shift+3=2D/3D  Ctrl+O=Load  [/]=Exposure  G=Tone\n"
-                        "Ctrl/Cmd+T=Transparent\n"
-                        "Pinch+drag=Rotate  2-hand pinch: spread=Zoom twist=Roll\n"
-                        "Tab=HUD  ESC=Quit",
+                        "%@",
                         xr.systemName, (int)xr.sessionState,
                         (xr.renderingModeCount > 0 && xr.renderingModeNames[g_input.currentRenderingMode][0] != '\0') ? xr.renderingModeNames[g_input.currentRenderingMode] : "Unknown",
                         (xr.renderingModeCount > 0 ? (xr.renderingModeDisplay3D[g_input.currentRenderingMode] ? "3D" : "2D") : "3D"),
@@ -4438,38 +4362,18 @@ int main(int argc, char** argv) {
                         eyesStr,
                         g_input.cameraPosX, g_input.cameraPosY, g_input.cameraPosZ,
                         handsStr];
-                    g_hudView.hudText = text;
-                    // Auto-size the frosted backdrop to fit the text; inner view auto-resizes.
-                    NSDictionary *attrs = @{
-                        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]
-                    };
-                    NSRect textBounds = [text boundingRectWithSize:NSMakeSize(420, CGFLOAT_MAX)
-                                         options:NSStringDrawingUsesLineFragmentOrigin
-                                         attributes:attrs];
-                    CGFloat pad = 20.0;
-                    NSRect hudFrame = NSMakeRect(8, 8,
-                        ceilf(textBounds.size.width + pad),
-                        ceilf(textBounds.size.height + pad));
-                    [g_hudBackdrop setFrame:hudFrame];
-                    [g_hudView setNeedsDisplay:YES];
-                    [g_hudBackdrop setHidden:mvbrowser::showing() ? YES : NO];
-                } else if (g_hudView != nil && NowSec() < g_handHintUntilSec) {
-                    // First hand detection: a transient hint in the HUD chip,
-                    // even with the full HUD hidden.
-                    NSString *hint = @"Hands detected\n"
-                                      "Pinch + drag  =  rotate\n"
-                                      "Two-hand pinch:  spread = zoom,  twist = roll,  drag = rotate";
-                    g_hudView.hudText = hint;
-                    NSDictionary *attrs = @{
-                        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]
-                    };
-                    NSRect tb = [hint boundingRectWithSize:NSMakeSize(420, CGFLOAT_MAX)
-                                 options:NSStringDrawingUsesLineFragmentOrigin attributes:attrs];
-                    [g_hudBackdrop setFrame:NSMakeRect(8, 8, ceilf(tb.size.width + 20.0), ceilf(tb.size.height + 20.0))];
-                    [g_hudView setNeedsDisplay:YES];
-                    [g_hudBackdrop setHidden:mvbrowser::showing() ? YES : NO];
-                } else if (g_hudBackdrop != nil) {
-                    [g_hudBackdrop setHidden:YES];
+                    // The info panel (the viewer chrome draws it top left); the keys are in
+                    // the shortcuts sheet (F1) now.
+                    g_infoLines.clear();
+                    std::stringstream lines([text UTF8String]);
+                    for (std::string line; std::getline(lines, line);)
+                        if (!line.empty()) g_infoLines.push_back(line);
+                } else if (NowSec() < g_handHintUntilSec) {
+                    // First hand detection: a transient hint, even with the info panel off.
+                    g_infoLines = {"Hands detected", "Pinch + drag  =  rotate",
+                                   "Two-hand pinch:  spread = zoom,  twist = roll,  drag = rotate"};
+                } else {
+                    g_infoLines.clear();
                 }
             }
         }
