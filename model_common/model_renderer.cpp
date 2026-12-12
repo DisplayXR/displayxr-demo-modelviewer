@@ -2036,8 +2036,10 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     // For animated models, replace the bind-pose AABB with the swept animated
     // bounds (correct height/center for the auto-fit). Needs primitives_/nodes_/
     // animations_/skins_ (set above) plus the still-intact CPU verts + indices.
-    recomputeAnimatedBounds(md.vertices, md.indices);
+    // Surface stats FIRST: they need only the bind placement, and the clip
+    // sweep below measures the turn radius about their pivot.
     computeSurfaceStats(md.vertices, md.indices);
+    recomputeAnimatedBounds(md.vertices, md.indices);
     computeBackdropPalette(md.vertices, md.indices, md.textures);
 
     // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
@@ -2217,36 +2219,132 @@ bool ModelRenderer::getRobustSceneBounds(float, float,
     return true;
 }
 
-// Robust framing input (#192): every primitive's triangles, placed through its
-// baked modelMatrix (bind pose; skinned primitives use theirs, which is the bind
-// placement), sampled uniformly by area by the shared dxr::RobustFrameSampler —
-// the same sampling the web SDK's addModel runs, so the two frame alike.
+namespace {
+glm::mat4 nodeLocal(const ModelNode& n);  // defined with the animation code below
+}  // namespace
+
+// Robust framing input (#192): every primitive's triangles, placed exactly
+// where the renderer draws them at the bind pose, sampled uniformly by area by
+// the shared dxr::RobustFrameSampler — the same sampling the web SDK's addModel
+// runs, so the two frame alike.
+//
+// Placement matches pbr.vert + updateAnimation, NOT the primitive's
+// modelMatrix, for skinned primitives: glTF ignores a skinned mesh node's own
+// transform (the joint matrices place the vertex), and an exporter's armature
+// often carries one. Blender's FBX/Y-up conversion puts a 90 deg X rotation on
+// the armature, which is what made Tree Cascade (PR #222) frame lopsided:
+// placed through the node it swapped y and z for the 58% of its surface that
+// is skinned, putting the pivot 6.4 units behind the real surface median and
+// inflating the fit depth from 14.8 to 24.8. So a skinned primitive is placed
+// by the rest-pose joint matrices (nodeWorld x inverseBind) when a clip will
+// animate it, and as raw POSITION when nothing animates it (the identity
+// joint buffer finalizeModel leaves in place).
 void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
                                         const std::vector<uint32_t>& indices) {
     robustFrame_ = dxr::RobustFrame{};
+    turnRValid_ = false;
+    turnR99_ = turnRMax_ = 0.0f;
     if (verts.empty() || indices.size() < 3 || primitives_.empty()) return;
+
+    // Skinned primitives, pre-placed: positions for the primitive's own vertex
+    // range, and its indices rebased onto that range.
+    struct Placed { std::vector<float> pos; std::vector<uint32_t> idx; };
+    std::vector<Placed> placed(primitives_.size());
+    {
+        const bool animated = activeAnim_ >= 0 && activeAnim_ < (int)animations_.size();
+        std::vector<glm::mat4> jm;
+        if (animated && !skins_.empty() && !nodes_.empty()) {
+            std::vector<glm::mat4> world(nodes_.size(), glm::mat4(1.0f));
+            std::vector<int> stack;
+            for (int root : rootNodes_) {
+                stack.clear();
+                stack.push_back(root);
+                while (!stack.empty()) {
+                    const int idx = stack.back(); stack.pop_back();
+                    if (idx < 0 || idx >= (int)nodes_.size()) continue;
+                    const ModelNode& n = nodes_[idx];
+                    const glm::mat4 pw = (n.parent >= 0 && n.parent < (int)nodes_.size()) ? world[n.parent] : glm::mat4(1.0f);
+                    world[idx] = pw * nodeLocal(n);
+                    for (int c : n.children) stack.push_back(c);
+                }
+            }
+            for (const ModelSkin& sk : skins_)
+                for (size_t j = 0; j < sk.joints.size(); ++j) {
+                    const int node = sk.joints[j];
+                    const glm::mat4 nw = (node >= 0 && node < (int)nodes_.size()) ? world[node] : glm::mat4(1.0f);
+                    jm.push_back(nw * glm::make_mat4(&sk.inverseBind[j * 16]));
+                }
+        }
+        for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+            const ModelPrimitive& p = primitives_[pi];
+            if (p.skin < 0 || p.firstIndex >= indices.size()) continue;
+            if ((size_t)p.firstVertex + p.vertexCount > verts.size()) continue;
+            Placed& out = placed[pi];
+            out.pos.resize((size_t)p.vertexCount * 3);
+            for (uint32_t v = 0; v < p.vertexCount; ++v) {
+                const ModelVertex& mv = verts[p.firstVertex + v];
+                glm::vec4 q(mv.pos[0], mv.pos[1], mv.pos[2], 1.0f);
+                if (!jm.empty()) {
+                    glm::mat4 m(0.0f);
+                    for (int k = 0; k < 4; ++k) {
+                        const size_t j = (size_t)p.jointBase + mv.joints0[k];
+                        if (mv.weights0[k] != 0.0f && j < jm.size()) m += mv.weights0[k] * jm[j];
+                    }
+                    q = m * q;
+                }
+                out.pos[(size_t)v * 3 + 0] = q.x;
+                out.pos[(size_t)v * 3 + 1] = q.y;
+                out.pos[(size_t)v * 3 + 2] = q.z;
+            }
+            const size_t count = std::min<size_t>(p.indexCount, indices.size() - p.firstIndex);
+            out.idx.resize(count);
+            for (size_t ii = 0; ii < count; ++ii) {
+                const uint32_t gv = indices[p.firstIndex + ii];
+                // Out-of-range -> past the end, which addTriangles skips.
+                out.idx[ii] = (gv >= p.firstVertex && gv - p.firstVertex < p.vertexCount) ? gv - p.firstVertex : p.vertexCount;
+            }
+        }
+    }
+    // One primitive's triangles as (positions, stride, vertex count, indices,
+    // index count, transform or nullptr).
+    struct View { const float* pos; size_t stride, vcount; const uint32_t* idx; size_t n; const float* m; };
+    auto viewOf = [&](size_t pi, View& v) -> bool {
+        const ModelPrimitive& p = primitives_[pi];
+        if (p.firstIndex >= indices.size()) return false;
+        if (p.skin >= 0) {
+            const Placed& pl = placed[pi];
+            if (pl.idx.empty()) return false;
+            v = View{pl.pos.data(), 3 * sizeof(float), (size_t)p.vertexCount, pl.idx.data(), pl.idx.size(), nullptr};
+        } else {
+            v = View{verts[0].pos, sizeof(ModelVertex), verts.size(), indices.data() + p.firstIndex,
+                     std::min<size_t>(p.indexCount, indices.size() - p.firstIndex), p.modelMatrix};
+        }
+        return true;
+    };
+    auto placeVertex = [](const View& v, uint32_t i, float out[3]) {
+        const float* q = reinterpret_cast<const float*>(reinterpret_cast<const unsigned char*>(v.pos) + (size_t)i * v.stride);
+        if (!v.m) { out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; return; }
+        for (int r = 0; r < 3; ++r) out[r] = v.m[r] * q[0] + v.m[4 + r] * q[1] + v.m[8 + r] * q[2] + v.m[12 + r];
+    };
+
     dxr::RobustFrameSampler sampler;
-    for (const ModelPrimitive& p : primitives_) {
-        if (p.firstIndex >= indices.size()) continue;
-        const size_t count = std::min<size_t>(p.indexCount, indices.size() - p.firstIndex);
-        sampler.addTriangles(verts[0].pos, sizeof(ModelVertex), verts.size(),
-                             indices.data() + p.firstIndex, count, p.modelMatrix);
+    for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+        View v;
+        if (viewOf(pi, v)) sampler.addTriangles(v.pos, v.stride, v.vcount, v.idx, v.n, v.m);
     }
     // EXPERIMENTAL (read only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): an area-weighted point set (16,384 points, fixed seed).
     protoPts_.clear();
     {
         struct T { float a[3], b[3], c[3]; };
         std::vector<T> tris; std::vector<double> cum; double total = 0.0;
-        for (const ModelPrimitive& p : primitives_) {
-            if (p.firstIndex >= indices.size()) continue;
-            const size_t count = std::min<size_t>(p.indexCount, indices.size() - p.firstIndex);
-            const float* m = p.modelMatrix;
-            for (size_t ii = 0; ii + 2 < count; ii += 3) {
-                T t; const uint32_t id[3] = {indices[p.firstIndex + ii], indices[p.firstIndex + ii + 1], indices[p.firstIndex + ii + 2]};
-                if (id[0] >= verts.size() || id[1] >= verts.size() || id[2] >= verts.size()) continue;
+        for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+            View pv;
+            if (!viewOf(pi, pv)) continue;
+            for (size_t ii = 0; ii + 2 < pv.n; ii += 3) {
+                T t; const uint32_t id[3] = {pv.idx[ii], pv.idx[ii + 1], pv.idx[ii + 2]};
+                if (id[0] >= pv.vcount || id[1] >= pv.vcount || id[2] >= pv.vcount) continue;
                 float* dst[3] = {t.a, t.b, t.c};
-                for (int v = 0; v < 3; ++v) { const float* q = verts[id[v]].pos;
-                    for (int r = 0; r < 3; ++r) dst[v][r] = m[r] * q[0] + m[4 + r] * q[1] + m[8 + r] * q[2] + m[12 + r]; }
+                for (int v = 0; v < 3; ++v) placeVertex(pv, id[v], dst[v]);
                 const float e1[3] = {t.b[0]-t.a[0], t.b[1]-t.a[1], t.b[2]-t.a[2]}, e2[3] = {t.c[0]-t.a[0], t.c[1]-t.a[1], t.c[2]-t.a[2]};
                 const float cx = e1[1]*e2[2]-e1[2]*e2[1], cy = e1[2]*e2[0]-e1[0]*e2[2], cz = e1[0]*e2[1]-e1[1]*e2[0];
                 const double area = 0.5 * std::sqrt((double)cx*cx + (double)cy*cy + (double)cz*cz);
@@ -2272,6 +2370,45 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
             "p75z=%.3f p01=(%.3f, %.3f, %.3f) p99=(%.3f, %.3f, %.3f)\n",
             dxr::kRobustFrameSamples, sampler.triangleCount(), f.median[0], f.median[1], f.median[2],
             f.zdpDepth, f.p01[0], f.p01[1], f.p01[2], f.p99[0], f.p99[1], f.p99[2]);
+
+    // Turn radii about the pivot's vertical axis (common/model_fit.h, the
+    // portrait rule): r99 = the area-weighted 99th percentile of the surface's
+    // horizontal distance from the pivot (the protoPts_ sample), rMax = the
+    // farthest vertex. An animated model's rMax is re-measured over its clip by
+    // recomputeAnimatedBounds, which runs next.
+    {
+        const float px = f.pivot[0], pz = f.pivot[2];
+        std::vector<float> r;
+        r.reserve(protoPts_.size() / 3);
+        for (size_t i = 0; i + 2 < protoPts_.size(); i += 3)
+            r.push_back(std::hypot(protoPts_[i] - px, protoPts_[i + 2] - pz));
+        float rMax = 0.0f;
+        for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+            View pv;
+            if (!viewOf(pi, pv)) continue;
+            for (size_t ii = 0; ii < pv.n; ++ii) {
+                if (pv.idx[ii] >= pv.vcount) continue;
+                float q[3];
+                placeVertex(pv, pv.idx[ii], q);
+                rMax = std::max(rMax, std::hypot(q[0] - px, q[2] - pz));
+            }
+        }
+        if (!r.empty() && std::isfinite(rMax)) {
+            const size_t k = std::min(r.size() - 1, (size_t)(0.99f * (float)(r.size() - 1) + 0.5f));
+            std::nth_element(r.begin(), r.begin() + (std::ptrdiff_t)k, r.end());
+            turnR99_ = r[k];
+            turnRMax_ = std::max(rMax, turnR99_);
+            turnRValid_ = true;
+            MV_LOG("turn radii about the pivot: r99=%.3f rMax=%.3f (bind pose)\n", turnR99_, turnRMax_);
+        }
+    }
+}
+
+bool ModelRenderer::getTurnRadii(float* outR99, float* outRMax) const {
+    if (!turnRValid_ || !robustFrame_.valid) return false;
+    if (outR99) *outR99 = turnR99_;
+    if (outRMax) *outRMax = turnRMax_;
+    return true;
 }
 
 bool ModelRenderer::getCenteringFrame(float fill, float outPivot[3], float outFitExtent[3],
@@ -3090,6 +3227,12 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
 
     bool has = false;
     glm::vec3 mn(0.0f), mx(0.0f);
+    // The farthest any vertex gets from the pivot's vertical axis over the
+    // clip (computeSurfaceStats measured the bind pose; the clip replaces it,
+    // as the swept box replaces the bind box).
+    const bool sweepR = turnRValid_ && robustFrame_.valid;
+    const float pivX = robustFrame_.pivot[0], pivZ = robustFrame_.pivot[2];
+    float rMaxClip = 0.0f;
     glm::dvec3 centroidSum(0.0);   // mean joint position summed over all samples
     uint32_t centroidCount = 0;    // (for the anchor visual-centre correction)
     for (int si = 0; si < N; ++si) {
@@ -3183,8 +3326,13 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
                 }
                 if (!has) { mn = mx = glm::vec3(wp); has = true; }
                 else { mn = glm::min(mn, glm::vec3(wp)); mx = glm::max(mx, glm::vec3(wp)); }
+                if (sweepR) rMaxClip = std::max(rMaxClip, std::hypot(wp.x - pivX, wp.z - pivZ));
             }
         }
+    }
+    if (has && sweepR && std::isfinite(rMaxClip) && rMaxClip > 0.0f) {
+        turnRMax_ = std::max(rMaxClip, turnR99_);
+        MV_LOG("turn radii about the pivot: r99=%.3f rMax=%.3f (swept over the clip)\n", turnR99_, turnRMax_);
     }
     if (has) {
         bboxMin_[0]=mn.x; bboxMin_[1]=mn.y; bboxMin_[2]=mn.z;

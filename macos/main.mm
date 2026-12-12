@@ -2872,6 +2872,7 @@ static void ApplyAutoFitForLoadedScene() {
     float center[3], extent[3];
     // Scene AABB (getRobustSceneBounds returns the full box despite its name):
     // the box centre/extent (FULL sizes) the centring rule below starts from.
+    bool robustCentring = false;
     if (g_modelRenderer.getRobustSceneBounds(0.05f, 0.95f, center, extent)) {
         // Robust centring (#192, the default; common/model_fit.h): area-weighted
         // median pivot, 75th-percentile screen plane, 1st-99th percentile extents
@@ -2887,6 +2888,7 @@ static void ApplyAutoFitForLoadedScene() {
             const char *how = modelviewer::ApplyCentering(
                 g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
                 dxr::kAutoFitDefaultFill, center, extent, robustDelta, &g_screenPlaneShift);
+            robustCentring = how[0] == 'r';
             {
                 const bool robust = how[0] == 'r';
                 g_turnK = robust ? modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE")) : -1.0f;
@@ -2915,8 +2917,13 @@ static void ApplyAutoFitForLoadedScene() {
                 viewportH = (float)cs.height;
             }
         }
-        float sweptW = 0.0f;
-        float vh = modelviewer::FitVHeight(extent, viewportW, viewportH, &sweptW);
+        // The portrait rule (common/model_fit.h) needs the turn radii about the
+        // pivot; under box centring there are none and the web rule applies.
+        float r99 = 0.0f, rMax = 0.0f;
+        if (!(robustCentring && g_modelRenderer.getTurnRadii(&r99, &rMax))) r99 = rMax = 0.0f;
+        const modelviewer::FitContent content = modelviewer::MakeFitContent(extent, r99, rMax);
+        const float sweptW = content.sweptW;
+        float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH);
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM; // degenerate scene
         if (g_vhOverride > 0.0f) vh = g_vhOverride;             // --vh pins it
         g_fitVHeight = vh;
@@ -2936,11 +2943,11 @@ static void ApplyAutoFitForLoadedScene() {
         const float aspect = haveViewport ? (viewportW / viewportH) : 0.0f;
         const char *boundBy = !haveViewport
                             ? "height (no viewport)"
-                            : modelviewer::FitBoundBy(sweptW, extent[1], extent[2], aspect);
-        LOG_INFO("Auto-fit: center=(%.3f, %.3f, %.3f) extent W=%.3f H=%.3f D=%.3f swept-W=%.3f "
+                            : modelviewer::FitBoundByContent(content, aspect);
+        LOG_INFO("Auto-fit: center=(%.3f, %.3f, %.3f) extent W=%.3f H=%.3f D=%.3f swept-W=%.3f turn-W=%.3f "
                  "viewport=%.0fx%.0f (aspect %.3f) bound-by=%s fill=%.0f%% vHeight=%.3f yaw=%.0fdeg",
                  center[0], center[1], center[2],
-                 extent[0], extent[1], extent[2], sweptW,
+                 extent[0], extent[1], extent[2], sweptW, content.turnW,
                  viewportW, viewportH, aspect, boundBy,
                  dxr::kAutoFitDefaultFill * 100.0f, vh, g_fitYaw * 57.2957795f);
     } else {
@@ -3177,6 +3184,15 @@ int main(int argc, char** argv) {
 
     // Step 2: Create macOS window at the panel's desktop position
     g_windowW = 1280; g_windowH = 720;
+    // MODEL_WINDOW=WxH (dev/test, as on Linux): the content size in points, e.g.
+    // a portrait 486x1080 to check the portrait framing without a phone.
+    if (const char* mw = getenv("MODEL_WINDOW")) {
+        unsigned w = 0, h = 0;
+        if (std::sscanf(mw, "%ux%u", &w, &h) == 2 && w >= 64 && h >= 64 && w <= 8192 && h <= 8192) {
+            g_windowW = w; g_windowH = h;
+            LOG_INFO("MODEL_WINDOW: content %ux%u", w, h);
+        }
+    }
     if (!CreateMacOSWindow(g_windowW, g_windowH,
                            xr.displayScreenLeft, xr.displayScreenTop)) {
         LOG_ERROR("Failed to create macOS window");

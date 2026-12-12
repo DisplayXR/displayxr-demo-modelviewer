@@ -148,6 +148,7 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
     ${MV_BROWSER_INCLUDE_DIRS}                  # model_common/browser/ + the player's copies, ImGui, ui_font.h
     ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_model_io.h
+    ${REPO_ROOT}/common                         # model_fit.h (the framing rule, shared with the desktop legs)
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
 
 # The copied ImGuiLayer builds WITH ImGui but without the player's SDL / X11 backends.
