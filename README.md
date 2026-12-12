@@ -394,12 +394,12 @@ cubes are rebaked from it. Loading an HDRI also **switches the analytic key
 light off** — a real capture already contains its own sun, and keeping both
 would double-count the dominant light source.
 
-**Lighting mode.** `L` cycles it; `--env=` sets it at launch. It is the answer
+**Lighting mode.** `L` cycles it; `--env=` sets it at launch; `DXR_MODELVIEWER_LIGHTING=sky|studio|room|none` sets it on any platform (macOS has no `L` key). It is the answer
 to "why does the model change materials when the page hands it to the viewer":
 
 | Mode | What it is |
 |---|---|
-| `sky` | The analytic-sky IBL plus one key light — the viewer's own look. Grades at **PBR Neutral, 0 EV**: the Khronos glTF Sample Viewer's default, so assets match its reference render. |
+| `sky` | **The default.** The analytic-sky IBL plus the rig carried over from the Unity Leia Viewer app, whose converted assets are most of what the viewer opens: a side key from the upper left, a diffuse-only headlight from the viewer, and a diffuse-only neutral-grey hemisphere fill, with the sky's reflections weighted down (0.8) and its diffuse fill up (1.5) so the blue sky and the sun stop reading as gloss on every surface. The weights were fitted against an in-shader emulation of the Unity render (`DXR_MODELVIEWER_UNITY_REFERENCE=1` draws it, for A/B); the numbers and their sources are with `kSky*` in `model_common/model_renderer.cpp`. Grades at **PBR Neutral, 0 EV**, the Khronos glTF Sample Viewer's default: DamagedHelmet still measures within 1 % of its reference render's brightness. |
 | `room` | **The storefront page's default.** three.js's `RoomEnvironment` — a box lit by one point light, six unlit furniture boxes and six emissive panels — which the page bakes to a PMREM and uses as its ONLY light source. This viewer reproduces it analytically (`model_common/shaders/room.glsl`) and feeds it through its own IBL bake, so the same panel reflections travel across a metal body. **No punctual lights at all, no tone curve, 0 EV**, matching the page's `NoToneMapping` default. Entering or leaving the mode rebakes the IBL cubes — a ~0.25 s hitch, once (the second containing it renders 46 frames instead of 61). In an opaque window the background becomes the room, blurred, because it is what the model reflects; transparent mode draws no background at all, exactly as before. |
 | `studio` | The three-point rig the DisplayXR storefront's inline-3D tile lights the same model with (three.js: key 2.2, fill 0.7, rim 1.0, plus a 0.6 hemisphere ambient), **no tone curve, 0 EV** — matching the page, which runs three.js at its `NoToneMapping` default. The sky IBL drops to a 0.15 residual, because the page has no environment map at all; not to 0, because a metal with no environment goes pure black wherever the three lights miss, and a black body carries no parallax detail for the panel to show. |
 | `none` | No lights; the IBL ambient only. |
