@@ -81,6 +81,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -223,6 +224,157 @@ FitBoundBy(float sweptW, float extentH, float extentD, float aspect, float fill 
 		return "depth";
 	}
 	return (vhW > vhH) ? "swept-width" : "height";
+}
+
+// ── The portrait rule ──────────────────────────────────────────────────────
+//
+// On a PORTRAIT canvas the web rule above frames almost everything small. Its
+// width cap is the box DIAGONAL hypot(W, D) at 80%, and a portrait canvas is
+// narrow, so the width cap binds for nearly every model and the height cap
+// never does: on a 1080x2400 phone the Damaged Helmet filled 54% of the width
+// and 24% of the height. Only a model much taller than it is wide (Cesium Man)
+// escaped. Two things are wrong with that cap on a narrow canvas:
+//
+//  1. The diagonal is the worst case for a BOX. What a turntable actually
+//     sweeps is twice the model's horizontal radius about the pivot, which is
+//     smaller for anything rounder than a box (the helmet: farthest vertex
+//     1.05 from the pivot, half-diagonal 1.26).
+//  2. It frames the worst angle at 80%, so the opening pose -- what the user
+//     sees first -- is smaller still.
+//
+// So, for portrait, the limiting dimension (the width) is filled by the
+// OPENING pose, and the turn only has to stay on the canvas:
+//
+//     vHeight = max(extentH / fill,                      // height cap, as before
+//                   restW   / (fill * aspect),           // opening-pose width at `fill`
+//                   turnW   / aspect,                    // the turn stays on the canvas
+//                   extentD / depthLimit)                // depth backstop, as before
+//     turnW   = max(2 r99 / 0.9, 2 rMax / 1.0)
+//
+// r99 is the 99th percentile (by surface area) of the horizontal distance from
+// the pivot and rMax the farthest vertex (swept over the clip for an animated
+// model): 99% of the surface stays inside 90% of the width at every angle, and
+// no vertex ever leaves the canvas. The screen plane and the depth budget are
+// untouched (model_orbit.h: ~1/3 of the depth in front of the glass, 2/3
+// behind, at every angle).
+//
+// LANDSCAPE IS UNCHANGED, bit for bit: the portrait rule fades in only below
+// aspect 1 (fully on at 0.75 and below; a linear blend between), and it can
+// only make a model LARGER than the web rule would (the result is clamped to
+// the web rule's vHeight). A window dragged through square therefore never
+// jumps. Windows keeps the pure web rule for an UNDOCK launch (`--rect`): the
+// page tile frames with the web rule and the undocked copy has to match it.
+
+//! Aspect at or above which the web rule holds exactly.
+inline constexpr float kPortraitAspectFrom = 1.0f;
+//! Aspect at or below which the portrait rule holds fully.
+inline constexpr float kPortraitAspectFull = 0.75f;
+//! 99% of the surface stays inside this fraction of the width as it turns.
+inline constexpr float kTurnBulkFill = 0.9f;
+//! No vertex leaves this fraction of the width as it turns.
+inline constexpr float kTurnHullFill = 1.0f;
+
+//! 0 = the web rule, 1 = the portrait rule, linear in between.
+inline float
+PortraitWeight(float aspect)
+{
+	if (!(aspect > 0.0f) || aspect >= kPortraitAspectFrom) {
+		return 0.0f;
+	}
+	if (aspect <= kPortraitAspectFull) {
+		return 1.0f;
+	}
+	return (kPortraitAspectFrom - aspect) / (kPortraitAspectFrom - kPortraitAspectFull);
+}
+
+//! Canvas width (model units) the model needs as it turns about the pivot,
+//! from its turn radii (ModelRenderer::getTurnRadii). 0 = unknown.
+inline float
+TurnSweptWidth(float r99, float rMax)
+{
+	const float bulk = (r99 > 0.0f) ? 2.0f * r99 / kTurnBulkFill : 0.0f;
+	const float hull = (rMax > 0.0f) ? 2.0f * rMax / kTurnHullFill : 0.0f;
+	return (std::max)(bulk, hull);
+}
+
+//! The CONTENT half of the fit, cached per model so a viewport change
+//! re-derives the base without re-measuring.
+struct FitContent
+{
+	float restW = 0.0f;   //!< fit extent x: the width at the opening pose
+	float sweptW = 0.0f;  //!< hypot(fit extent x, z): the web rule's horizontal extent
+	float turnW = 0.0f;   //!< TurnSweptWidth(): the width the turn needs (0 = unknown)
+	float extentH = 0.0f; //!< fit extent y
+	float extentD = 0.0f; //!< fit extent z (depth backstop)
+};
+
+//! FitContent from the fit extent (FULL sizes) and the turn radii (0, 0 when
+//! the renderer has none: the portrait rule then keeps the web rule's width).
+inline FitContent
+MakeFitContent(const float extent[3], float r99, float rMax)
+{
+	FitContent c;
+	c.restW = extent[0] > 0.0f ? extent[0] : 0.0f;
+	c.sweptW = SweptHorizontalExtent(extent[0], extent[2]);
+	c.turnW = TurnSweptWidth(r99, rMax);
+	c.extentH = extent[1];
+	c.extentD = extent[2];
+	return c;
+}
+
+//! The viewer's framing rule: the web rule (FitVHeightFromCached) on a
+//! landscape or square canvas, the portrait rule above blended in below aspect
+//! 1. `portrait = false` forces the web rule everywhere (an undock launch).
+inline float
+FitVHeightContent(const FitContent &c,
+                  float viewportW,
+                  float viewportH,
+                  float fill = dxr::kAutoFitDefaultFill,
+                  bool portrait = true)
+{
+	const float web = FitVHeightFromCached(c.sweptW, c.extentH, c.extentD, viewportW, viewportH, fill);
+	if (!portrait || !(web > 0.0f) || !(viewportW > 0.0f) || !(viewportH > 0.0f) || !(fill > 0.0f)) {
+		return web;
+	}
+	const float aspect = viewportW / viewportH;
+	const float t = PortraitWeight(aspect);
+	if (t <= 0.0f || !(c.restW > 0.0f)) {
+		return web;
+	}
+	float vh = c.extentH / fill;
+	vh = (std::max)(vh, c.restW / (fill * aspect));
+	vh = (std::max)(vh, (c.turnW > 0.0f) ? c.turnW / aspect : c.sweptW / (fill * aspect));
+	if (c.extentD > 0.0f) {
+		vh = (std::max)(vh, c.extentD / kFitDepthLimit);
+	}
+	vh = (std::min)(vh, web);
+	return web + t * (vh - web);
+}
+
+//! Which term bound FitVHeightContent, for logging.
+inline const char *
+FitBoundByContent(const FitContent &c, float aspect, float fill = dxr::kAutoFitDefaultFill, bool portrait = true)
+{
+	const float t = portrait ? PortraitWeight(aspect) : 0.0f;
+	if (t <= 0.0f || !(c.restW > 0.0f) || !(fill > 0.0f)) {
+		return FitBoundBy(c.sweptW, c.extentH, c.extentD, aspect, fill);
+	}
+	const float vhH = c.extentH / fill;
+	const float vhR = c.restW / (fill * aspect);
+	const float vhT = (c.turnW > 0.0f) ? c.turnW / aspect : c.sweptW / (fill * aspect);
+	const float vhD = c.extentD / kFitDepthLimit;
+	const char *term = (vhD > vhH && vhD > vhR && vhD > vhT) ? "depth"
+	                   : (vhT > vhH && vhT > vhR)             ? "turn width"
+	                   : (vhR > vhH)                          ? "opening width"
+	                                                          : "height";
+	return t < 1.0f ? (term[0] == 'd' ? "portrait blend: depth"
+	                   : term[0] == 't' ? "portrait blend: turn width"
+	                   : term[0] == 'o' ? "portrait blend: opening width"
+	                                    : "portrait blend: height")
+	                : (term[0] == 'd' ? "portrait: depth"
+	                   : term[0] == 't' ? "portrait: turn width"
+	                   : term[0] == 'o' ? "portrait: opening width"
+	                                    : "portrait: height");
 }
 
 } // namespace modelviewer
