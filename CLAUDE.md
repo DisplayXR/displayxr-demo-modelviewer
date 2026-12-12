@@ -214,7 +214,12 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   `modelviewer::BuildSceneTransform`), so the model turns about its median while
   p75 stays on the glass — never fold them into one centre. Extents = per-axis
   1st–99th percentile, guarded so the full box measured about the pivot stays
-  within 90% of the viewport (`dxr::RobustFitExtent(frame, box, ...)`). Skinned
+  within 90% of the viewport (`dxr::RobustFitExtent(frame, box, ...)`). The
+  samples are placed WHERE THE RENDERER DRAWS THEM: a skinned primitive by the
+  rest-pose joint matrices (raw POSITION when nothing animates it), never by its
+  mesh node's transform, which glTF ignores (a Blender FBX armature carries a
+  90° X rotation there; placed through it, Tree Cascade's pivot landed 6.4 units
+  behind its surface median). Skinned
   models add the pivot offset (`g_robustDelta`) to the per-frame skeleton anchor
   (Windows, Linux). This mirrors the web SDK's `addModel` (displayxr-web#327 /
   #330, `fitTo(center, extent, { screenPlaneZ })`) for the same undocking
