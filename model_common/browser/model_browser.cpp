@@ -374,22 +374,45 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	const ImVec2 backA(margin, top + (barH - button) * 0.5f);
 	const ImVec2 backB(backA.x + button, backA.y + button);
 
-	// "Other files..." pill, right-aligned in the top bar.
+	// The top bar, left to right: Back, the source's name, "2D | 3D", "Other files...".
+	// At full size a phone held upright (about 360 dp) has no room for all of it, so the
+	// bar gives way in steps until the title fits: "Other files..." becomes its icon alone
+	// (a round 48 dp button), then the switch's segments narrow, then the title is cut
+	// (FitText). Nothing is ever drawn over anything else.
 	const char *kOther = "Other files...";
-	float otherTextW = 0.0f;
+	const char *title = library_.Sources().empty() ? "Samples" : library_.Sources()[0].name.c_str();
+	const float titleX = backB.x + std::round(Dp(12.0f));
+	float otherTextW = 0.0f, titleW = 0.0f, switchTextW = 0.0f;
 	{
 		FontScope f(TextStyle::Row);
 		otherTextW = ImGui::CalcTextSize(kOther).x;
+		switchTextW = std::max(ImGui::CalcTextSize("2D").x, ImGui::CalcTextSize("3D").x);
+	}
+	{
+		FontScope f(TextStyle::Title);
+		titleW = ImGui::CalcTextSize(title).x;
 	}
 	const float pillH = button;
-	const float pillW = std::round(Dp(16.0f) + Dp(24.0f) + Dp(8.0f) + otherTextW + Dp(16.0f));
+	const float fullPillW = std::round(Dp(16.0f) + Dp(24.0f) + Dp(8.0f) + otherTextW + Dp(16.0f));
+	const float gap = std::round(Dp(12.0f));
+	// A segment never narrower than its label plus 8 dp a side (a large font setting).
+	const float segMin = std::round(switchTextW + Dp(16.0f));
+	float segW = std::max(segMin, std::round(Dp(56.0f)));
+	bool otherCompact = false;
+	auto rightW = [&](float pillW) { return pillW + (toggleShown_ ? gap + 2.0f * segW : 0.0f); };
+	auto titleRoom = [&](float pillW) { return hudW - margin - rightW(pillW) - gap - titleX; };
+	if (titleRoom(fullPillW) < titleW) {
+		otherCompact = true;
+		if (titleRoom(button) < titleW) segW = std::max(segMin, std::round(Dp(44.0f)));
+	}
+	const float pillW = otherCompact ? button : fullPillW;
+	const float titleMaxW = std::max(0.0f, titleRoom(pillW));
 	const ImVec2 otherA(hudW - margin - pillW, top + (barH - pillH) * 0.5f);
 	const ImVec2 otherB(hudW - margin, otherA.y + pillH);
 
 	// "2D | 3D", left of it: 36 dp tall, hit 48 dp (the player's chip metrics).
 	const float switchH = std::round(Dp(36.0f));
-	const float segW = std::round(Dp(56.0f));
-	const ImVec2 switchA(otherA.x - std::round(Dp(12.0f)) - 2.0f * segW, top + std::round((barH - switchH) * 0.5f));
+	const ImVec2 switchA(otherA.x - gap - 2.0f * segW, top + std::round((barH - switchH) * 0.5f));
 	const float hitPad = std::round((button - switchH) * 0.5f);
 	auto switchSegment = [&](float x, float y) {
 		if (!toggleShown_ || y < switchA.y - hitPad || y >= switchA.y + switchH + hitPad) return -1;
@@ -490,14 +513,17 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	mp::ui::DrawGlyph(dl, Glyph::Back, ImVec2((backA.x + backB.x) * 0.5f, (backA.y + backB.y) * 0.5f), button, kText);
 	{
 		FontScope f(TextStyle::Title);
-		const char *title = library_.Sources().empty() ? "Samples" : library_.Sources()[0].name.c_str();
+		const std::string fitted = mp::ui::FitText(title, titleMaxW);
 		const float h = ImGui::GetFontSize();
-		dl->AddText(ImVec2(backB.x + std::round(Dp(12.0f)), std::round(top + (barH - h) * 0.5f)), kText, title);
+		dl->AddText(ImVec2(titleX, std::round(top + (barH - h) * 0.5f)), kText, fitted.c_str());
 	}
 	dl->AddRectFilled(otherA, otherB, pressed_ == Target::OtherFiles ? kPillPressed : kPill, pillH * 0.5f);
-	mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(otherA.x + Dp(16.0f) + Dp(12.0f), (otherA.y + otherB.y) * 0.5f),
-	                  Dp(32.0f), kText);
-	{
+	if (otherCompact) {
+		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((otherA.x + otherB.x) * 0.5f, (otherA.y + otherB.y) * 0.5f),
+		                  Dp(32.0f), kText);
+	} else {
+		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(otherA.x + Dp(16.0f) + Dp(12.0f), (otherA.y + otherB.y) * 0.5f),
+		                  Dp(32.0f), kText);
 		FontScope f(TextStyle::Row);
 		const float h = ImGui::GetFontSize();
 		dl->AddText(ImVec2(std::round(otherA.x + Dp(16.0f) + Dp(24.0f) + Dp(8.0f)), std::round(otherA.y + (pillH - h) * 0.5f)),
@@ -593,15 +619,28 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		if (clicked) action = Action::Close;
 	}
 	float otherX = hudW - pad;
+	const float titleX = pad + btn + Round(Px(10.0f));
+	const float segW = Round(Px(44.0f));
 	{
 		const char *kOther = "Other files...";
 		const float icon = Round(Px(16.0f));
-		float textW = 0.0f;
+		float textW = 0.0f, titleW = 0.0f;
 		{
 			DeskFont f(DeskText::Body);
 			textW = ImGui::CalcTextSize(kOther).x;
 		}
-		const float w = Round(Px(10.0f) + icon + Px(8.0f) + textW + Px(12.0f));
+		{
+			const dxr::browser::Source *s =
+			    source_ < library_.Sources().size() ? &library_.Sources()[source_] : nullptr;
+			DeskFont f(DeskText::Title);
+			titleW = ImGui::CalcTextSize(s ? s->name.c_str() : "Samples").x;
+		}
+		// A narrow window: "Other files..." gives way to its icon alone before the title is
+		// cut below about 80 design px, so the buttons never run over Back or each other.
+		const float fullW = Round(Px(10.0f) + icon + Px(8.0f) + textW + Px(12.0f));
+		const float switchW = toggleShown_ ? Round(Px(10.0f)) + 2.0f * segW : 0.0f;
+		const bool compact = hudW - pad - fullW - switchW - Px(12.0f) - titleX < std::min(titleW, Px(80.0f));
+		const float w = compact ? btn : fullW;
 		const ImVec2 a(hudW - pad - w, Round((headerH - btn) * 0.5f));
 		const ImVec2 b(a.x + w, a.y + btn);
 		otherX = a.x;
@@ -609,18 +648,22 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const bool clicked = ImGui::InvisibleButton("##other_files", ImVec2(w, btn));
 		const bool hovered = ImGui::IsItemHovered();
 		dl->AddRectFilled(a, b, ImGui::IsItemActive() ? kPressFill : hovered ? kPressFill : kHoverFill, rounding);
-		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
-		                  hovered ? kText : kTextDim);
-		DeskFont f(DeskText::Body);
-		dl->AddText(ImVec2(a.x + Px(10.0f) + icon + Px(8.0f), a.y + Round((btn - ImGui::GetFontSize()) * 0.5f)),
-		            hovered ? kText : kTextDim, kOther);
-		if (hovered) ImGui::SetTooltip("Choose a file with the system's file dialog");
+		if (compact) {
+			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + btn * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
+			                  hovered ? kText : kTextDim);
+		} else {
+			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
+			                  hovered ? kText : kTextDim);
+			DeskFont f(DeskText::Body);
+			dl->AddText(ImVec2(a.x + Px(10.0f) + icon + Px(8.0f), a.y + Round((btn - ImGui::GetFontSize()) * 0.5f)),
+			            hovered ? kText : kTextDim, kOther);
+		}
+		if (hovered) ImGui::SetTooltip(compact ? "Other files... (the system's file dialog)" : "Choose a file with the system's file dialog");
 		if (clicked) action = Action::OtherFiles;
 	}
 	if (toggleShown_) {
 		// "2D | 3D", left of Other files...
 		DeskFont f(DeskText::Body);
-		const float segW = Round(Px(44.0f));
 		const ImVec2 a(otherX - Round(Px(10.0f)) - 2.0f * segW, Round((headerH - btn) * 0.5f));
 		int held = -1, over = -1;
 		for (int k = 0; k < 2; ++k) {
@@ -642,9 +685,8 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const dxr::browser::Source *s =
 		    source_ < library_.Sources().size() ? &library_.Sources()[source_] : nullptr;
 		DeskFont f(DeskText::Title);
-		const float x = pad + btn + Round(Px(10.0f));
-		const std::string title = mp::ui::FitText(s ? s->name : std::string("Samples"), std::max(0.0f, otherX - Px(12.0f) - x));
-		dl->AddText(ImVec2(x, Round((headerH - ImGui::GetFontSize()) * 0.5f)), kText, title.c_str());
+		const std::string title = mp::ui::FitText(s ? s->name : std::string("Samples"), std::max(0.0f, otherX - Px(12.0f) - titleX));
+		dl->AddText(ImVec2(titleX, Round((headerH - ImGui::GetFontSize()) * 0.5f)), kText, title.c_str());
 	}
 
 	// ── Sidebar: the places, then Add folder... ──
