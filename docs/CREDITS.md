@@ -19,8 +19,6 @@ the browser itself shows none, since it browses whatever is on disk.
 
 - **Fox**: model (c) PixelMannen, **CC0 1.0**; rigging and animation (c) 2014 tomkranis, **CC BY 4.0**; glTF conversion (c) 2017 AsoboStudio and scurest, **CC BY 4.0**.
 - **Cesium Man**: (c) 2017 Cesium, **CC BY 4.0**. (The Cesium logo on the model is a trademark of Cesium.)
-- **Box Animated**: (c) 2017 Cesium, **CC BY 4.0**.
-- **Animated Morph Cube**: (c) 2017 Microsoft, **CC0 1.0**.
 
 CC BY 4.0: <https://creativecommons.org/licenses/by/4.0/>. CC0 1.0: <https://creativecommons.org/publicdomain/zero/1.0/>.
 

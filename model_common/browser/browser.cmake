@@ -86,7 +86,7 @@ set(MV_BROWSER_INCLUDE_DIRS
 # (Cache variables: the function runs in each leg's directory scope, not this one.)
 get_filename_component(_mv_repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(MV_REPO_ROOT "${_mv_repo_root}" CACHE INTERNAL "")
-set(MV_SAMPLE_EXTRA_MODELS Fox CesiumMan BoxAnimated AnimatedMorphCube CACHE INTERNAL "")
+set(MV_SAMPLE_EXTRA_MODELS Fox CesiumMan CACHE INTERNAL "")
 set(MV_SAMPLE_THUMBS_DIR "${_mv_repo_root}/android/src/main/assets/thumbs" CACHE INTERNAL "")
 
 # The samples too large for git (assets/remote_samples.json): fetched, sha256-verified,

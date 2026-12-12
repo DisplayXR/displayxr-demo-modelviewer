@@ -52,8 +52,7 @@ ASSETS_SUBDIR=""                                    # repo dir to bundle under a
 # The in-app browser's Samples (model_common/browser/sample_models.h) are the
 # animated models too, and every sample's thumbnail goes in thumbs/ (below).
 DEFAULT_ASSETS=("windows/assets/sample.glb:sample.glb" "assets/Fox.glb:Fox.glb"
-                "assets/CesiumMan.glb:CesiumMan.glb" "assets/BoxAnimated.glb:BoxAnimated.glb"
-                "assets/AnimatedMorphCube.glb:AnimatedMorphCube.glb"
+                "assets/CesiumMan.glb:CesiumMan.glb"
                 "assets/material_grid.glb:material_grid.glb")
 # The browser's committed 512 px sample thumbnails, shared with the Android APK.
 THUMBS_DIR="android/src/main/assets/thumbs"

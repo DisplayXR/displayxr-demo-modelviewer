@@ -127,7 +127,7 @@ cp "$BIN" "$ARTIFACT_DIR/bin/"
 
 # Bundled scene + manifest + icons live in the repo.
 # The in-app browser's other samples, and every sample's thumbnail (thumbs/).
-for m in Fox CesiumMan BoxAnimated AnimatedMorphCube; do
+for m in Fox CesiumMan; do
     if [ -f "$REPO_ROOT/assets/$m.glb" ]; then cp "$REPO_ROOT/assets/$m.glb" "$ARTIFACT_DIR/assets/"; fi
 done
 # The samples too large for git: the configure above fetched them (sha256-verified) into

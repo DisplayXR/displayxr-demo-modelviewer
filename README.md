@@ -857,7 +857,7 @@ gallery. The renderer draws on techniques from the MIT-licensed
 ## Credits
 
 Sample model and icon: "Battle Damaged Sci-fi Helmet - PBR" (DamagedHelmet), (c) 2018 ctxwing, CC BY 4.0; based on an earlier version (c) 2016 theblueturtle_, CC BY-NC 4.0. From the Khronos glTF Sample Assets.
-Browser samples (every platform), also from the Khronos glTF Sample Assets: Fox (model CC0 by PixelMannen; rigging and animation CC BY 4.0 by tomkranis; glTF conversion CC BY 4.0 by AsoboStudio and scurest), Cesium Man and Box Animated ((c) 2017 Cesium, CC BY 4.0), Animated Morph Cube ((c) 2017 Microsoft, CC0).
+Browser samples (every platform), also from the Khronos glTF Sample Assets: Fox (model CC0 by PixelMannen; rigging and animation CC BY 4.0 by tomkranis; glTF conversion CC BY 4.0 by AsoboStudio and scurest), Cesium Man ((c) 2017 Cesium, CC BY 4.0).
 Full credits: [docs/CREDITS.md](docs/CREDITS.md).
 
 ## License
