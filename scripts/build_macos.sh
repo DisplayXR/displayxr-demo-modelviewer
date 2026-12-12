@@ -130,6 +130,11 @@ cp "$BIN" "$ARTIFACT_DIR/bin/"
 for m in Fox CesiumMan BoxAnimated AnimatedMorphCube; do
     if [ -f "$REPO_ROOT/assets/$m.glb" ]; then cp "$REPO_ROOT/assets/$m.glb" "$ARTIFACT_DIR/assets/"; fi
 done
+# The samples too large for git: the configure above fetched them (sha256-verified) into
+# the sample cache; re-run the fetcher so a --installer run never packages a stale cache.
+cmake -P "$REPO_ROOT/scripts/fetch_samples.cmake"
+SAMPLE_CACHE="${DXR_MV_SAMPLE_CACHE:-$REPO_ROOT/.sample-cache}"
+cp "$SAMPLE_CACHE/"*.glb "$ARTIFACT_DIR/assets/"
 if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
     mkdir -p "$ARTIFACT_DIR/assets/thumbs"
     cp "$REPO_ROOT/android/src/main/assets/thumbs/"*.png "$ARTIFACT_DIR/assets/thumbs/"

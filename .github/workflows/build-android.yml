@@ -119,6 +119,20 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         run: ./android/fetch-client-aar.sh
 
+      # The sample models too large for git (assets/remote_samples.json): restored from the
+      # Actions cache while the manifest is unchanged, else downloaded from the
+      # sample-models-v1 release; scripts/fetch_samples.cmake verifies every sha256 either way.
+      - name: Cache the sample models
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .sample-cache
+          key: sample-models-${{ hashFiles('assets/remote_samples.json') }}
+
+      - name: Fetch the sample models (sha256-verified)
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: cmake -P scripts/fetch_samples.cmake
+
       - name: Build release APK
         if: needs.DetectChanges.outputs.docs_only != 'true'
         env:

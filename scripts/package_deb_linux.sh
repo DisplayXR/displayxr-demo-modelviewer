@@ -122,6 +122,16 @@ for pair in "${DEFAULT_ASSETS[@]:-}"; do
   fi
 done
 
+# The samples too large for git (assets/remote_samples.json), fetched + sha256-verified
+# into the sample cache by the one fetcher (a warm cache needs no network), flat beside
+# the binary like the others.
+cmake -P "$ROOT/scripts/fetch_samples.cmake"
+SAMPLE_CACHE="${DXR_MV_SAMPLE_CACHE:-$ROOT/.sample-cache}"
+for f in "$SAMPLE_CACHE"/*.glb; do
+  install -m 0644 "$f" "$APPDIR/$(basename "$f")"
+  echo "==> fetched sample staged: $(basename "$f") ($(du -h "$f" | cut -f1))"
+done
+
 # The in-app browser's sample thumbnails, in thumbs/ beside the binary.
 if [ -d "$ROOT/$THUMBS_DIR" ]; then
   install -d "$APPDIR/thumbs"
