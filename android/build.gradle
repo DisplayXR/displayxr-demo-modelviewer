@@ -245,6 +245,15 @@ android {
         jvmTarget = JavaVersion.VERSION_17
     }
 
+    // The sample models too large for git (assets/remote_samples.json) ride in the APK
+    // from the sample cache, an extra assets folder beside src/main/assets/. The cache
+    // holds exactly the manifest's files (scripts/fetch_samples.cmake prunes the rest).
+    sourceSets {
+        main {
+            assets.srcDirs += [sampleCacheDir()]
+        }
+    }
+
     packagingOptions {
         jniLibs {
             // libopenxr_loader.so ships in the loader AAR; keep it as-is.
@@ -252,6 +261,42 @@ android {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sample models fetched at build time.
+//
+// The browser's larger samples are not in git (up to ~100 MB each; Git LFS bandwidth is a
+// metered org budget): assets/remote_samples.json lists them with their sha256, and
+// scripts/fetch_samples.cmake -- the ONE fetcher, shared with the desktop CMake configure
+// and CI -- downloads them into the gitignored sample cache. Gradle runs it before every
+// build (execution phase, never configuration), so a fresh clone needs nothing extra and
+// a warm cache builds offline. A sha256 mismatch fails the build.
+// ---------------------------------------------------------------------------
+def sampleCacheDir() {
+    def env = System.getenv('DXR_MV_SAMPLE_CACHE')
+    return (env != null && !env.isEmpty()) ? new File(env) : new File(rootDir, '.sample-cache')
+}
+
+// CMake runs the fetcher: the SDK's CMake (the one the native build uses) when it is
+// installed, else whatever `cmake` is on PATH.
+def cmakeForSampleFetch = { ->
+    def sdkDir = android.sdkDirectory
+    def exe = System.getProperty('os.name').toLowerCase().contains('windows') ? 'cmake.exe' : 'cmake'
+    def sdkCmake = new File(sdkDir, "cmake/${cmake_version}/bin/${exe}")
+    return sdkCmake.exists() ? sdkCmake.absolutePath : 'cmake'
+}
+
+tasks.register('fetchSampleModels', Exec) {
+    description = 'Fetch + sha256-verify the sample models in assets/remote_samples.json'
+    inputs.file(new File(rootDir, 'assets/remote_samples.json'))
+    inputs.file(new File(rootDir, 'scripts/fetch_samples.cmake'))
+    workingDir rootDir
+    doFirst {
+        commandLine cmakeForSampleFetch(), "-DCACHE_DIR=${sampleCacheDir().absolutePath}",
+                    '-P', new File(rootDir, 'scripts/fetch_samples.cmake').absolutePath
+    }
+}
+preBuild.dependsOn fetchSampleModels
 
 // ---------------------------------------------------------------------------
 // DisplayXR client wake library.

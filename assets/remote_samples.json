@@ -1,0 +1,29 @@
+{
+  "comment": "Sample models too large for git, published as assets of the sample-models-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_MV_SAMPLE_CACHE). To change a model: upload it to a NEW sample-models-vN release (never replace an asset in place), then update url, sha256 and size here.",
+  "files": [
+    {
+      "file": "monster_hunter_jagernaut.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut.glb",
+      "sha256": "62c33eb74de39007ae9477bed5bb63303531bd1ee5054586955d54e98a941593",
+      "size": 19703960
+    },
+    {
+      "file": "tree_cascade.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/tree_cascade.glb",
+      "sha256": "a2be5c791ce5c31871996be1ba0c8de593ef2c85d3281515f02a118a8c305b73",
+      "size": 99290328
+    },
+    {
+      "file": "jetpack_cat.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/jetpack_cat.glb",
+      "sha256": "461fe2be9606fcb00e87e42ddce22b95b5cc3a96152d49305170f570819acab0",
+      "size": 6311340
+    },
+    {
+      "file": "sea_turtle.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sea_turtle.glb",
+      "sha256": "e14ae69a9a218ce363afa50810af476983e219b31cb47d2d9f17083ed594c81a",
+      "size": 659496
+    }
+  ]
+}

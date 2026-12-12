@@ -105,6 +105,10 @@ fi
 for m in Fox CesiumMan BoxAnimated AnimatedMorphCube; do
     if [ -f "$ARTIFACT_DIR/assets/$m.glb" ]; then cp "$ARTIFACT_DIR/assets/$m.glb" "$APP_BUNDLE/Contents/Resources/"; fi
 done
+# The samples fetched at build time (assets/remote_samples.json), staged by build_macos.sh.
+for f in "$ARTIFACT_DIR/assets/"*.glb; do
+    [ -f "$APP_BUNDLE/Contents/Resources/$(basename "$f")" ] || cp "$f" "$APP_BUNDLE/Contents/Resources/"
+done
 if [ -d "$ARTIFACT_DIR/assets/thumbs" ]; then
     mkdir -p "$APP_BUNDLE/Contents/Resources/thumbs"
     cp "$ARTIFACT_DIR/assets/thumbs/"*.png "$APP_BUNDLE/Contents/Resources/thumbs/"
