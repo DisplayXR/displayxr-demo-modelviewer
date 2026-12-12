@@ -52,8 +52,7 @@ ASSETS_SUBDIR=""                                    # repo dir to bundle under a
 # The in-app browser's Samples (model_common/browser/sample_models.h) are the
 # animated models too, and every sample's thumbnail goes in thumbs/ (below).
 DEFAULT_ASSETS=("windows/assets/sample.glb:sample.glb" "assets/Fox.glb:Fox.glb"
-                "assets/CesiumMan.glb:CesiumMan.glb" "assets/BoxAnimated.glb:BoxAnimated.glb"
-                "assets/AnimatedMorphCube.glb:AnimatedMorphCube.glb"
+                "assets/CesiumMan.glb:CesiumMan.glb"
                 "assets/material_grid.glb:material_grid.glb")
 # The browser's committed 512 px sample thumbnails, shared with the Android APK.
 THUMBS_DIR="android/src/main/assets/thumbs"
@@ -120,6 +119,16 @@ for pair in "${DEFAULT_ASSETS[@]:-}"; do
   else
     echo "warn: default asset '${pair%%:*}' not found — the demo launches with NO bundled model." >&2
   fi
+done
+
+# The samples too large for git (assets/remote_samples.json), fetched + sha256-verified
+# into the sample cache by the one fetcher (a warm cache needs no network), flat beside
+# the binary like the others.
+cmake -P "$ROOT/scripts/fetch_samples.cmake"
+SAMPLE_CACHE="${DXR_MV_SAMPLE_CACHE:-$ROOT/.sample-cache}"
+for f in "$SAMPLE_CACHE"/*.glb; do
+  install -m 0644 "$f" "$APPDIR/$(basename "$f")"
+  echo "==> fetched sample staged: $(basename "$f") ($(du -h "$f" | cut -f1))"
 done
 
 # The in-app browser's sample thumbnails, in thumbs/ beside the binary.

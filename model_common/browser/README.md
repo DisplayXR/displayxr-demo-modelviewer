@@ -36,6 +36,20 @@ shows the left view. A single-view thumbnail (a user model's, later) shows flat 
 The bundled samples' licences are in `docs/CREDITS.md` and `NOTICE`, not on the page:
 the browser shows whatever is on disk.
 
+**Samples too large for git.** `assets/remote_samples.json` lists models (file, url, sha256,
+size) published as assets of this repo's `sample-models-v1` GitHub release, a pre-release
+that is never Latest and never matches the `v*` app-release tags. `scripts/fetch_samples.cmake`
+is the one fetcher: it downloads them into the gitignored `.sample-cache/` (or
+`$DXR_MV_SAMPLE_CACHE`), verifies each sha256, fails the build on a mismatch, and keeps a
+verified copy, so a warm cache builds offline. The desktop CMake configure runs it (then
+`mv_copy_browser_samples` copies them next to the executable), Gradle's `fetchSampleModels`
+runs it before every Android build (the cache is an extra assets folder), the macOS `.pkg`
+and Linux `.deb` scripts run it before staging, and every CI workflow restores the cache with
+`actions/cache` keyed on the manifest's hash first. By hand: `cmake -P scripts/fetch_samples.cmake`.
+Offline with a cold cache: drop verified copies into the cache folder. To change a model,
+upload it to a NEW `sample-models-vN` release (never replace an asset in place) and update
+the manifest. Not Git LFS: the org's LFS budget is a $0 hard stop.
+
 ## `displayxr::browser`: the shared part
 
 The parts that are not about one kind of content (the item and provider types, the

@@ -169,6 +169,20 @@ jobs:
             echo "sign=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The sample models too large for git (assets/remote_samples.json): restored from the
+      # Actions cache while the manifest is unchanged, else downloaded from the
+      # sample-models-v1 release; scripts/fetch_samples.cmake verifies every sha256 either way.
+      - name: Cache the sample models
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .sample-cache
+          key: sample-models-${{ hashFiles('assets/remote_samples.json') }}
+
+      - name: Fetch the sample models (sha256-verified)
+        if: needs.DetectChanges.outputs.docs_only != 'true'
+        run: cmake -P scripts/fetch_samples.cmake
+
       # With the keychain set up, build_installer.sh's sign-tree gives every payload
       # Mach-O its Developer ID + hardened-runtime signature as its last step.
       # DXR_MACOS_INSTALLER_IDENTITY is withheld so the product archive comes out
