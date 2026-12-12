@@ -304,6 +304,14 @@ See **PORTING.md** for the phased roadmap.
 
 ## Build
 
+**Sample models not in git.** Four browser samples (`assets/remote_samples.json`, up to
+99 MB each) are assets of the `sample-models-v1` pre-release. Every build path runs
+`scripts/fetch_samples.cmake` (desktop CMake configure, Gradle `fetchSampleModels`,
+`build_macos.sh --installer`, `package_deb_linux.sh`, CI behind `actions/cache`), which
+downloads them into the gitignored `.sample-cache/` (`DXR_MV_SAMPLE_CACHE` overrides) and
+fails on a sha256 mismatch; a warm cache builds offline. Never commit them, never Git LFS
+(the org's LFS budget is a $0 hard stop). Details: `model_common/browser/README.md`.
+
 ### Windows (local dev)
 Use **`scripts\build-with-deps.bat`** — it sets vcvars64 + the Vulkan SDK
 `PATH` then runs cmake. The bare `scripts\build_windows.bat` configures directly

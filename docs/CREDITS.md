@@ -19,10 +19,18 @@ the browser itself shows none, since it browses whatever is on disk.
 
 - **Fox**: model (c) PixelMannen, **CC0 1.0**; rigging and animation (c) 2014 tomkranis, **CC BY 4.0**; glTF conversion (c) 2017 AsoboStudio and scurest, **CC BY 4.0**.
 - **Cesium Man**: (c) 2017 Cesium, **CC BY 4.0**. (The Cesium logo on the model is a trademark of Cesium.)
-- **Box Animated**: (c) 2017 Cesium, **CC BY 4.0**.
-- **Animated Morph Cube**: (c) 2017 Microsoft, **CC0 1.0**.
 
 CC BY 4.0: <https://creativecommons.org/licenses/by/4.0/>. CC0 1.0: <https://creativecommons.org/publicdomain/zero/1.0/>.
+
+Four more samples are not in git: every build fetches them (sha256-verified) from this
+repo's `sample-models-v1` release (`assets/remote_samples.json`,
+`scripts/fetch_samples.cmake`) and every leg bundles them like the others.
+
+- **Monster Hunter** (`monster_hunter_jagernaut.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Tree Cascade** (`tree_cascade.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Jetpack Cat** (`jetpack_cat.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Sea Turtle** (`sea_turtle.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- TODO (legal): confirm the licence of each of these four before a release ships them.
 
 ## About-screen text
 

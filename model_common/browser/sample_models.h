@@ -12,6 +12,10 @@
 // 2D page shows the left view; its 3D grid shows both (model_browser.h). A sample with no
 // thumbnail shows the plain model glyph.
 //
+// The models listed in assets/remote_samples.json are too large for git: every build fetches
+// them (sha256-verified) into the gitignored sample cache with scripts/fetch_samples.cmake,
+// and the legs package them from there like the others (Android: an extra assets folder).
+//
 // Licences: docs/CREDITS.md (and NOTICE). The browser shows none: it browses whatever is
 // on disk, so the bundled samples' attribution lives with the docs, not on that page.
 #pragma once
@@ -27,8 +31,12 @@ inline constexpr SampleModel kSampleModels[] = {
     {"sample.glb", "Damaged Helmet"},
     {"Fox.glb", "Fox"},
     {"CesiumMan.glb", "Cesium Man"},
-    {"BoxAnimated.glb", "Box Animated"},
-    {"AnimatedMorphCube.glb", "Animated Morph Cube"},
+    // Not in git: fetched at build time from the sample-models-v1 release
+    // (assets/remote_samples.json, scripts/fetch_samples.cmake).
+    {"monster_hunter_jagernaut.glb", "Monster Hunter"},
+    {"tree_cascade.glb", "Tree Cascade"},
+    {"jetpack_cat.glb", "Jetpack Cat"},
+    {"sea_turtle.glb", "Sea Turtle"},
 };
 inline constexpr int kSampleModelCount = (int)(sizeof(kSampleModels) / sizeof(kSampleModels[0]));
 
