@@ -56,6 +56,14 @@ layout(set = 0, binding = 0) uniform UBO {
     // ── Scene lights (LightingMode::Scene); layout in scene_lights.glsl ─────────
     vec4 sceneInfo;    // x = count, y = on, z = ambient scale, w = calibration
     vec4 sceneLights[MV_MAX_SCENE_LIGHTS * MV_SCENE_LIGHT_VEC4S];
+    vec4 backdrop;       // (skybox.frag only; declared to reach the lanes below)
+    vec4 backdropTint;   // (skybox.frag only)
+    vec4 backdropCentre; // (skybox.frag only)
+    // ── Sky rig (LightingMode::Sky, the default look; ModelRenderer::kSky*) ──
+    vec4 headlight;      // xyz = world dir TO the light, w = intensity (0 = off)
+    vec4 skyRig;         // x = IBL diffuse scale, y = IBL specular scale,
+                         // z = hemisphere ambient intensity (hemiSky/hemiGround),
+                         // w = 1: render the Leia Viewer reference instead (debug)
 } ubo;
 
 // Scale on EVERY environment read. Scene mode dims the sky to a fill; doing it
@@ -65,6 +73,13 @@ layout(set = 0, binding = 0) uniform UBO {
 // negative and every transmissive surface (the Playground's ice-material
 // baseboards, the jelly toy) came out white.
 float envScale() { return ubo.sceneInfo.y > 0.5 ? ubo.sceneInfo.z : 1.0; }
+// The Sky rig weights the environment's diffuse and specular halves apart
+// (skyRig.xy; 1/1 in every other mode). Every irradiance read goes through the
+// first and every prefiltered read through the second, so the layers built on
+// the same cubes (transmission, sheen, coat, scatter, fuzz) stay consistent
+// with the base lobe, the same way envScale() keeps them consistent.
+float envDiffScale() { return envScale() * ubo.skyRig.x; }
+float envSpecScale() { return envScale() * ubo.skyRig.y; }
 
 
 layout(push_constant) uniform Push {
@@ -496,6 +511,59 @@ vec3 studioDiffuseLobe(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 f0, vec3 f90,
 // (DXR_MODELVIEWER_EXTTEX=1) forces every tap, for A/B only.
 bool slotBound(int s) { return ubo.hemiSky.w > 0.5 || MAT.uvRot[s].y > 0.5; }
 
+// ── Leia Viewer reference (DXR_MODELVIEWER_UNITY_REFERENCE=1, debug) ────
+// What the Unity "Leia Viewer" app showed, as closely as a shader can say it:
+// Unity's built-in Standard shader (BRDF1, metallic workflow) in GAMMA colour
+// space -- lighting summed on display-encoded values, the specular lobe
+// sqrt()-softened as UnityStandardBRDF.cginc does under UNITY_COLORSPACE_GAMMA
+// -- under the Main3DViewerPreloads scene rig: Directional Light (1) at 1.2
+// (Unity forward (0.512,-0.859,0.004)), the camera's Spot Light (2) colour 0.708
+// as a per-vertex diffuse light (Android Ultra quality = 1 pixel light), and a
+// skybox ambient at intensity 2 from the SkyboxPlus/Hemisphere gradient (top
+// 0.364/0.379/0.425, equator 0.236, bottom 0.077/0.077/0.094, exposure 1.25;
+// the ambient below is that gradient's cosine-weighted average, which is
+// linear in N.y). Emission is left out: the converted assets' EMISSION_MAP_ON
+// keyword is not one Unity's Standard shader knows, so the app never drew it.
+// It is the target the Sky rig's constants were fitted to, kept so the two
+// can be A/B'd on any asset. Returns DISPLAY-ENCODED colour.
+float uPow5(float x) { return x*x*x*x*x; }
+vec3 unityGammaRig(vec3 N, vec3 V, vec3 albedoLin, float metallic, float pr, float ao) {
+    vec3 alb = pow(max(albedoLin, vec3(0.0)), vec3(1.0/2.2));
+    float omr = 0.7790837 * (1.0 - metallic);
+    vec3 specColor = mix(vec3(0.2209163), alb, metallic);
+    vec3 diffColor = alb * omr;
+    float smooth_ = 1.0 - pr;
+    float rough = max(pr * pr, 0.002);
+    float nv = abs(dot(N, V));
+    const vec3 A0 = vec3(0.287, 0.291, 0.307), A1 = vec3(0.120, 0.125, 0.137);
+    vec3 amb = (A0 + A1 * N.y) * 2.0;
+    amb += vec3(0.7075) * max(dot(N, vec3(0.0, 0.0, 1.0)), 0.0);   // spot -> vertex light
+    vec3 giD = amb * ao;
+    vec3 R = reflect(-V, N);
+    float t1 = max(R.y, 0.0), t2 = max(-R.y, 0.0);
+    vec3 top = vec3(0.36445355, 0.37947223, 0.4245283), mid = vec3(0.23584908), bot = vec3(0.07742968, 0.07742968, 0.09433961);
+    vec3 sky = mix(mix(mid, top, t1), bot, t2) * 1.25;
+    vec3 giS = mix(sky, A0 + A1 * R.y, pr) * ao;
+    vec3 L = normalize(vec3(-0.512, 0.859, -0.004));
+    float nl = max(dot(N, L), 0.0);
+    vec3 H = normalize(L + V);
+    float nh = max(dot(N, H), 0.0), lh = max(dot(L, H), 0.0);
+    float fd90 = 0.5 + 2.0 * lh * lh * pr;
+    float dTerm = (1.0 + (fd90 - 1.0) * uPow5(1.0 - nl)) * (1.0 + (fd90 - 1.0) * uPow5(1.0 - nv)) * nl;
+    float lV = nl * (nv * (1.0 - rough) + rough), lL = nv * (nl * (1.0 - rough) + rough);
+    float vis = 0.5 / (lV + lL + 1e-5);
+    float a2 = rough * rough; float d = (nh * a2 - nh) * nh + 1.0;
+    float D = 0.31830988618 * a2 / (d * d + 1e-7);
+    float sT = sqrt(max(1e-4, vis * D * PI));
+    sT = max(0.0, sT * nl);
+    float sr = 1.0 - 0.28 * rough * pr;
+    float graz = clamp(smooth_ + (1.0 - omr), 0.0, 1.0);
+    vec3 lc = vec3(1.2);
+    return diffColor * (giD + lc * dTerm)
+         + sT * lc * (specColor + (1.0 - specColor) * uPow5(1.0 - lh))
+         + sr * giS * mix(specColor, vec3(graz), uPow5(1.0 - nv));
+}
+
 void main() {
     // Foreground-only clip (transparent mode): drop geometry behind the
     // display plane. 0 = disabled (opaque path unaffected).
@@ -755,6 +823,31 @@ void main() {
         }
     }
 
+    // Sky rig: a headlight and a hemisphere ambient, both DIFFUSE ONLY.
+    // This is the Leia Viewer's rig carried over (ModelRenderer::kSky*): its
+    // camera spot fell to a per-vertex light on Android (one pixel light), and
+    // its ambient was a hemisphere gradient at intensity 2 -- neither ever put
+    // a highlight on anything. Both feed sceneDiffuse / sceneIrr like a scene
+    // light, so transmission takes them back out and the scatter lobe puts them
+    // back in exactly as it does for every other light.
+    if (ubo.headlight.w > 0.0) {
+        vec3 Lh = normalize(ubo.headlight.xyz);
+        vec3 hd = studioDiffuseLobe(N, V, Lh, albedo, f0, f90, metallic,
+                                    diffuseRoughness, ndotv) * ubo.headlight.w;
+        direct += hd;
+        sceneDiffuse += hd;
+        sceneIrr += vec3(ubo.headlight.w * max(dot(N, Lh), 0.0));
+    }
+    vec3 skyHemiDiffuse = vec3(0.0);
+    if (ubo.skyRig.z > 0.0) {
+        // three.js HemisphereLight form, as the studio rig uses below:
+        // irradiance mix(ground, sky, 0.5*N.y + 0.5) * intensity, Lambertian.
+        vec3 E = mix(ubo.hemiGround.rgb, ubo.hemiSky.rgb, 0.5 * N.y + 0.5) * ubo.skyRig.z * ao;
+        skyHemiDiffuse = E * albedo * (1.0 - metallic) / PI;
+        sceneDiffuse += skyHemiDiffuse;
+        sceneIrr += E;
+    }
+
     // Ambient = image-based lighting (split-sum): irradiance cube for diffuse,
     // prefiltered cube + BRDF LUT for specular.
     vec3 Fr = Fr_base;
@@ -772,7 +865,7 @@ void main() {
     // before the sphere loses its shading entirely.
     vec3 Nd = (diffuseRoughness > 0.0)
             ? normalize(mix(N, V, 0.5 * diffuseRoughness)) : N;
-    vec3 diffuseIBL = texture(irradianceMap, Nd).rgb * envScale() * albedo * (1.0 - metallic);
+    vec3 diffuseIBL = texture(irradianceMap, Nd).rgb * envDiffScale() * albedo * (1.0 - metallic);
     float maxLod = float(textureQueryLevels(prefilteredMap) - 1);
     // Anisotropic reflections: bend the reflection vector towards the direction
     // the highlight is stretched in. This is the glTF sample-viewer approach —
@@ -796,10 +889,10 @@ void main() {
     // demo takes the under-stated one. Worth revisiting under a real HDRI, where
     // there is no hard horizon for the bend to cross.
     vec3 reflDir = reflect(-V, N);
-    vec3 prefiltered = textureLod(prefilteredMap, reflDir, roughness * maxLod).rgb * envScale();
+    vec3 prefiltered = textureLod(prefilteredMap, reflDir, roughness * maxLod).rgb * envSpecScale();
     vec2 ab = texture(brdfLUT, vec2(ndotv, roughness)).rg;
     vec3 specularIBL = prefiltered * (Fr * ab.x + ab.y);
-    vec3 ambient = (diffuseIBL + specularIBL) * ao;
+    vec3 ambient = (diffuseIBL + specularIBL) * ao + skyHemiDiffuse;
 
     // Studio's indirect term. The page has NO environment map — its whole
     // indirect contribution is a HemisphereLight — so the sky IBL is knocked
@@ -847,7 +940,7 @@ void main() {
         float sheenV = V_Ashikhmin(ndotl, ndotv);
         direct += sheenColor * sheenD * sheenV * keyScale * ndotl;
         // Ambient sheen: the irradiance cube stands in for the full integral.
-        ambient += sheenColor * texture(irradianceMap, N).rgb * envScale()
+        ambient += sheenColor * texture(irradianceMap, N).rgb * envDiffScale()
                  * pow(1.0 - ndotv, 3.0) * ao;
     }
 
@@ -949,7 +1042,7 @@ void main() {
         }
 
         vec2 ccAb = texture(brdfLUT, vec2(ndotv, clearcoatRoughness)).rg;
-        vec3 ccIbl = textureLod(prefilteredMap, reflect(-V, Nc), clearcoatRoughness * maxLod).rgb * envScale()
+        vec3 ccIbl = textureLod(prefilteredMap, reflect(-V, Nc), clearcoatRoughness * maxLod).rgb * envSpecScale()
                    * (ccF0 * ccAb.x + ccAb.y);
 
         // What the base sees through the coat: tint, then darkening. Both are
@@ -1178,7 +1271,7 @@ void main() {
                 // unlit in Scene mode -- its diffuse is taken out above and
                 // nothing puts the scattered light back.
                 vec3 scatterBack = (lobeAlbedo / PI) * (vec3(keyScale) * ndotl + sceneIrr)
-                                 + texture(irradianceMap, N).rgb * envScale() * lobeAlbedo * ao;
+                                 + texture(irradianceMap, N).rgb * envDiffScale() * lobeAlbedo * ao;
                 // Forward half: what lies behind, fully diffused. The top mip of
                 // the scene chain is the most-blurred copy available, which is
                 // the closest stand-in for a diffuse transmission lobe.
@@ -1245,7 +1338,7 @@ void main() {
         // Ambient fuzz: the irradiance cube stands in for the full integral,
         // weighted by the same directional albedo. Same approximation the sheen
         // lobe makes, and the same caveat.
-        vec3 fuzzAmb = sheenColor * texture(irradianceMap, N).rgb * envScale() * Efz * ao;
+        vec3 fuzzAmb = sheenColor * texture(irradianceMap, N).rgb * envDiffScale() * Efz * ao;
         color = (fuzzDirect + fuzzAmb) * fuzzFactor
               + color * mix(1.0, 1.0 - Efz, fuzzFactor);
     }
@@ -1264,7 +1357,15 @@ void main() {
     // swapchain format gets that from the blit's hardware write). This runs
     // exactly once per pixel per pass, and the transmitted contribution folded
     // into `color` above has not been through it before.
-    color = applyToneMapping(color, ubo.tone);
+    if (ubo.skyRig.w > 0.5) {
+        // Leia Viewer reference: gamma-space shading, no curve, no exposure.
+        // Decoded with the 2.2 power the reference encoded with, so the
+        // transfer below hands the display what Unity did.
+        vec3 u = clamp(unityGammaRig(N, V, albedo, metallic, roughness, ao), 0.0, 1.0);
+        color = pow(u, vec3(2.2));
+    } else {
+        color = applyToneMapping(color, ubo.tone);
+    }
     if (ubo.cameraPos.w > 0.5) color = linearToSrgb(color);
     outColor = vec4(color, baseSample.a * pc.baseColorFactor.a);
     outSceneLinear = vec4(sceneLinear, baseSample.a * pc.baseColorFactor.a);

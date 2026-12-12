@@ -487,6 +487,11 @@ private:
                                  // z = 1 / mottle feature period, w = mottle amplitude
         float backdropTint[4];   // OKLab L, a, b of the light pool's centre; w = 1 / (2 sigma^2)
         float backdropCentre[4]; // xy = centre of the canvas on the display plane; zw unused
+        // ── Sky rig (LightingMode::Sky; kSky* in model_renderer.cpp) ────────
+        float headlight[4];      // xyz = world dir TO the light, w = intensity (0 = off)
+        float skyRig[4];         // x = IBL diffuse scale, y = IBL specular scale (1/1
+                                 // outside Sky), z = hemisphere ambient intensity,
+                                 // w = 1: Leia Viewer reference shading (debug)
     };
 
     bool createRenderTargets();
@@ -891,6 +896,9 @@ private:
     VkDescriptorPool      envPool_ = VK_NULL_HANDLE;
     VkDescriptorSet       envSet_ = VK_NULL_HANDLE;
     bool        envIsHdri_ = false;
+    // DXR_MODELVIEWER_UNITY_REFERENCE=1: shade with the Unity Leia Viewer
+    // emulation the Sky rig was fitted to (pbr.frag unityGammaRig), for A/B.
+    bool        unityReference_ = false;
     std::string envName_ = "analytic sky";
 
     // ── Grading (issue #70 phase 0) ──────────────────────────────────────────

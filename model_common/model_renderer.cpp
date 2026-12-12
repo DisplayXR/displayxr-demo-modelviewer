@@ -381,6 +381,18 @@ bool ModelRenderer::init(VkInstance instance,
 
     initialized_ = true;
     MV_LOG("ModelRenderer: initialized (%ux%u)\n", width_, height_);
+    // DXR_MODELVIEWER_LIGHTING=<sky|studio|room|none> starts in another lighting
+    // mode: the one way to pick a mode on platforms without the L key (macOS),
+    // and what a capture script uses to pin it.
+    if (const char* lm = std::getenv("DXR_MODELVIEWER_LIGHTING"); lm && lm[0]) {
+        LightingMode m;
+        if (parseLightingMode(lm, m)) setLightingMode(m);
+        else MV_LOG("ModelRenderer: DXR_MODELVIEWER_LIGHTING=%s not understood (ignored)\n", lm);
+    }
+    if (const char* ref = std::getenv("DXR_MODELVIEWER_UNITY_REFERENCE"); ref && ref[0] == '1') {
+        unityReference_ = true;
+        MV_LOG("ModelRenderer: Leia Viewer reference shading ON (debug)\n");
+    }
     return true;
 }
 
@@ -1788,6 +1800,45 @@ constexpr float kStudioHemiGround[3] = {0.057805f, 0.057805f, 0.057805f};
 // PR comment) while keeping the body's form readable in 3D.
 constexpr float kStudioIblScale = 0.15f;
 
+// ── Sky rig: the default look (LightingMode::Sky) ───────────────────────────
+//
+// Carried over from the Unity "Leia Viewer" app, whose converted assets are
+// the bulk of what this viewer is pointed at. That app ran Unity's built-in
+// pipeline in GAMMA colour space (Main3DViewerPreloads.unity), lit by:
+//   - Directional Light (1), intensity 1.2, white, Unity forward
+//     (0.512, -0.859, 0.004): a side key from the upper left;
+//   - Spot Light (2) next to the camera, colour 0.708, angle 150, range 300 -
+//     a headlight, and per-VERTEX on Android (Ultra quality = one pixel
+//     light), so diffuse only;
+//   - a skybox ambient at intensity 2 from the SkyboxPlus/Hemisphere gradient
+//     (top 0.364/0.379/0.425, equator 0.236, bottom 0.077/0.077/0.094,
+//     exposure 1.25) - a flat, near-neutral grey fill;
+//   - reflections from that same dim grey gradient, no probe; no fog, no tone
+//     curve, Bloom threshold 1.
+// Against that, this viewer's analytic sky put a saturated blue environment
+// and a sun disk into every reflection, and its one key came from the front
+// right. The assets read darker, more saturated, more contrasty and shinier.
+//
+// The numbers below were FITTED, not guessed: each light was captured alone
+// (macOS, Clamp curve, EV -1, decoded to linear), and the weights were fitted
+// against an in-shader emulation of the Unity render (Unity's gamma BRDF1 under
+// the rig above - DXR_MODELVIEWER_UNITY_REFERENCE=1 draws it) on Monster
+// Hunter, the Vespa and the NB sneaker, then nudged so DamagedHelmet keeps its
+// Khronos-calibrated brightness (masked mean 0.317 vs 0.322 before). The grade
+// stays PBR Neutral at 0 EV.
+constexpr float kSkyKeyDir[3] = {-0.512f, 0.859f, -0.004f};  // = sky.glsl's sun
+constexpr float kSkyKeyI      = 3.0f;    // x the shader's 3.0 key: 9 in all
+constexpr float kSkyHeadDir[3] = {0.0f, 0.15f, 1.0f};        // from the viewer
+constexpr float kSkyHeadI     = 1.0f;    // diffuse only
+constexpr float kSkyHemiI     = 1.5f;    // diffuse only
+constexpr float kSkyHemiSky    = 1.0f;   // neutral grey gradient
+constexpr float kSkyHemiGround = 0.3f;
+// The analytic sky's two halves, weighted apart: its diffuse half up (it is
+// the soft fill the Unity ambient was), its specular half down to 0.7 so the
+// blue sky and the sun stop reading as gloss on every surface.
+constexpr float kSkyIblDiffuse  = 1.5f;
+constexpr float kSkyIblSpecular = 0.8f;
+
 void normalizeInto(float out[4], const float dir[3], float intensity) {
     const float n = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
     const float inv = (n > 1e-6f) ? (1.0f / n) : 0.0f;
@@ -2602,9 +2653,9 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     // Key light (world space), normalized. Studio takes the page's key
     // direction; Sky and None keep the direction the analytic sky bakes its sun
     // at (sky.glsl uses the same vector, so lit and reflected highlights agree).
-    float lx = studio ? kStudioKeyDir[0] : 0.4f;
-    float ly = studio ? kStudioKeyDir[1] : 0.8f;
-    float lz = studio ? kStudioKeyDir[2] : 0.5f;
+    float lx = studio ? kStudioKeyDir[0] : kSkyKeyDir[0];
+    float ly = studio ? kStudioKeyDir[1] : kSkyKeyDir[1];
+    float lz = studio ? kStudioKeyDir[2] : kSkyKeyDir[2];
     float ln = std::sqrt(lx * lx + ly * ly + lz * lz);
     ub.lightDir[0] = lx / ln; ub.lightDir[1] = ly / ln; ub.lightDir[2] = lz / ln;
     ub.lightDir[3] = (clipFar > 0.0f) ? clipFar : 0.0f;  // foreground clip (view-space)
@@ -2624,7 +2675,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     // the scene does not have, so it goes off as in Room.
     ub.tone[2] = (lightingMode_ == LightingMode::NoLights
                   || lightingMode_ == LightingMode::Room
-                  || lightingMode_ == LightingMode::Scene || envIsHdri_) ? 0.0f : 1.0f;
+                  || lightingMode_ == LightingMode::Scene || envIsHdri_) ? 0.0f : kSkyKeyI;
     // Probe SELECT, not a bool: 1 = transmission (#75), 2 = facing (#98). One
     // lane, one meaning — init() makes the two mutually exclusive.
     ub.tone[3] = facingProbe_ ? 2.0f : (transmissionProbe_ ? 1.0f : 0.0f);
@@ -2647,6 +2698,21 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     ub.hemiGround[0] = kStudioHemiGround[0];
     ub.hemiGround[1] = kStudioHemiGround[1];
     ub.hemiGround[2] = kStudioHemiGround[2];
+    // Sky rig: its hemisphere ambient is a neutral grey gradient, not the
+    // studio's white/0x444444 one (see kSkyHemi*). hemiSky.w is the
+    // extTexAll flag, written elsewhere: leave it.
+    const bool skyRig = (lightingMode_ == LightingMode::Sky) && !envIsHdri_;
+    if (skyRig) {
+        for (int i = 0; i < 3; ++i) {
+            ub.hemiSky[i]    = kSkyHemiSky;
+            ub.hemiGround[i] = kSkyHemiGround;
+        }
+    }
+    normalizeInto(ub.headlight, kSkyHeadDir, skyRig ? kSkyHeadI : 0.0f);
+    ub.skyRig[0] = skyRig ? kSkyIblDiffuse  : 1.0f;
+    ub.skyRig[1] = skyRig ? kSkyIblSpecular : 1.0f;
+    ub.skyRig[2] = skyRig ? kSkyHemiI       : 0.0f;
+    ub.skyRig[3] = unityReference_ ? 1.0f : 0.0f;
 
     // Scene lights. Written unconditionally like the studio rig; the shader
     // reads them only when sceneInfo.y is 1.
