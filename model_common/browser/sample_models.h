@@ -31,8 +31,6 @@ inline constexpr SampleModel kSampleModels[] = {
     {"sample.glb", "Damaged Helmet"},
     {"Fox.glb", "Fox"},
     {"CesiumMan.glb", "Cesium Man"},
-    {"BoxAnimated.glb", "Box Animated"},
-    {"AnimatedMorphCube.glb", "Animated Morph Cube"},
     // Not in git: fetched at build time from the sample-models-v1 release
     // (assets/remote_samples.json, scripts/fetch_samples.cmake).
     {"monster_hunter_jagernaut.glb", "Monster Hunter"},

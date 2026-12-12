@@ -202,8 +202,6 @@ Section "DXR Model Viewer" SecDemo
     ; The in-app model browser's other samples, and every sample's thumbnail.
     File "${BIN_DIR}\Fox.glb"
     File "${BIN_DIR}\CesiumMan.glb"
-    File "${BIN_DIR}\BoxAnimated.glb"
-    File "${BIN_DIR}\AnimatedMorphCube.glb"
     ; Fetched at build time (assets/remote_samples.json), copied next to the exe by CMake.
     File "${BIN_DIR}\monster_hunter_jagernaut.glb"
     File "${BIN_DIR}\tree_cascade.glb"

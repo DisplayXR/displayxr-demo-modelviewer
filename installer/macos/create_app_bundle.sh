@@ -102,7 +102,7 @@ if [ -f "$ARTIFACT_DIR/assets/sample.glb" ]; then
 fi
 # Material grid (#70): every material feature in one scene, for Open… not startup.
 # The in-app browser's other samples and their thumbnails (Resources/thumbs/).
-for m in Fox CesiumMan BoxAnimated AnimatedMorphCube; do
+for m in Fox CesiumMan; do
     if [ -f "$ARTIFACT_DIR/assets/$m.glb" ]; then cp "$ARTIFACT_DIR/assets/$m.glb" "$APP_BUNDLE/Contents/Resources/"; fi
 done
 # The samples fetched at build time (assets/remote_samples.json), staged by build_macos.sh.
