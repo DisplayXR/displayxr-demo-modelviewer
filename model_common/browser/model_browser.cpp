@@ -6,10 +6,10 @@
 #include "model_provider.h"
 
 #include "Log.h"
-#include "ui/Icons.h"
-#include "ui/TransportUI.h"
-#include "ui/UiScale.h"
-#include "ui/UiText.h"
+#include "dxr_ui/icons.h"
+#include "dxr_ui/style.h"
+#include "dxr_ui/ui_scale.h"
+#include "dxr_ui/text.h"
 
 #include "imgui.h"
 
@@ -23,11 +23,11 @@ namespace mvbrowser {
 
 namespace {
 
-using mp::ui::DeskText;
-using mp::ui::Dp;
-using mp::ui::Glyph;
-using mp::ui::Px;
-using mp::ui::TextStyle;
+using dxr::ui::DeskText;
+using dxr::ui::Dp;
+using dxr::ui::Glyph;
+using dxr::ui::Px;
+using dxr::ui::TextStyle;
 
 constexpr int kSlots = 16;           // thumbnails kept in the atlas (touch)
 constexpr int kDeskSlots = 48;       // ... and on desktop, where more tiles fit
@@ -58,7 +58,7 @@ const ImU32 kAccent = IM_COL32(51, 166, 255, 255);
 const ImU32 kAccentWeak = IM_COL32(51, 166, 255, 41);
 
 struct FontScope {
-	explicit FontScope(TextStyle style) { ImGui::PushFont(mp::ui::StyleFont(style)); }
+	explicit FontScope(TextStyle style) { ImGui::PushFont(dxr::ui::StyleFont(style)); }
 	~FontScope() { ImGui::PopFont(); }
 	FontScope(const FontScope &) = delete;
 	FontScope &operator=(const FontScope &) = delete;
@@ -66,7 +66,7 @@ struct FontScope {
 
 // A desktop type size while it lives (the UI font where the scale is not built).
 struct DeskFont {
-	explicit DeskFont(DeskText style) { ImGui::PushFont(mp::ui::DeskFont(style)); }
+	explicit DeskFont(DeskText style) { ImGui::PushFont(dxr::ui::DeskFont(style)); }
 	~DeskFont() { ImGui::PopFont(); }
 	DeskFont(const DeskFont &) = delete;
 	DeskFont &operator=(const DeskFont &) = delete;
@@ -143,7 +143,7 @@ void DrawAnimatedBadge(ImDrawList *dl, float ax, float ay, float d, float inset)
 {
 	const ImVec2 c(ax + inset + d * 0.5f, ay + inset + d * 0.5f);
 	dl->AddCircleFilled(c, d * 0.5f, kBadge);
-	mp::ui::DrawGlyph(dl, Glyph::Play, ImVec2(c.x + d * 0.035f, c.y), d * 0.6f, kText);  // nudged right: optical centre
+	dxr::ui::DrawGlyph(dl, Glyph::Play, ImVec2(c.x + d * 0.035f, c.y), d * 0.6f, kText);  // nudged right: optical centre
 }
 
 } // namespace
@@ -345,7 +345,7 @@ ModelBrowser::DrawTilePicture(ImDrawList *dl, const dxr::browser::Item &item, fl
 	} else if (desktop) {
 		DrawModelGlyph(dl, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (bx - ax) * 0.36f, kTextFaint);
 	} else {
-		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (bx - ax) * 0.4f, kDim);
+		dxr::ui::DrawGlyph(dl, Glyph::Files, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (bx - ax) * 0.4f, kDim);
 	}
 	if ((item.tags & kTagAnimated) != 0) {
 		// Animated: a small round play badge in the tile's top-left corner.
@@ -368,7 +368,7 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	// ── Layout, HUD pixels ──
 	const float margin = std::round(Dp(16.0f));
 	const float gutter = std::round(Dp(12.0f));
-	const float top = mp::ui::g_systemBarTop;
+	const float top = dxr::ui::g_systemBarTop;
 	const float barH = std::round(Dp(64.0f));
 	const float button = std::round(Dp(48.0f));
 	const ImVec2 backA(margin, top + (barH - button) * 0.5f);
@@ -421,7 +421,7 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	};
 
 	const float gridTop = top + barH;
-	const float gridBottom = hudH - mp::ui::g_systemBarBottom;
+	const float gridBottom = hudH - dxr::ui::g_systemBarBottom;
 	const float viewH = std::max(0.0f, gridBottom - gridTop);
 
 	// The grid: the player's column rule, then capped so five models make big tiles.
@@ -500,7 +500,7 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, false, !(paired && seeThrough_));
 		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
-		const std::string caption = mp::ui::FitText(item.Caption(), tile);
+		const std::string caption = dxr::ui::FitText(item.Caption(), tile);
 		const ImVec2 size = ImGui::CalcTextSize(caption.c_str());
 		dl->AddText(ImVec2(std::round(a.x + (tile - size.x) * 0.5f), std::round(b.y + (captionH - size.y) * 0.5f)),
 		            kText, caption.c_str());
@@ -510,19 +510,19 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	// Top bar: Back, the source's name, Other files...
 	dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(hudW, gridTop), kPage);
 	if (pressed_ == Target::Back) dl->AddRectFilled(backA, backB, kPillPressed, button * 0.5f);
-	mp::ui::DrawGlyph(dl, Glyph::Back, ImVec2((backA.x + backB.x) * 0.5f, (backA.y + backB.y) * 0.5f), button, kText);
+	dxr::ui::DrawGlyph(dl, Glyph::Back, ImVec2((backA.x + backB.x) * 0.5f, (backA.y + backB.y) * 0.5f), button, kText);
 	{
 		FontScope f(TextStyle::Title);
-		const std::string fitted = mp::ui::FitText(title, titleMaxW);
+		const std::string fitted = dxr::ui::FitText(title, titleMaxW);
 		const float h = ImGui::GetFontSize();
 		dl->AddText(ImVec2(titleX, std::round(top + (barH - h) * 0.5f)), kText, fitted.c_str());
 	}
 	dl->AddRectFilled(otherA, otherB, pressed_ == Target::OtherFiles ? kPillPressed : kPill, pillH * 0.5f);
 	if (otherCompact) {
-		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2((otherA.x + otherB.x) * 0.5f, (otherA.y + otherB.y) * 0.5f),
+		dxr::ui::DrawGlyph(dl, Glyph::Files, ImVec2((otherA.x + otherB.x) * 0.5f, (otherA.y + otherB.y) * 0.5f),
 		                  Dp(32.0f), kText);
 	} else {
-		mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(otherA.x + Dp(16.0f) + Dp(12.0f), (otherA.y + otherB.y) * 0.5f),
+		dxr::ui::DrawGlyph(dl, Glyph::Files, ImVec2(otherA.x + Dp(16.0f) + Dp(12.0f), (otherA.y + otherB.y) * 0.5f),
 		                  Dp(32.0f), kText);
 		FontScope f(TextStyle::Row);
 		const float h = ImGui::GetFontSize();
@@ -613,7 +613,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const ImVec2 b(a.x + btn, a.y + btn);
 		if (ImGui::IsItemActive()) dl->AddRectFilled(a, b, kPressFill, rounding);
 		else if (hovered) dl->AddRectFilled(a, b, kHoverFill, rounding);
-		mp::ui::DrawGlyph(dl, Glyph::Back, ImVec2(a.x + btn * 0.5f, a.y + btn * 0.5f), btn * 0.95f,
+		dxr::ui::DrawGlyph(dl, Glyph::Back, ImVec2(a.x + btn * 0.5f, a.y + btn * 0.5f), btn * 0.95f,
 		                  hovered ? kText : kTextDim);
 		if (hovered) ImGui::SetTooltip("Back to the model (Esc)");
 		if (clicked) action = Action::Close;
@@ -649,10 +649,10 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const bool hovered = ImGui::IsItemHovered();
 		dl->AddRectFilled(a, b, ImGui::IsItemActive() ? kPressFill : hovered ? kPressFill : kHoverFill, rounding);
 		if (compact) {
-			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + btn * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
+			dxr::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + btn * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
 			                  hovered ? kText : kTextDim);
 		} else {
-			mp::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
+			dxr::ui::DrawGlyph(dl, Glyph::Files, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + btn * 0.5f), icon * 1.6f,
 			                  hovered ? kText : kTextDim);
 			DeskFont f(DeskText::Body);
 			dl->AddText(ImVec2(a.x + Px(10.0f) + icon + Px(8.0f), a.y + Round((btn - ImGui::GetFontSize()) * 0.5f)),
@@ -685,7 +685,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		const dxr::browser::Source *s =
 		    source_ < library_.Sources().size() ? &library_.Sources()[source_] : nullptr;
 		DeskFont f(DeskText::Title);
-		const std::string title = mp::ui::FitText(s ? s->name : std::string("Samples"), std::max(0.0f, otherX - Px(12.0f) - titleX));
+		const std::string title = dxr::ui::FitText(s ? s->name : std::string("Samples"), std::max(0.0f, otherX - Px(12.0f) - titleX));
 		dl->AddText(ImVec2(titleX, Round((headerH - ImGui::GetFontSize()) * 0.5f)), kText, title.c_str());
 	}
 
@@ -730,7 +730,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 			                    : tag == kSourceRecent ? Glyph::Recent
 			                    : folder               ? Glyph::Pin
 			                                           : Glyph::AllMedia;
-			mp::ui::DrawGlyph(dl, glyph, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + rowH * 0.5f), icon * 1.6f,
+			dxr::ui::DrawGlyph(dl, glyph, ImVec2(a.x + Px(10.0f) + icon * 0.5f, a.y + rowH * 0.5f), icon * 1.6f,
 			                  on ? kAccent : hovered ? kText : kTextDim, on);
 			const float textX = a.x + Px(10.0f) + icon + Px(10.0f);
 			float right = b.x - Px(8.0f);
@@ -741,7 +741,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 			const bool overClose = folder && hovered && Inside(io.MousePos.x, io.MousePos.y, ca, cb);
 			if (folder && hovered) {
 				if (overClose) dl->AddRectFilled(ca, cb, kPressFill, Px(4.0f));
-				mp::ui::DrawGlyph(dl, Glyph::Close, ImVec2((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f), closeS * 0.9f,
+				dxr::ui::DrawGlyph(dl, Glyph::Close, ImVec2((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f), closeS * 0.9f,
 				                  overClose ? kText : kTextDim);
 				right = ca.x - Px(4.0f);
 				if (overClose) {
@@ -760,7 +760,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 			DeskFont f(DeskText::Body);
 			const std::string label = add ? std::string("Add folder...") : sources[k].name;
 			dl->AddText(ImVec2(textX, a.y + Round((rowH - ImGui::GetFontSize()) * 0.5f)),
-			            on || hovered ? kText : kTextDim, mp::ui::FitText(label, std::max(0.0f, right - textX)).c_str());
+			            on || hovered ? kText : kTextDim, dxr::ui::FitText(label, std::max(0.0f, right - textX)).c_str());
 			if (add && hovered) ImGui::SetTooltip("Add a folder of models to this list");
 			if (clicked) {
 				if (add) {
@@ -818,7 +818,7 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 		}
 		if (hovered) dl->AddRect(a, b, kAccent, rounding, 0, Px(2.0f));
 		DeskFont f(DeskText::Body);
-		const std::string caption = mp::ui::FitText(item.Caption(), tile);
+		const std::string caption = dxr::ui::FitText(item.Caption(), tile);
 		const ImVec2 size = ImGui::CalcTextSize(caption.c_str());
 		dl->AddText(ImVec2(Round(a.x + (tile - size.x) * 0.5f), Round(b.y + (captionH - size.y) * 0.5f)),
 		            hovered ? kText : kTextDim, caption.c_str());
