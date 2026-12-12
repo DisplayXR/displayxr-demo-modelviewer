@@ -39,13 +39,6 @@ FetchContent_Declare(glm
     GIT_TAG        1.0.1)
 FetchContent_MakeAvailable(glm)
 
-# ── stb (stb_truetype.h for the button-bar glyph bake; header-only, no
-# CMakeLists so MakeAvailable just populates the source dir) ───────────────
-FetchContent_Declare(stb
-    GIT_REPOSITORY https://github.com/nothings/stb.git
-    GIT_TAG        master)
-FetchContent_MakeAvailable(stb)
-
 # ── displayxr-common (header-only rules: dxr_view_config.h; displayxr::browser) ──
 # DxrSelectViewConfigType + DxrAliasInactiveViews (runtime #1486 / ADR-041)
 # come from displayxr-common — the ONE shared implementation every leg uses.
@@ -57,8 +50,9 @@ FetchContent_MakeAvailable(stb)
 # case (ADR-066); >= v2.35.0: robust_frame.h (#92).
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
-    GIT_TAG        v2.41.0
-    GIT_SHALLOW    TRUE)
+    # feat/ui-kit (displayxr-common#106): displayxr::ui. Pinned by sha until tagged.
+    GIT_TAG        52ec1ac5d388647ee178722ba33226f476b75f81
+    GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
     FetchContent_Populate(displayxr_common_rules)
@@ -72,10 +66,16 @@ endif()
 add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/browser
                  ${displayxr_common_rules_BINARY_DIR}/dxr_browser EXCLUDE_FROM_ALL)
 
+# displayxr::ui: the viewers' control kit (Dear ImGui + the Vulkan backend, the ImGui HUD
+# layer, icons, the dark-glass style and the viewer chrome: top bar, dock, More, sheets).
+# Self-contained like the browser; it fetches Dear ImGui itself.
+add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/ui
+                 ${displayxr_common_rules_BINARY_DIR}/dxr_ui EXCLUDE_FROM_ALL)
+
 # ── In-app model browser (model_common/browser/, shared with desktop) ─────
 # The runtime's overlay covers the window, so the NativeActivity input queue never
 # sees a touch: touches reach the browser through browser_hud's push_touch (JNI).
-# browser.cmake fetches Dear ImGui, generates ui_font.h and lists the shared sources;
+# browser.cmake lists the shared sources (Dear ImGui comes with displayxr::ui);
 # only the logcat shim and the APK-asset reader live here, in browser/.
 include(${MODEL_COMMON}/browser/browser.cmake)
 list(APPEND MV_BROWSER_SOURCES
@@ -123,7 +123,6 @@ find_package(OpenXR REQUIRED CONFIG)
 
 add_library(model_viewer_vk_android SHARED
     main.cpp
-    hud_bar.cpp
     stb_impl.cpp
     # ── SHARED renderer (model_common/), gltf-only subset ──
     ${MODEL_COMMON}/model_renderer.cpp
@@ -135,7 +134,6 @@ add_library(model_viewer_vk_android SHARED
     ${MODEL_COMMON}/model_vulkan_utils.cpp
     ${MODEL_COMMON}/orbit_motion.cpp            # fling inertia + reset glide (docs/orbit-motion.md)
     ${MV_BROWSER_SOURCES}
-    ${MV_IMGUI_SOURCES}
     ${SHADER_HEADERS})
 
 target_include_directories(model_viewer_vk_android PRIVATE
@@ -144,20 +142,18 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${MODEL_COMMON}                             # model_renderer.h, model_loader.h, ...
     ${tinygltf_SOURCE_DIR}                      # tiny_gltf.h + json.hpp + stb_image.h
     ${glm_SOURCE_DIR}                           # glm/ (header-only)
-    ${stb_SOURCE_DIR}                           # stb_truetype.h (button bar)
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
-    ${MV_BROWSER_INCLUDE_DIRS}                  # model_common/browser/ + the player's copies, ImGui, ui_font.h
+    ${MV_BROWSER_INCLUDE_DIRS}                  # model_common/browser/ + the player's remaining copies
     ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_model_io.h
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
 
-# The copied ImGuiLayer builds WITH ImGui but without the player's SDL / X11 backends.
-target_compile_definitions(model_viewer_vk_android PRIVATE MEDIAPLAYER_WITH_IMGUI=1)
 
 set_target_properties(model_viewer_vk_android PROPERTIES
     LINK_FLAGS "-u ANativeActivity_onCreate")
 
 target_link_libraries(model_viewer_vk_android
     displayxr::browser                          # "dxr_browser/<file>.h" (displayxr-common)
+    displayxr::ui                               # "dxr_ui/<file>.h" + Dear ImGui (displayxr-common)
     native_app_glue
     OpenXR::openxr_loader
     vulkan

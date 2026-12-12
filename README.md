@@ -506,6 +506,18 @@ the rear depth budget and the space your tracked hands live in all stay put
 while the model turns, scales and slides in front of them (a turntable, see
 *Hand tracking* below). Mouse, keys and hands feed the same state and agree.
 
+**On-window controls (every platform).** The Library is the home screen: a
+standalone launch that names no model opens on it. Over a model, a top bar
+(**Library**, the model's name, **Open**, **Help**, **More**) and a dock
+(**2D | 3D**, play / pause and the clip picker for animated models,
+**Auto-rotate**, **Reset**, **Lighting**) carry the common actions; **More**
+holds see-through (desktop), lighting, exposure, tone curve, info and the
+shortcut list. On a narrow or short window, labels drop and the rarer controls
+move into **More**. In 3D the controls fade after 4 s without input and come
+back on any; in 2D they stay. In see-through mode nothing but the model shows.
+On Android the same controls are touch-sized, sheets rise from the bottom on a
+phone, and **F1** / **?** on desktop open the shortcut list.
+
 | Input | Action |
 |---|---|
 | WASD / Q / E | Slide the model (moves the point that sits on the display plane) |
@@ -516,15 +528,16 @@ while the model turns, scales and slides in front of them (a turntable, see
 | `-` / `=` | Decrease / increase depth + IPD together (10 %–100 %) |
 | `M` | Auto-orbit: slow turntable rotation when idle |
 | `Ctrl+Shift+3` | Toggle 2D / 3D (`Ctrl+Shift+2` = 2D, `Ctrl+Shift+1` = 3D). The DisplayXR-wide 2D/3D keys: the physical top-row digit keys on every layout, Control (never Cmd) on macOS. Bare `V` / `0` / `1` no longer switch; for one release a bare `V` shows "2D/3D is now Ctrl+Shift+3" |
-| `Ctrl+O` or top-bar **Open…** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment. Standalone, this opens the in-app model browser (Samples, Recent, your folders; **Other files…** for the system dialog, `Esc` to go back); under a workspace controller, the workspace's file dialog. `DXR_MODELVIEWER_BROWSER=0` skips the browser |
+| `Ctrl+O` or top-bar **Open** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment. Standalone, this opens the in-app model browser (Samples, Recent, your folders; **Other files…** for the system dialog, `Esc` to go back); under a workspace controller, the workspace's file dialog. `DXR_MODELVIEWER_BROWSER=0` skips the browser |
 | Drag-and-drop (Windows, macOS) | Load a supported model, or an `.hdr` environment, dropped onto the window |
 | `[` / `]` | Exposure down / up, in quarter stops |
 | `G` | Cycle the tone curve (PBR Neutral → ACES → none) |
 | `L` | Cycle the lighting mode (sky → studio → room → none → scene, the last only for a model that carries lights) — see *Environment and grading* |
 | Space | Reset pose, zoom, depth (and the two-hand roll) |
-| Tab | Toggle HUD |
-| Ctrl+T | Toggle transparent background (desktop see-through; Windows only) |
-| Esc | Quit |
+| Tab | Toggle the info panel |
+| `F1` / `?` | The shortcut list |
+| Ctrl+T | Toggle transparent background (desktop see-through; Cmd+T on macOS) |
+| Esc | Close an open sheet; otherwise quit |
 
 **Depth-aware cursor.** Where the model pops out of the glass under the
 pointer, the runtime draws the cursor just in front of it (runtime ≥ v2.36,
@@ -675,8 +688,8 @@ redirect re-check, cap, timeouts and SHA-1-named cache files) into
 `$XDG_CACHE_HOME/displayxr/<viewer>` (`~/.cache/...` by default), through
 libcurl loaded at run time — the `.deb` Recommends `curl`, which provides it;
 without it a URL reports "no HTTP library" and local paths work as before.
-`--title` is appended to the window title. With no toast layer on Linux, the
-download progress and any error go to the log.
+`--title` is appended to the window title. On Linux the download progress and
+any error go to the log.
 
 A refused or forwarded launch also raises a message box, because a protocol
 launch has no console and without one a rejected link is indistinguishable

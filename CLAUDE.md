@@ -439,10 +439,10 @@ divergences, both forced by the Linux window systems:
    **`XR_DXR_weave` is strictly optional here:** the entry point is resolved at
    runtime (`DxrWeaveSnap`); when a runtime does not serve it the drag runs
    unsnapped.
-2. **No HUD, no toasts, no button bar.** `HudRenderer` is a Direct2D +
-   DirectWrite rasterizer; there is no Linux backend. Every state change that
-   would have been a toast is a `LOG_INFO` line instead. TAB tracks a
-   `hudVisible` flag that nothing draws yet.
+2. **The viewer chrome is the on-window UI** (`displayxr::ui`, shared with
+   every leg — `model_common/browser/README.md`): top bar, dock, More, the
+   shortcuts sheet, toasts and the TAB info panel. `HudRenderer` (Direct2D)
+   stays Windows-only and is not used for it.
 
 **Transparent background (Ctrl+T) + click-through — Windows parity.** The window
 is always created on a 32-bit ARGB visual and the session with
@@ -492,7 +492,7 @@ cube-test-app key; the demos stay on MANAGED). `MODEL_TRANSPARENT=1` /
 rest of the undock flags log "not supported on macOS"); `MODEL_TRANSPARENT=0`
 = `XR_FALSE`, opaque window, Ctrl+T refuses with a log line + toast.
 Transparent mode: `NSFloatingWindowLevel` (keep-above; fullscreen keeps its
-own level), no window shadow, an AppKit toast, auto-orbit held while
+own level), no window shadow, no chrome, auto-orbit held while
 standalone, `dxr::ResolveClipPlanes` far at the ZDP when the runtime gives no
 budget. **Click-through** (`macos/clickthrough.{h,cpp}`): the Linux coverage
 readback verbatim (first+last view tile, fence-pipelined HOST_CACHED,
@@ -501,8 +501,8 @@ alpha > 8, 1-texel dilation, `DXR_CLICKTHROUGH_TEXEL_PX` / `_DILATE` /
 `[NSEvent mouseLocation]` every frame and sets `NSWindow.ignoresMouseEvents`
 for the point under the cursor — a window that ignores the mouse gets no
 mouse-moved events, so it could never turn itself back on from window events.
-Never flips while a button is held; the app's AppKit controls (top bar, HUD,
-toast) stay clickable; below 64×64 px of silhouette the window stays
+Never flips while a button is held; in see-through there is no on-window chrome
+(`displayxr::ui` draws nothing then), so only the silhouette takes clicks; below 64×64 px of silhouette the window stays
 clickable. Test levers: `kill -USR1 <pid>` = Ctrl+T (no TCC needed), and
 `DXR_MODELVIEWER_ALPHA_PROBE=1` logs the raw alpha the app submits
 (min/max/zero/full, from the same readback, also in opaque mode) plus the

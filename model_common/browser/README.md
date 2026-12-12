@@ -49,10 +49,39 @@ pin displayxr-common (v2.39.0 or later: `grid_3d.h`, `ViewPrefs::grid3D`) and li
 `"dxr_browser/<file>.h"`.
 
 `browser.cmake` (included by `model_common/CMakeLists.txt`, which builds the
-`model_browser` static library for the desktop legs, and by the Android CMake) fetches
-Dear ImGui v1.91.5, compiles in the UI font, lists the sources, and gives
-`mv_copy_browser_samples(<target>)`, which copies the extra samples and `thumbs/` next to
-a desktop executable.
+`model_browser` static library for the desktop legs, and by the Android CMake) lists the
+sources and gives `mv_copy_browser_samples(<target>)`, which copies the extra samples and
+`thumbs/` next to a desktop executable. Dear ImGui, the HUD layer, the icons, the text
+helpers and the UI font come from displayxr-common's viewer control kit,
+`displayxr::ui` (`common/ui/`, namespace `dxr::ui`), which every leg links.
+
+## The viewer chrome (`displayxr::ui`)
+
+While the page is hidden, the same HUD layer carries the viewer's own controls, drawn by
+the kit's `dxr::ui::Chrome` from controls passed as data (`browser_hud.cpp`,
+`ViewerFrame`):
+
+- **Top bar:** Back to Library (when the Library is available), the model's name, Open,
+  Help, More.
+- **Dock:** 2D | 3D, play / pause and the clip picker (animated models), auto-rotate,
+  reset, lighting.
+- **More:** see-through (desktop), lighting, exposure, tone curve, info, the shortcuts.
+- **Sheets:** More, the clip list and the shortcuts (Gestures on touch); bottom sheets on
+  a narrow touch window.
+
+It lays out by window size class (Compact under 600 dp, Medium, Expanded from 1024 dp;
+one merged bottom bar under 480 dp tall): labels drop first, then the lowest-priority
+controls fold into More. In 3D it fades after 4 s without input and comes back on any;
+in 2D it stays. In see-through mode there is no chrome at all, only the model.
+
+Each leg describes its state every frame (`mvbrowser::ViewerState`) and services what was
+pressed (`ViewerPress`): the 2D | 3D switch raises the same request as the leg's mode
+keys, so the `dxr::ModeSwitch` glide runs. A press that starts on the chrome
+(`mvbrowser::chrome_hit`) belongs to it and never orbits the model. The Library is the
+home screen: a standalone launch that names no model opens on it, with the sample loaded
+behind it (`DXR_MODELVIEWER_BROWSER=model`, Android `debug.dxr.mv.browser=model`, skips
+it). `DXR_MODELVIEWER_CHROME=pin|hide|help|more` (desktop) keeps the chrome up, hides it,
+or opens a sheet, for captures.
 
 ## `from_mediaplayer/`: verbatim copies, do not edit
 
@@ -60,36 +89,17 @@ Every file under `from_mediaplayer/` is a **byte-identical** copy of the file of
 same path under `src/` in
 [`DisplayXR/displayxr-demo-mediaplayer`](https://github.com/DisplayXR/displayxr-demo-mediaplayer)
 at commit **`d10a520fdd29da0523617bb85a73ae3e41b93e3b`** ("Release v1.27.1").
-
-They stay byte-identical so they can later be pulled out into one shared component
-that both apps use. Do not edit or reformat them (no `clang-format`). To change one,
-change it in the player and copy it again. To check the copies:
-
-```sh
-cd displayxr-demo-mediaplayer
-for f in $(cd <this dir>/from_mediaplayer && find . -type f); do
-  git show d10a520:src/${f#./} | diff -q - <this dir>/from_mediaplayer/$f
-done
-```
+Do not edit or reformat them (no `clang-format`); to change one, change it in the player
+and copy it again. The player's `ui/` copies and their shims are gone: the kit replaced
+them.
 
 | File | What it does |
 |---|---|
 | `browser/ThumbnailAtlas.{h,cpp}` | thumbnails in one Vulkan atlas, registered as ImGui textures |
-| `ui/ImGuiLayer.{h,cpp}` | Dear ImGui rendered into an OpenXR HUD swapchain, touch through `PushPointer`; desktop feeds ImGui's mouse and keys directly |
-| `ui/Icons.{h,cpp}`, `ui/UiText.{h,cpp}`, `ui/UiScale.h` | hand-drawn icons, text fitting, dp and UI scale |
 | `ColorPolicy.h`, `Log.h` | swapchain format helpers, the log interface |
 
-The Inter SemiBold UI font (OFL-1.1) is copied from the player's
-`third_party/fonts/inter/` to `third_party/fonts/inter/` here and compiled in as
-`ui_font.h` by `browser.cmake`, as the player's `cmake/UiFont.cmake` does.
-
-## `shim/`: what the copies include that is not copied
-
-| Shim | Stands in for | Why |
-|---|---|---|
-| `shim/ui/TransportUI.h` + `shim/transport_ui_shim.cpp` | the player's `src/ui/TransportUI.{h,cpp}` | `ImGuiLayer.cpp` and `Icons.cpp` use its style and type scale only; the bodies are the player's |
-| `android/src/main/cpp/browser/log_android.cpp` | the player's Android log implementation | `mp::Log` to logcat |
-| `log_desktop.cpp` | the player's desktop log implementation | `mp::Log` to the app's log (Windows) or stdout (macOS, Linux) |
+`android/src/main/cpp/browser/log_android.cpp` and `log_desktop.cpp` implement `mp::Log`
+(logcat; the app's log or stdout).
 
 ## The model viewer's own files
 

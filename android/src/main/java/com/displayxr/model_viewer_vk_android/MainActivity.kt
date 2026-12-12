@@ -24,19 +24,13 @@ import android.app.NativeActivity
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
-import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
+import android.view.WindowInsets
 import android.widget.Toast
 
 class MainActivity : NativeActivity() {
@@ -78,46 +72,30 @@ class MainActivity : NativeActivity() {
     // model reload — model switching moves to the planned button UI).
     private external fun nativeResetView()
 
-    // Single tap (not part of a double-tap): shows / interacts with the native
-    // window-space button bar. Coords in view pixels.
-    private external fun nativeOnTap(x: Float, y: Float)
-
-    // Polled: true once when the native Open button was tapped → launch the
+    // Polled: true once when the chrome's Open (or Back with no Library) was tapped → launch the
     // SAF document picker (native code can't start an Intent itself).
     private external fun nativeConsumeOpenRequest(): Boolean
 
     // Hand a picked model (already copied into app-private storage) to native.
     private external fun nativeOpenModelPath(path: String)
 
-    // ── Widget button bar (default UI while runtime#506 is open) ────────────
-    // True when debug.dxr.mv.ws_ui=1 selected the native window-space bar
-    // instead (the #506 test client) — taps are then forwarded to nativeOnTap.
-    private external fun nativeUseWindowSpaceUi(): Boolean
-
-    // Mode button → next display rendering mode (serviced on android_main).
-    private external fun nativeCycleMode()
-
-    // Animation button → next clip / play-pause toggle.
-    private external fun nativeAnimAction()
-
-    // "Mode: <name>" for the Mode button.
-    private external fun nativeGetModeLabel(): String
-
-    // Clip name / "Paused"; empty = model has no animations (hide the button).
-    private external fun nativeGetAnimLabel(): String
-
     // ── In-app model browser (native, browser/browser_hud.h) ────────────────
-    // Open → show the browser; false when it is unavailable (use the picker).
-    private external fun nativeBrowserOpen(): Boolean
-
-    // True while the browser shows: touches go to it, not to the orbit.
+    // True while the browser (the Library page) shows: touches go to it, not to the orbit.
     private external fun nativeBrowserShowing(): Boolean
 
-    // One touch for the browser, in window fractions.
+    // One touch for the HUD (the Library page or the viewer chrome), in window fractions.
     private external fun nativeBrowserTouch(action: Int, fx: Float, fy: Float)
 
-    // Back: true if it closed the browser.
+    // Back: true if it closed a chrome sheet or the Library.
     private external fun nativeBrowserBack(): Boolean
+
+    // ── The viewer chrome (displayxr::ui, drawn natively in the HUD layer) ──
+    // Does a press at window fraction (fx, fy) land on the chrome? Then the whole
+    // gesture goes to nativeBrowserTouch, not the orbit.
+    private external fun nativeChromeHit(fx: Float, fy: Float): Boolean
+
+    // The system bars' and the cutout's insets, as window fractions (l, t, r, b).
+    private external fun nativeSetInsets(l: Float, t: Float, r: Float, b: Float)
 
     // First installed runtime package, preferring out_of_process. Null if none.
     private val installedRuntime: String? by lazy {
@@ -143,27 +121,13 @@ class MainActivity : NativeActivity() {
                     return true
                 }
 
-                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    try {
-                        if (nativeUseWindowSpaceUi()) {
-                            nativeOnTap(e.x, e.y)  // #506 test path
-                        } else {
-                            showButtonBar()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    return true
-                }
             },
         )
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (routeTouchToBrowser(event)) return true
-        gestureDetector.onTouchEvent(event) // tap → menu, double-tap → re-frame
-        // Any touch on the scene re-arms the bar's 5 s idle timer (touches on
-        // the bar's buttons land in its own window and re-arm via onClick).
-        if (barView?.visibility == View.VISIBLE) armBarHideTimer()
+        if (routeTouchToHud(event)) return true
+        gestureDetector.onTouchEvent(event) // double-tap → re-frame
         val n = event.pointerCount
         val x1 = if (n > 1) event.getX(1) else 0f
         val y1 = if (n > 1) event.getY(1) else 0f
@@ -175,14 +139,15 @@ class MainActivity : NativeActivity() {
         return super.dispatchTouchEvent(event)
     }
 
-    // While the browser shows, every touch is its own (one finger, the first): no
-    // orbit, no taps for the bar. Coordinates are fractions of the WINDOW (decorView),
-    // as in the media player, so they map 1:1 onto the full-window browser layer.
-    private var browserTouchActive = false
+    // While the Library shows, every touch is its own (one finger, the first): no orbit.
+    // Otherwise a press that starts on the viewer chrome (its bars, or anywhere while a
+    // sheet is open) is the chrome's, to its release. Coordinates are fractions of the
+    // WINDOW (decorView), as in the media player, so they map 1:1 onto the full-window
+    // HUD layer.
+    private var hudTouchActive = false
 
-    private fun routeTouchToBrowser(event: MotionEvent): Boolean {
+    private fun routeTouchToHud(event: MotionEvent): Boolean {
         val showing = try { nativeBrowserShowing() } catch (_: Throwable) { false }
-        if (!showing && !browserTouchActive) return false
         val decor = window?.decorView
         val w = (decor?.width ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val h = (decor?.height ?: 0).takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
@@ -192,15 +157,17 @@ class MainActivity : NativeActivity() {
             MotionEvent.ACTION_MOVE -> 2
             else -> -1 // a second finger: ignored
         }
-        if (action < 0) return true
-        // A press that began on the browser is finished on it, even if it closed meanwhile.
+        // A press that began on the HUD is finished on it, even if it closed meanwhile.
         if (action == 0) {
-            if (!showing) return false
-            browserTouchActive = true
-            hideButtonBar()
+            val fx = event.getX(0) / w.toFloat()
+            val fy = event.getY(0) / h.toFloat()
+            val onChrome = !showing && try { nativeChromeHit(fx, fy) } catch (_: Throwable) { false }
+            if (!showing && !onChrome) return false
+            hudTouchActive = true
         }
-        if (!browserTouchActive) return true
-        if (action == 1) browserTouchActive = false
+        if (!hudTouchActive) return showing && action != 0
+        if (action < 0) return true
+        if (action == 1) hudTouchActive = false
         try {
             nativeBrowserTouch(action, event.getX(0) / w.toFloat(), event.getY(0) / h.toFloat())
         } catch (_: Throwable) {
@@ -208,13 +175,7 @@ class MainActivity : NativeActivity() {
         return true
     }
 
-    // Open (either bar): the in-app browser, else the system picker.
-    private fun openModel() {
-        val shown = try { nativeBrowserOpen() } catch (_: Throwable) { false }
-        if (shown) hideButtonBar() else launchModelPicker()
-    }
-
-    // Back closes the browser first; otherwise the default behaviour.
+    // Back closes an open chrome sheet, then the Library; otherwise the default behaviour.
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val handled = try { nativeBrowserBack() } catch (_: Throwable) { false }
@@ -302,135 +263,37 @@ class MainActivity : NativeActivity() {
             .registerDisplayListener(displayListener, null)
         watchForRuntimeUnavailable()
         watchForOpenRequest()
+        watchInsets()
         showControlsHint()
     }
 
-    // ── Widget button bar ([Open] [Mode: <name>] [<anim>]) ──────────────────
-    // The runtime's MonadoView weave surface is its own WindowManager window
-    // ABOVE the activity, so plain content views would be hidden under it. The
-    // bar is therefore added as ANOTHER application window — lazily, on first
-    // show, which is always after MonadoView attached (taps arrive through it)
-    // → later windows stack on top. The window is a top strip (WRAP_CONTENT
-    // height), so scene touches outside it still reach MonadoView.
-    private var barView: LinearLayout? = null
-    private var modeButton: Button? = null
-    private var animButton: Button? = null
-    private val barHandler = Handler(Looper.getMainLooper())
-    private val hideBarRunnable = Runnable { hideButtonBar() }
-
-    private fun pillBackground(): GradientDrawable {
-        val density = resources.displayMetrics.density
-        return GradientDrawable().apply {
-            cornerRadius = 24f * density
-            setColor(0xD11A1C21.toInt())          // dark translucent fill
-            setStroke((1.5f * density).toInt(), 0x8C8C94A0.toInt())  // light rim
-        }
-    }
-
-    private fun makePill(label: String, onClick: () -> Unit): Button {
-        val density = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 16f
-            background = pillBackground()
-            stateListAnimator = null
-            setPadding((20 * density).toInt(), (8 * density).toInt(),
-                (20 * density).toInt(), (8 * density).toInt())
-            minimumWidth = 0
-            minimumHeight = 0
-            setOnClickListener {
-                onClick()
-                armBarHideTimer()
+    // The system bars and the display cutout: the chrome keeps its controls inside them
+    // (window fractions, so they map onto the HUD at any size).
+    private fun watchInsets() {
+        val decor = window?.decorView ?: return
+        decor.setOnApplyWindowInsetsListener { v, insets ->
+            val w = v.width.toFloat()
+            val h = v.height.toFloat()
+            if (w > 0f && h > 0f) {
+                val l: Int; val t: Int; val r: Int; val b: Int
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    l = i.left; t = i.top; r = i.right; b = i.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        l = insets.systemWindowInsetLeft; t = insets.systemWindowInsetTop
+                        r = insets.systemWindowInsetRight; b = insets.systemWindowInsetBottom
+                    }
+                }
+                try { nativeSetInsets(l / w, t / h, r / w, b / h) } catch (_: Throwable) {}
             }
+            v.onApplyWindowInsets(insets)
         }
+        decor.requestApplyInsets()
     }
 
-    private fun ensureBar() {
-        if (barView != null) return
-        val density = resources.displayMetrics.density
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding((14 * density).toInt(), (10 * density).toInt(),
-                (14 * density).toInt(), (10 * density).toInt())
-        }
-        val pillLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginEnd = (10 * density).toInt() }
-        bar.addView(makePill("Open") { openModel() }, pillLp)
-        modeButton = makePill("Mode") {
-            try { nativeCycleMode() } catch (_: Throwable) {}
-            scheduleLabelRefresh()
-        }
-        bar.addView(modeButton, pillLp)
-        // Spacer pushes the animation pill to the right edge (Windows layout).
-        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        animButton = makePill("Anim") {
-            try { nativeAnimAction() } catch (_: Throwable) {}
-            scheduleLabelRefresh()
-        }
-        bar.addView(animButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
-        val wlp = WindowManager.LayoutParams().apply {
-            width = WindowManager.LayoutParams.MATCH_PARENT
-            height = WindowManager.LayoutParams.WRAP_CONTENT
-            gravity = Gravity.TOP
-            type = WindowManager.LayoutParams.TYPE_APPLICATION
-            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            format = PixelFormat.TRANSLUCENT
-        }
-        windowManager.addView(bar, wlp)
-        barView = bar
-    }
-
-    private fun showButtonBar() {
-        try {
-            ensureBar()
-            refreshBarLabels()
-            barView?.apply {
-                animate().cancel()
-                alpha = 1f
-                visibility = View.VISIBLE
-            }
-            armBarHideTimer()
-        } catch (t: Throwable) {
-            android.util.Log.e("model_viewer", "button bar show failed", t)
-        }
-    }
-
-    private fun armBarHideTimer() {
-        barHandler.removeCallbacks(hideBarRunnable)
-        barHandler.postDelayed(hideBarRunnable, 5000)
-    }
-
-    private fun hideButtonBar() {
-        barView?.animate()?.alpha(0f)?.setDuration(400)?.withEndAction {
-            barView?.visibility = View.GONE
-        }?.start()
-    }
-
-    private fun refreshBarLabels() {
-        try {
-            modeButton?.text = nativeGetModeLabel()
-            val anim = nativeGetAnimLabel()
-            animButton?.visibility = if (anim.isEmpty()) View.GONE else View.VISIBLE
-            if (anim.isNotEmpty()) animButton?.text = anim
-        } catch (_: Throwable) {
-        }
-    }
-
-    // Mode/anim state changes land asynchronously on the XR thread — refresh
-    // shortly after a click (twice, to catch the mode-changed event).
-    private fun scheduleLabelRefresh() {
-        barHandler.postDelayed({ refreshBarLabels() }, 350)
-        barHandler.postDelayed({ refreshBarLabels() }, 1000)
-    }
-
-    // ── Open-model flow (native button bar → SAF picker → native load) ──────
+    // ── Open-model flow (the chrome's Open → SAF picker → native load) ──────
     // Native can't start an Intent, so a light poll consumes its open request
     // (same polling pattern as watchForRuntimeUnavailable).
     private fun watchForOpenRequest() {
@@ -473,9 +336,13 @@ class MainActivity : NativeActivity() {
         // a filesystem path; SAF only hands out a content URI).
         Thread {
             try {
-                val name = (uri.lastPathSegment ?: "picked.glb").substringAfterLast('/')
-                val ext = if (name.endsWith(".gltf", true)) ".gltf" else ".glb"
-                val dst = java.io.File(filesDir, "picked$ext")
+                val raw = (uri.lastPathSegment ?: "picked.glb").substringAfterLast('/').substringAfterLast(':')
+                val ext = if (raw.endsWith(".gltf", true)) ".gltf" else ".glb"
+                // Keep the document's own name: the chrome shows it as the title.
+                val stem = raw.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked" }
+                val name = if (stem.endsWith(ext, true)) stem else stem + ext
+                val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
+                val dst = java.io.File(dir, name)
                 contentResolver.openInputStream(uri)?.use { input ->
                     dst.outputStream().use { output -> input.copyTo(output) }
                 } ?: return@Thread
@@ -494,7 +361,7 @@ class MainActivity : NativeActivity() {
             if (!isFinishing) {
                 Toast.makeText(
                     this,
-                    "Drag: rotate · Pinch: zoom · Tap: menu · Double-tap: re-frame",
+                    "Drag: rotate · Pinch: zoom · Double-tap: re-frame",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -517,14 +384,6 @@ class MainActivity : NativeActivity() {
                 .unregisterDisplayListener(displayListener)
         } catch (_: Throwable) {
         }
-        barHandler.removeCallbacks(hideBarRunnable)
-        barView?.let {
-            try {
-                windowManager.removeViewImmediate(it)
-            } catch (_: Throwable) {
-            }
-        }
-        barView = null
         super.onDestroy()
     }
 }
