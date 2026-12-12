@@ -6,7 +6,7 @@
 // light so the lit + reflected highlights agree. Returns linear radiance.
 
 vec3 skyRadiance(vec3 dir) {
-    vec3 sun = normalize(vec3(0.4, 0.8, 0.5));
+    vec3 sun = normalize(vec3(-0.512, 0.859, -0.004));  // = kSkyKeyDir
     float up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 horizon = vec3(0.70, 0.74, 0.82);
     vec3 zenith  = vec3(0.22, 0.38, 0.72);
