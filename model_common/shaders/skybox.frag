@@ -44,7 +44,7 @@ layout(set = 0, binding = 0) uniform UBO {
     vec4 backdrop;       // x = 1 wall / 0 sky, y = wall depth behind the glass,
                          // z = 1 / mottle feature period, w = mottle amplitude
     vec4 backdropTint;   // OKLab L, a, b of the pool centre; w = 1 / (2 sigma^2)
-    vec4 backdropCentre; // xy = centre of the canvas on the display plane
+    vec4 backdropCentre; // xy = centre of the canvas on the display plane, z = wall gain
 } ubo;
 layout(set = 2, binding = 1) uniform samplerCube prefilteredMap;
 
@@ -107,6 +107,7 @@ void backdropWall(vec3 world) {
     vec3 srgb = clamp(2.0 * ubo.backdropTint.xyz * glow * (1.0 + ubo.backdrop.w * grain), 0.0, 1.0);
     // An authored DISPLAY colour: it does not go through the scene's tone curve.
     vec3 lin = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, srgb));
+    lin *= ubo.backdropCentre.z;   // the Sky look's wall gain (1 elsewhere)
     // One-code triangular dither against banding: the 8-bit intermediate holds
     // LINEAR values under an sRGB swapchain, where this dark gradient has few codes.
     float n = (bdHash(gl_FragCoord.xy) + bdHash(gl_FragCoord.xy + 17.0) - 1.0) / 255.0;
