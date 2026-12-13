@@ -29,6 +29,11 @@ struct SampleModel {
 
 inline constexpr SampleModel kSampleModels[] = {
     {"sample.glb", "Damaged Helmet"},
+    // Not in git: fetched at build time from the sample-models-v1 release
+    // (assets/remote_samples.json, scripts/fetch_samples.cmake), like the four below.
+    {"red_sentinel_robot.glb", "Sentinel Robot"},
+    {"horse_head.glb", "Bronze Horse"},
+    {"marble_bust.glb", "Roman Bust"},
     {"Fox.glb", "Fox"},
     {"CesiumMan.glb", "Cesium Man"},
     // Not in git: fetched at build time from the sample-models-v1 release
