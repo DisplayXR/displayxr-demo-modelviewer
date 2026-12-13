@@ -56,9 +56,10 @@
 #       assets/material_grid.glb
 # The fetched samples (assets/remote_samples.json, in .sample-cache/ after
 # `cmake -P scripts/fetch_samples.cmake`) were made the same way, Blender 4.5, the default view:
-#   render_thumbs.py -- raw .sample-cache/monster_hunter_jagernaut.glb .sample-cache/sneaker.glb \
-#       .sample-cache/jetpack_cat.glb .sample-cache/sea_turtle.glb
-#   python3 frame_thumbs.py raw android/src/main/assets/thumbs <the same four .glb>
+#   render_thumbs.py -- raw .sample-cache/red_sentinel_robot.glb .sample-cache/horse_head.glb \
+#       .sample-cache/marble_bust.glb .sample-cache/monster_hunter_jagernaut.glb \
+#       .sample-cache/sneaker.glb .sample-cache/jetpack_cat.glb .sample-cache/sea_turtle.glb
+#   python3 frame_thumbs.py raw android/src/main/assets/thumbs <the same seven .glb>
 # material_grid is a desktop sample only; its pair rides in the same folder because every
 # desktop build copies thumbs/ from there.
 import bpy, sys, os, math, json
