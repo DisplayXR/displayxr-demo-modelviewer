@@ -27,9 +27,9 @@
     },
     {
       "file": "sneaker.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sneaker.glb",
-      "sha256": "970fbd7176f15c66732e5787ee77bbc46983a4d8cc29617ee06c581fe129599a",
-      "size": 6968320
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sneaker_v2.glb",
+      "sha256": "948149f724722f7cf1d5432a4084b69ecd873ce0b534e2b119d33d191d7ea479",
+      "size": 6968424
     },
     {
       "file": "jetpack_cat.glb",
