@@ -125,22 +125,30 @@ if(NOT ANDROID)
     endif()
 endif()
 
+# The copy is its own target, `<target>_samples`, that `target` depends on, NOT a POST_BUILD
+# step: POST_BUILD runs only when `target` relinks, so a manifest change that keeps a model's
+# file name (the cache is refreshed at configure) or a new thumbnail left the old files next
+# to the binary, and the Windows installer packages from there. A custom target with no
+# OUTPUT is checked on every build; copy_if_different leaves an up-to-date file alone.
 function(mv_copy_browser_samples target)
+    set(_dir "$<TARGET_FILE_DIR:${target}>")
+    set(_cmds COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}/thumbs")
     foreach(_m ${MV_SAMPLE_EXTRA_MODELS})
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${MV_REPO_ROOT}/assets/${_m}.glb" "$<TARGET_FILE_DIR:${target}>/${_m}.glb"
-            VERBATIM)
+        list(APPEND _cmds COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${MV_REPO_ROOT}/assets/${_m}.glb" "${_dir}/${_m}.glb")
     endforeach()
     foreach(_f ${MV_SAMPLE_REMOTE_FILES})
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${MV_SAMPLE_CACHE_DIR}/${_f}" "$<TARGET_FILE_DIR:${target}>/${_f}"
-            VERBATIM)
+        list(APPEND _cmds COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${MV_SAMPLE_CACHE_DIR}/${_f}" "${_dir}/${_f}")
     endforeach()
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/thumbs"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${MV_SAMPLE_THUMBS_DIR}" "$<TARGET_FILE_DIR:${target}>/thumbs"
-        COMMENT "Copying the browser's sample models and thumbnails next to ${target}"
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
+        set(_copy_dir copy_directory_if_different)
+    else()
+        set(_copy_dir copy_directory)
+    endif()
+    list(APPEND _cmds COMMAND ${CMAKE_COMMAND} -E ${_copy_dir} "${MV_SAMPLE_THUMBS_DIR}" "${_dir}/thumbs")
+    add_custom_target(${target}_samples ${_cmds}
+        COMMENT "Syncing the browser's sample models and thumbnails next to ${target}"
         VERBATIM)
+    add_dependencies(${target} ${target}_samples)
 endfunction()
