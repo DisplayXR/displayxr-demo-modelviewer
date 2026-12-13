@@ -51,7 +51,7 @@ FetchContent_MakeAvailable(glm)
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # feat/ui-kit (displayxr-common#106): displayxr::ui. Pinned by sha until tagged.
-    GIT_TAG        b12db224fcb1d742fca3590b22dd9d91e466568e
+    GIT_TAG        f661585042f280d2e3691ec80b33b65790eedae2
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)

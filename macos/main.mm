@@ -70,6 +70,7 @@
 #include "atlas_capture.h"
 #include "auto_fit.h"    // dxr::AutoFitVHeight — shared width-aware load-time framing
 #include "model_fit.h"   // modelviewer::FitVHeight — the page-parity framing rule
+#include "model_safe_area.h"  // modelviewer::SafeArea — the fit runs clear of the chrome
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> rig deltas (pure math, unit-tested)
@@ -333,6 +334,10 @@ static uint64_t g_frameCount = 0;
 static float g_hudUpdateTimer = 0.0f;
 static uint32_t g_renderW = 0, g_renderH = 0;
 static uint32_t g_windowW = 0, g_windowH = 0;
+// The window's share the chrome leaves to the model, as the last fit used it
+// (common/model_safe_area.h), and the per-frame glide of its centre.
+static modelviewer::SafeArea g_fitSafe;
+static modelviewer::SafeAreaGlide g_safeGlide;
 
 // Atlas capture helpers (filename / Pictures dir / flash overlay / Vulkan
 // readback) live in test_apps/common/atlas_capture* — see dxr_capture::*.
@@ -1016,7 +1021,8 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         return;
     }
     MarkUserInput(g_input);
-    mvbrowser::chrome_poke();
+    // No chrome_poke(): a shortcut changes a setting and the kit's setting chip names it;
+    // it must not bring the auto-hidden chrome back in 3D (the pointer still does).
     // The 2D/3D keys first, before every bare key (mode_keys.h).
     if (HandleModeKey(event)) return;
     // F1 (kVK_F1) or ? : the shortcuts sheet.
@@ -1121,7 +1127,6 @@ static bool BrowserKeyFromCode(unsigned short code, mvbrowser::Key &k) {
         case 'l': case 'L':   // cycle the lighting mode (the other legs' L)
             g_modelRenderer.cycleLightingMode();
             LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
-            ShowToast("Lighting  %s", g_modelRenderer.lightingModeName());
             break;
         case '\t':
             g_input.hudVisible = !g_input.hudVisible;
@@ -1192,6 +1197,14 @@ static void SignalHandler(int sig) {
 static void ToggleSignalHandler(int sig) {
     (void)sig;
     g_input.transparentBgToggleRequested = true;
+}
+
+// SIGUSR2 = L (cycle the lighting mode), for scripted runs the same way:
+// `kill -USR2 <pid>`. The render loop applies it (the renderer is its own).
+static volatile sig_atomic_t g_lightingSignal = 0;
+static void LightingSignalHandler(int sig) {
+    (void)sig;
+    g_lightingSignal = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -2716,12 +2729,30 @@ static void ApplyAutoFitForLoadedScene() {
         // backing scale factor is irrelevant here. Falls back to the cached
         // drawable dims before the window exists; (0,0) is legal and degrades
         // dxr::AutoFitVHeight to the height-only fit.
-        float viewportW = (float)g_windowW, viewportH = (float)g_windowH;
+        //
+        // ...minus the chrome (common/model_safe_area.h): the fit frames against
+        // the rect under the top bar and left of the rail (landscape) / above the
+        // dock (portrait), and the model is centred in it. See-through has no
+        // chrome: the whole window. The chrome's dp are this view's points.
+        {
+            float winW = (float)g_windowW, winH = (float)g_windowH;
+            if (g_window) {
+                NSSize ws = [[g_window contentView] bounds].size;
+                if (ws.width > 0.0 && ws.height > 0.0) { winW = (float)ws.width; winH = (float)ws.height; }
+            }
+            float frac[4];
+            mvbrowser::chrome_content_area(winW, winH, 1.0f, nullptr, false, !g_transparentBg, frac);
+            g_fitSafe = modelviewer::SafeAreaFrom(frac);
+            LOG_INFO("Auto-fit safe area: x %.3f..%.3f y %.3f..%.3f of %.0fx%.0f pt%s", g_fitSafe.x0, g_fitSafe.x1,
+                     g_fitSafe.y0, g_fitSafe.y1, winW, winH, g_fitSafe.Full() ? " (no chrome)" : "");
+        }
+        const float safeW = g_fitSafe.x1 - g_fitSafe.x0, safeH = g_fitSafe.y1 - g_fitSafe.y0;
+        float viewportW = (float)g_windowW * safeW, viewportH = (float)g_windowH * safeH;
         if (g_window) {
             NSSize cs = [[g_window contentView] bounds].size;
             if (cs.width > 0.0 && cs.height > 0.0) {
-                viewportW = (float)cs.width;
-                viewportH = (float)cs.height;
+                viewportW = (float)cs.width * safeW;
+                viewportH = (float)cs.height * safeH;
             }
         }
         // The portrait rule (common/model_fit.h) needs the turn radii about the
@@ -2732,6 +2763,7 @@ static void ApplyAutoFitForLoadedScene() {
         const float sweptW = content.sweptW;
         float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH);
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM; // degenerate scene
+        vh *= modelviewer::SafeVHeightScale(g_fitSafe);         // the safe rect's vH -> the window's
         if (g_vhOverride > 0.0f) vh = g_vhOverride;             // --vh pins it
         g_fitVHeight = vh;
         // Full extents for the XR_DXR_depth_budget v2 content bounds.
@@ -2985,7 +3017,6 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
     case mvbrowser::ViewerAction::Lighting:
         g_modelRenderer.cycleLightingMode();
         LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
-        ShowToast("Lighting  %s", g_modelRenderer.lightingModeName());
         break;
     case mvbrowser::ViewerAction::SeeThrough: g_input.transparentBgToggleRequested = true; break;
     case mvbrowser::ViewerAction::ExposureDown:
@@ -3012,6 +3043,7 @@ int main(int argc, char** argv) {
     signal(SIGINT, SignalHandler);
     signal(SIGTERM, SignalHandler);
     signal(SIGUSR1, ToggleSignalHandler);   // scripted Ctrl+T (see ToggleSignalHandler)
+    signal(SIGUSR2, LightingSignalHandler); // scripted L (see LightingSignalHandler)
 
     LOG_INFO("=== DXR Model Viewer (Vulkan) + External macOS Window ===");
 
@@ -3336,7 +3368,8 @@ int main(int argc, char** argv) {
                 g_transparentBg = !g_transparentBg;
                 LOG_INFO("Transparent background: %s (Ctrl+T)", g_transparentBg ? "ON" : "OFF");
                 ApplyTransparentWindowState();
-                ShowToast("Background  %s", g_transparentBg ? "TRANSPARENT" : "OPAQUE");
+                // No toast: see-through shows no UI; the kit's chip says "Transparent off"
+                // once back on the opaque side.
                 // Same as the other legs: the turntable restarts its idle
                 // countdown rather than snapping on the instant you go opaque.
                 g_input.lastInputTimeSec = NowSec();
@@ -3344,6 +3377,13 @@ int main(int argc, char** argv) {
         }
         UpdateClickThrough();
         UpdateToast();
+        // System Settings > Accessibility > Reduce motion: the setting chip shows and
+        // hides without fading (read about once a second).
+        {
+            static int s_rmFrames = 0;
+            if (s_rmFrames++ % 60 == 0)
+                mvbrowser::chrome_reduced_motion([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]);
+        }
 
         auto now = std::chrono::high_resolution_clock::now();
         float deltaTime = std::chrono::duration<float>(now - lastTime).count();
@@ -3417,6 +3457,12 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (g_lightingSignal) {  // scripted L (SIGUSR2)
+            g_lightingSignal = 0;
+            g_modelRenderer.cycleLightingMode();
+            LOG_INFO("Lighting: %s (SIGUSR2)", g_modelRenderer.lightingModeName());
+        }
+
         // Handle Auto-Orbit toggle (M key or button)
         if (g_input.animateToggleRequested) {
             g_input.animateToggleRequested = false;
@@ -3434,6 +3480,7 @@ int main(int argc, char** argv) {
         bool idleResetNow = false;
         if (orbitResetNow) {
             g_idleGlide = g_idleKeepYaw = false;
+            mvbrowser::chrome_note_reset();  // the "View reset" chip
         } else if (!g_idleResetDone && g_idleResetAfterS > 0.0 && g_fitValid &&
                    NowSec() - g_idleActivitySec >= g_idleResetAfterS && !g_orbitMotion.active() &&
                    !g_orbitMotion.dragging() && !DeterministicCaptureRequested()) {
@@ -3688,6 +3735,16 @@ int main(int argc, char** argv) {
                         float sceneXf[16];
                         modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
                                                          modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
+                        // Centre the model in the rect the chrome leaves (display XY only;
+                        // common/model_safe_area.h). --vh pins the whole framing: no offset.
+                        NSSize vs = g_window ? [[g_window contentView] bounds].size : NSMakeSize(g_windowW, g_windowH);
+                        if (g_vhOverride <= 0.0f && vs.width > 0.0 && vs.height > 0.0) {
+                            const modelviewer::SafeArea& sa = g_safeGlide.Update(g_fitSafe, deltaTime);
+                            float dx = 0.0f, dy = 0.0f;
+                            modelviewer::SafeOffset(sa, g_input.viewParams.virtualDisplayHeight,
+                                                    (float)(vs.width / vs.height), dx, dy);
+                            modelviewer::ApplySafeOffset(sceneXf, dx, dy);
+                        }
                         g_modelRenderer.setSceneTransform(sceneXf);
                     }
                     const XrPosef cameraPose = modelviewer::OrbitRigPose();

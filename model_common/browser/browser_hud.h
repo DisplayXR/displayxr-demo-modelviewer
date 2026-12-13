@@ -176,7 +176,8 @@ struct ViewerState {
 	// Info (Tab)
 	bool info = false;
 	std::vector<std::string> info_lines;
-	// A transient message, drawn by the kit (legs that draw their own pass empty).
+	// A transient message, drawn by the kit in the setting chip's slot (legs that draw their
+	// own pass empty). Setting changes need none: the kit's chip names them by itself.
 	std::string toast;
 	float toast_alpha = 0.0f;
 	// Safe-area insets, HUD pixels (left, top, right, bottom): status / navigation bars and
@@ -219,6 +220,20 @@ bool chrome_hit(float x, float y);
 std::vector<std::array<float, 4>> chrome_rects();
 // Any thread: user input happened (in 3D the chrome fades after 4 s without any).
 void chrome_poke();
+// Any thread: the view was reset (Space, the dock's Reset, a double tap): a "View reset"
+// chip. The other setting chips (lighting, 2D / 3D, auto-rotate, play / pause, the clip,
+// exposure, tone, leaving see-through) come from the ViewerState by themselves.
+void chrome_note_reset();
+// Any thread: the platform asks for reduced motion (the chip shows / hides without fades).
+void chrome_reduced_motion(bool reduced);
+// Any thread, no HUD needed: the part of a width x height window (any unit, with
+// px_per_dp of them per dp; insets in the same unit: left, top, right, bottom) that the
+// viewer chrome leaves to the model -- below the top bar, above the bottom dock (portrait)
+// or left of the right rail (landscape). out = x0, y0, x1, y1 as fractions of the window,
+// y down. `chrome_shown` false (see-through: no chrome) or DXR_MODELVIEWER_CHROME=hide:
+// the whole window, and false is returned. For framing (common/model_safe_area.h).
+bool chrome_content_area(float width, float height, float px_per_dp, const float insets[4], bool touch,
+                         bool chrome_shown, float out[4]);
 // Any thread: Esc / Back: close the chrome's open sheet. True when one was open.
 bool chrome_escape();
 // Any thread: F1 / ?: toggle the shortcuts sheet.

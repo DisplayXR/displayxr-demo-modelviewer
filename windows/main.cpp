@@ -51,6 +51,7 @@
 #include "auto_fit.h"          // dxr::AutoFitVHeight / FitTransition — shared width-aware framing
 #include "auto_fit_canvas.h"   // dxr::AutoFitCanvas — the runtime-resolved viewport (shell tile)
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
+#include "model_safe_area.h"   // modelviewer::SafeArea — the fit runs clear of the chrome
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"    // its Samples / Recent / folders
@@ -610,6 +611,24 @@ static void UpdateMcpAnimationTools();
 // Returns true when the dims came from the runtime canvas (metres) rather than
 // the client-rect bootstrap (pixels) — the two are not comparable numbers, only
 // their aspects are, so anything logging them must say which it got.
+//
+// ...minus the viewer chrome (common/model_safe_area.h): the fit frames against the
+// rect under the top bar and left of the right rail (landscape) / above the bottom
+// dock (portrait), so no flat chrome sits over the model, and the render path
+// centres the model in it. The chrome is laid out in client pixels at the window's
+// DPI scale; its fractions apply to the runtime canvas (the same window). None in
+// see-through (no chrome) or for an undock launch (`--rect`: the page tile framed
+// against its full rect, and the copy must match it). Every caller of this function
+// publishes the rect it used here (g_viewSafe), for the scale and the offset.
+static std::mutex g_safeMutex;
+static modelviewer::SafeArea g_viewSafe;       //!< the safe rect the last fit / refit framed against
+static modelviewer::SafeAreaGlide g_safeGlide; //!< render thread: the offset's eased centre
+
+static modelviewer::SafeArea ViewSafeArea() {
+    std::lock_guard<std::mutex> lock(g_safeMutex);
+    return g_viewSafe;
+}
+
 static bool GetAutoFitViewportPx(float& outW, float& outH) {
     float fallbackW = (float)g_windowWidth;
     float fallbackH = (float)g_windowHeight;
@@ -619,7 +638,18 @@ static bool GetAutoFitViewportPx(float& outW, float& outH) {
         fallbackW = (float)(client.right - client.left);
         fallbackH = (float)(client.bottom - client.top);
     }
-    return g_autoFitCanvas.Viewport(fallbackW, fallbackH, outW, outH);
+    const bool fromCanvas = g_autoFitCanvas.Viewport(fallbackW, fallbackH, outW, outH);
+    float frac[4];
+    const float dpiScale = g_appHwnd ? (float)GetDpiForWindow(g_appHwnd) / 96.0f : 1.0f;
+    mvbrowser::chrome_content_area(fallbackW, fallbackH, dpiScale > 0.0f ? dpiScale : 1.0f, nullptr, false,
+                                   !g_launch.hasRect && !g_transparentBg.load(), frac);
+    const modelviewer::SafeArea safe = modelviewer::SafeAreaFrom(frac);
+    modelviewer::SafeViewport(safe, outW, outH);
+    {
+        std::lock_guard<std::mutex> lock(g_safeMutex);
+        g_viewSafe = safe;
+    }
+    return fromCanvas;
 }
 
 // ---------------------------------------------------------------------------
@@ -852,6 +882,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
         // Degenerate scene (all splats in a thin slice) — fall back to a
         // sensible vHeight rather than failing the fit. Mirrors macOS:1399.
         if (!(vh > 1e-3f)) vh = kFallbackVirtualDisplayHeightM;
+        vh *= modelviewer::SafeVHeightScale(ViewSafeArea());  // the safe rect's vH -> the window's
         // --vh wins over the fit. The caller is asserting the scale the asset
         // was authored at (a CAD part undocked at 1:1); auto-fit's job is to
         // guess one when nobody said, not to overrule someone who did.
@@ -1001,10 +1032,11 @@ static void RefitForViewport(float dtSeconds) {
         if (vh > 1e-3f) {
             // Retarget rather than restart: a resize that settles in two steps
             // must not snap back to where it started.
-            g_fitTransition.start(g_fitTransition.value(), vh);
+            // (The fit ran on the chrome's safe rect: scale its vH to the window's.)
+            g_fitTransition.start(g_fitTransition.value(), vh * modelviewer::SafeVHeightScale(ViewSafeArea()));
             const float prev = g_fitVHeight;
             g_fitAspect.store(aspect, std::memory_order_relaxed);
-            g_fitVHeight = vh;  // Space-reset target follows the live viewport
+            g_fitVHeight = vh * modelviewer::SafeVHeightScale(ViewSafeArea());  // Space-reset target follows the live viewport
             LOG_INFO("Auto-fit refit: viewport=%.3fx%.3f (%s) aspect=%.3f bound-by=%s "
                      "base %.3f -> %.3f (zoom preserved)",
                      vpW, vpH, fromCanvas ? "runtime canvas, m" : "client rect, px", aspect,
@@ -2370,7 +2402,8 @@ static bool ChromeWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return true;
     }
     case WM_KEYDOWN:
-        mvbrowser::chrome_poke();
+        // No chrome_poke(): a shortcut changes a setting and the kit's setting chip
+        // names it; it must not bring the auto-hidden chrome back in 3D.
         if (wParam == VK_F1) {
             mvbrowser::chrome_toggle_help();
             return true;
@@ -3131,21 +3164,15 @@ static void RenderThreadFunc(
         if (modeKeyHint) {
             g_toast.Show(dxr::kModeChordHint);
         }
-        if (bgToggled) {
-            ToastF("Background  %s", bgNow ? "TRANSPARENT" : "OPAQUE");
+        // Background and auto-orbit: the kit's setting chip names the new state by
+        // itself (browser_hud derives it from the ViewerState) -- "Transparent off"
+        // only on the opaque side, since see-through shows no UI at all. The chrome
+        // being unavailable is the one case left to the legacy toast.
+        if (animateToggle && !mvbrowser::available()) {
+            ToastF("Auto-Orbit  %s", inputSnapshot.animateEnabled ? "ON" : "OFF");
         }
-        if (animateToggle) {
-            // Auto-orbit starts on an idle countdown, so without a toast the
-            // key looks inert for a second or two. Name the held state too —
-            // "ON" with nothing ever rotating (transparent / clip playing) is
-            // the same inert-looking key with a more confusing label.
-            if (inputSnapshot.animateEnabled && AutoOrbitSuppressed(xr)) {
-                ToastF("Auto-Orbit  ON (held: %s)",
-                       g_hasAnimations.load() ? "clip playing" : "transparent");
-            } else {
-                ToastF("Auto-Orbit  %s", inputSnapshot.animateEnabled ? "ON" : "OFF");
-            }
-        }
+        (void)bgToggled;
+        (void)bgNow;
         // Reset glide origin: the pose on screen right now (Space also levels the
         // two-hand roll, which glides home with the rest). Hand-gesture anchors
         // are deltas and are left alone: resetting them would drop the swallow
@@ -3159,7 +3186,7 @@ static void RenderThreadFunc(
             resetFrom.pos[0] = inputSnapshot.cameraPosX;
             resetFrom.pos[1] = inputSnapshot.cameraPosY;
             resetFrom.pos[2] = inputSnapshot.cameraPosZ;
-            if (!g_idleGlide) ToastF("View reset");
+            if (!g_idleGlide) mvbrowser::chrome_note_reset();  // the kit's "View reset" chip
         }
 
         // Request main thread to open file dialog when L key or Load button was pressed.
@@ -3177,7 +3204,7 @@ static void RenderThreadFunc(
                      g_modelRenderer.lightingModeName(),
                      g_modelRenderer.environmentName().c_str(),
                      g_modelRenderer.exposureEV(), g_modelRenderer.toneCurveName());
-            ToastF("Lighting  %s", g_modelRenderer.lightingModeName());
+            // The kit's setting chip names it ("Lighting · Studio").
         }
 
         // Drain a queued scene load (set by OpenLoadDialog on the main
@@ -3286,13 +3313,8 @@ static void RenderThreadFunc(
         if (cycleClip || playPause) {
             std::string clip; int ci = 0, cn = 0; float ct = 0, cd = 0; bool playing = false;
             std::lock_guard<std::mutex> lk(g_sceneMutex);
-            if (g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing)) {
-                if (cycleClip) {
-                    ToastF("Clip  %s  (%d/%d)", clip.c_str(), ci + 1, cn);
-                } else {
-                    ToastF("%s  %s", playing ? "Playing" : "Paused", clip.c_str());
-                }
-            } else {
+            if (!g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing)) {
+                // (With clips, the kit's setting chip names the clip / play state.)
                 ToastF("No animation in this model");
             }
         }
@@ -3537,6 +3559,16 @@ static void RenderThreadFunc(
                 // The chrome draws the toast, except in transparent mode, where
                 // the chrome is hidden and the legacy toast layer (which keeps
                 // its own chip band in the window region) draws it.
+                // Settings > Accessibility > Animation effects off: the setting chip
+                // shows and hides without fading (read about once a second).
+                {
+                    static int s_rmFrames = 0;
+                    if (s_rmFrames++ % 60 == 0) {
+                        BOOL anim = TRUE;
+                        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0))
+                            mvbrowser::chrome_reduced_motion(anim == FALSE);
+                    }
+                }
                 bool chromeToast = mvbrowser::available() && !mvbrowser::showing() && !g_transparentBg.load();
                 const mvbrowser::ViewerState viewer = BuildViewerState(xr, inputSnapshot, (float)hudW, (float)hudH,
                     perfStats.fps, orbitEnabledByUser, orbitSuppressed, chromeToast);
@@ -3737,6 +3769,17 @@ static void RenderThreadFunc(
                             modelviewer::BuildSceneTransform(sceneXf, orbitPose,
                                                              inputSnapshot.viewParams.scaleFactor,
                                                              ProtoAngleShift(orbitPose.orientation, g_screenPlaneShift.load(std::memory_order_relaxed)));
+                            // Centre the model in the rect the chrome leaves (display XY
+                            // only; common/model_safe_area.h). --vh pins the framing: none.
+                            RECT cr = {};
+                            if (g_vhOverride.load(std::memory_order_relaxed) <= 0.0f && GetClientRect(hwnd, &cr) &&
+                                cr.right > cr.left && cr.bottom > cr.top) {
+                                const modelviewer::SafeArea& sa = g_safeGlide.Update(ViewSafeArea(), perfStats.deltaTime);
+                                float dx = 0.0f, dy = 0.0f;
+                                modelviewer::SafeOffset(sa, inputSnapshot.viewParams.virtualDisplayHeight,
+                                                        (float)(cr.right - cr.left) / (float)(cr.bottom - cr.top), dx, dy);
+                                modelviewer::ApplySafeOffset(sceneXf, dx, dy);
+                            }
                             g_modelRenderer.setSceneTransform(sceneXf);
                         } else {
                             g_modelRenderer.clearSceneTransform();
