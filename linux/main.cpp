@@ -1714,7 +1714,7 @@ static void StartFilePicker(bool folder = false) {
         // Child: zenity prints the chosen path on stdout.
         dup2(fds[1], STDOUT_FILENO);
         close(fds[0]); close(fds[1]);
-        std::string startDir = ExeDir(); // bundled models (sample.glb, Fox.glb) live here
+        std::string startDir = ExeDir(); // bundled models (sample.glb, CesiumMan.glb) live here
         if (!startDir.empty() && startDir.back() != '/') startDir += '/';
         std::string filenameArg = "--filename=" + startDir;
         const char* argv[] = {"zenity", "--file-selection", "--title=Open 3D model",

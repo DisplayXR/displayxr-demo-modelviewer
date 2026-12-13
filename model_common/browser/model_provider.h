@@ -58,7 +58,7 @@ public:
 
 // One model the browser lists, as the host's catalog describes it.
 struct ModelEntry {
-	std::string name;    // file name, e.g. "Fox.glb"
+	std::string name;    // file name, e.g. "CesiumMan.glb"
 	std::string title;   // the tile's caption; empty: the name
 	std::string uri;     // what ModelIo reads, and what TakePick() hands back
 	std::string thumb;   // ModelIo uri of a PNG/JPEG thumbnail; empty: the plain model glyph
