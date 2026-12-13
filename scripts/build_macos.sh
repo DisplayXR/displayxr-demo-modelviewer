@@ -127,7 +127,7 @@ cp "$BIN" "$ARTIFACT_DIR/bin/"
 
 # Bundled scene + manifest + icons live in the repo.
 # The in-app browser's other samples, and every sample's thumbnail (thumbs/).
-for m in Fox CesiumMan; do
+for m in CesiumMan; do
     if [ -f "$REPO_ROOT/assets/$m.glb" ]; then cp "$REPO_ROOT/assets/$m.glb" "$ARTIFACT_DIR/assets/"; fi
 done
 # The samples too large for git: the configure above fetched them (sha256-verified) into
@@ -138,9 +138,6 @@ cp "$SAMPLE_CACHE/"*.glb "$ARTIFACT_DIR/assets/"
 if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
     mkdir -p "$ARTIFACT_DIR/assets/thumbs"
     cp "$REPO_ROOT/android/src/main/assets/thumbs/"*.png "$ARTIFACT_DIR/assets/thumbs/"
-fi
-if [ -f "$REPO_ROOT/assets/material_grid.glb" ]; then
-    cp "$REPO_ROOT/assets/material_grid.glb" "$ARTIFACT_DIR/assets/"
 fi
 if [ -f "$REPO_ROOT/macos/assets/sample.glb" ]; then
     cp "$REPO_ROOT/macos/assets/sample.glb" "$ARTIFACT_DIR/assets/"

@@ -6,8 +6,8 @@
 // a double tap; desktop copies them next to the executable, their thumbnails in thumbs/
 // beside them (browser.cmake's mv_copy_browser_samples, and the installers).
 //
-// Thumbnail: `thumbs/<stem>_2x1.png`, a view pair (two 512 px views side by side, made for
-// the panel through the viewer's own rig), rendered headless in Blender by
+// Thumbnail: `thumbs/<stem>_2x1.png`, a view pair (two 512 px views side by side), rendered
+// by the viewer itself (its 3D mode's two views, default lighting and backdrop wall) with
 // scripts/sample_thumbs/ and committed under android/src/main/assets/thumbs/. The browser's
 // 2D page shows the left view; its 3D grid shows both (model_browser.h). A sample with no
 // thumbnail shows the plain model glyph.
@@ -23,7 +23,7 @@
 namespace mvbrowser {
 
 struct SampleModel {
-	const char *file;   // e.g. "Fox.glb"
+	const char *file;   // e.g. "CesiumMan.glb"
 	const char *title;  // the tile's caption
 };
 
@@ -34,7 +34,6 @@ inline constexpr SampleModel kSampleModels[] = {
     {"red_sentinel_robot.glb", "Sentinel Robot"},
     {"horse_head.glb", "Bronze Horse"},
     {"marble_bust.glb", "Roman Bust"},
-    {"Fox.glb", "Fox"},
     {"CesiumMan.glb", "Cesium Man"},
     // Not in git: fetched at build time from the sample-models-v1 release
     // (assets/remote_samples.json, scripts/fetch_samples.cmake).

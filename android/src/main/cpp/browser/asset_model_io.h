@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Android side of the in-app browser's content (model_common/browser/): a ModelIo over
-// the APK's assets (uris are asset names, "Fox.glb", "thumbs/Fox_2x1.png"), and the catalog
+// the APK's assets (uris are asset names, "CesiumMan.glb", "thumbs/CesiumMan_2x1.png"), and the catalog
 // of the one source, "Samples": the bundled models of sample_models.h, each with its
 // committed thumbnail, a view pair (sample_models.h).
 #pragma once

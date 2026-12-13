@@ -38,13 +38,13 @@ set(MV_BROWSER_INCLUDE_DIRS
     ${MV_FROM_PLAYER})                                 # "browser/ThumbnailAtlas.h", "Log.h", "ColorPolicy.h"
 
 # Desktop: put the browser's Samples next to `target`'s executable: the four animated
-# models in assets/, the fetched ones from the sample cache (sample.glb and
-# material_grid.glb are copied by each leg already) and the committed thumbnails, in thumbs/. desktop_places.cpp lists them from there; the
+# models in assets/, the fetched ones from the sample cache (sample.glb is copied by
+# each leg already) and the committed thumbnails, in thumbs/. desktop_places.cpp lists them from there; the
 # installers ship the same files (installer/).
 # (Cache variables: the function runs in each leg's directory scope, not this one.)
 get_filename_component(_mv_repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(MV_REPO_ROOT "${_mv_repo_root}" CACHE INTERNAL "")
-set(MV_SAMPLE_EXTRA_MODELS Fox CesiumMan CACHE INTERNAL "")
+set(MV_SAMPLE_EXTRA_MODELS CesiumMan CACHE INTERNAL "")
 set(MV_SAMPLE_THUMBS_DIR "${_mv_repo_root}/android/src/main/assets/thumbs" CACHE INTERNAL "")
 
 # The samples too large for git (assets/remote_samples.json): fetched, sha256-verified,

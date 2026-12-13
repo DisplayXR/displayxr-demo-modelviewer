@@ -28,7 +28,8 @@ starts in 2D. Each leg lays the page out (`mvbrowser::render`) before rendering 
 projection, so a scrolling tile is never a frame behind its caption.
 
 The samples' thumbnails are view pairs, `thumbs/<stem>_2x1.png` (two 512 px views side by
-side), rendered by `scripts/sample_thumbs/` through the viewer's own rig; the 2D page
+side), rendered by the viewer itself with `scripts/sample_thumbs/` (its 3D mode's two
+views, default lighting and backdrop wall); the 2D page
 shows the left view. A single-view thumbnail (a user model's, later) shows flat in 3D.
 `DXR_MODELVIEWER_BROWSER=0` turns it off on desktop (Open is then the system dialog);
 `=open` shows it at start.

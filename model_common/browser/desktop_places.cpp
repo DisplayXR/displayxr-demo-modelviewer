@@ -318,7 +318,8 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		return IsFile(cached) ? cached : std::string();
 	};
 
-	// Samples: the bundled models, in their authored order, then the material grid.
+	// Samples: the bundled models, in their authored order. (The material test scenes a dev
+	// build copies next to the executable are test assets, not samples: not listed.)
 	{
 		dxr::browser::Source s;
 		s.name = "Samples";
@@ -343,8 +344,6 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		};
 		if (!samplesDir.empty()) {
 			for (const SampleModel &m : kSampleModels) addSample(m.file, m.title);
-			// Every supported material feature in one scene (#70).
-			addSample("material_grid.glb", "Material Grid");
 		}
 	}
 
