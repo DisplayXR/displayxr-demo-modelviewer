@@ -1805,40 +1805,51 @@ constexpr float kStudioIblScale = 0.15f;
 //
 // Carried over from the Unity "Leia Viewer" app, whose converted assets are
 // the bulk of what this viewer is pointed at. That app ran Unity's built-in
-// pipeline in GAMMA colour space (Main3DViewerPreloads.unity), lit by:
+// pipeline in GAMMA colour space (Main3DViewerPreloads.unity) with the mobile
+// Standard-shader tier (BRDF3) on Android, lit by:
 //   - Directional Light (1), intensity 1.2, white, Unity forward
 //     (0.512, -0.859, 0.004): a side key from the upper left;
-//   - Spot Light (2) next to the camera, colour 0.708, angle 150, range 300 -
-//     a headlight, and per-VERTEX on Android (Ultra quality = one pixel
-//     light), so diffuse only;
-//   - a skybox ambient at intensity 2 from the SkyboxPlus/Hemisphere gradient
-//     (top 0.364/0.379/0.425, equator 0.236, bottom 0.077/0.077/0.094,
-//     exposure 1.25) - a flat, near-neutral grey fill;
-//   - reflections from that same dim grey gradient, no probe; no fog, no tone
-//     curve, Bloom threshold 1.
-// Against that, this viewer's analytic sky put a saturated blue environment
-// and a sun disk into every reflection, and its one key came from the front
-// right. The assets read darker, more saturated, more contrasty and shinier.
+//   - Spot Light (2) on the camera axis, angle 150, range 300. The app paints
+//     every light white at load, and the spot is drawn PER PIXEL with a
+//     highlight even at one pixel light (the key is "Important" and does not
+//     take the slot); its effective intensity at the model is ~0.95;
+//   - a baked skybox-probe ambient at intensity 2 from the SkyboxPlus/
+//     Hemisphere gradient (top 0.364/0.379/0.425, equator 0.236, bottom
+//     0.077/0.077/0.094, exposure 1.25) - a flat, near-neutral grey fill;
+//   - reflections from that same grey sky's baked 64 px cube; no fog, no tone
+//     curve, Bloom threshold 1 (LDR, so it never fires).
+// Summed on display-encoded values, that rig lifts every front face to about
+// 1.2x its texture value and keeps the shadows high and grey. Against it, this
+// viewer's sky rig was key-dominated (9x) with a weak diffuse-only headlight:
+// darker, more contrasty, more saturated.
 //
-// The numbers below were FITTED, not guessed: each light was captured alone
-// (macOS, Clamp curve, EV -1, decoded to linear), and the weights were fitted
-// against an in-shader emulation of the Unity render (Unity's gamma BRDF1 under
-// the rig above - DXR_MODELVIEWER_UNITY_REFERENCE=1 draws it) on Monster
-// Hunter, the Vespa and the NB sneaker, then nudged so DamagedHelmet keeps its
-// Khronos-calibrated brightness (masked mean 0.317 vs 0.322 before). The grade
-// stays PBR Neutral at 0 EV.
+// The numbers below were FITTED against real Unity renders, in two steps.
+// 1. The in-shader emulation (DXR_MODELVIEWER_UNITY_REFERENCE=1) was rebuilt
+//    from measurements of Unity 6 renders of that scene under the same gamma +
+//    BRDF3 settings, and checks out against them on spheres (RMSE 5-8 of 255
+//    for four materials) and on Monster Hunter (masked mean 96.0 vs 93.8,
+//    std 51.5 vs 50.6, saturation 23.2 vs 23.7).
+// 2. These weights minimise the per-pixel error to that emulation on Monster
+//    Hunter (RMSE 30.4 -> 19.4 of 255, bias -8.2 -> +1.4, shadow p05 11.7 ->
+//    21 vs 30), checked on jetpack_cat, sea_turtle and the NB sneaker. The
+//    grade stays PBR Neutral at 0 EV, so DamagedHelmet stays a PBR render.
+// What linear PBR cannot copy: gamma-space addition desaturates (grey light
+// added to encoded colour). The fit leaves colour ~15-30% more saturated and
+// the deepest shadows darker than Unity's; a Clamp grade lifts the shadows
+// further but flattens the image (std 42 vs 51), so it was not taken.
 constexpr float kSkyKeyDir[3] = {-0.512f, 0.859f, -0.004f};  // = sky.glsl's sun
-constexpr float kSkyKeyI      = 3.0f;    // x the shader's 3.0 key: 9 in all
+constexpr float kSkyKeyI      = 1.5f;    // x the shader's 3.0 key: 4.5 in all
 constexpr float kSkyHeadDir[3] = {0.0f, 0.15f, 1.0f};        // from the viewer
-constexpr float kSkyHeadI     = 1.0f;    // diffuse only
-constexpr float kSkyHemiI     = 1.5f;    // diffuse only
+constexpr float kSkyHeadI     = 2.5f;    // full lobe: Unity's spot is per pixel
+constexpr float kSkyHemiI     = 3.0f;    // diffuse only
 constexpr float kSkyHemiSky    = 1.0f;   // neutral grey gradient
 constexpr float kSkyHemiGround = 0.3f;
 // The analytic sky's two halves, weighted apart: its diffuse half up (it is
-// the soft fill the Unity ambient was), its specular half down to 0.7 so the
-// blue sky and the sun stop reading as gloss on every surface.
-constexpr float kSkyIblDiffuse  = 1.5f;
-constexpr float kSkyIblSpecular = 0.8f;
+// the soft fill the Unity ambient was), its specular half down so the blue
+// sky and the sun stop reading as gloss on every surface (Unity reflected a
+// dim grey sky).
+constexpr float kSkyIblDiffuse  = 3.0f;
+constexpr float kSkyIblSpecular = 0.5f;
 
 void normalizeInto(float out[4], const float dir[3], float intensity) {
     const float n = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
