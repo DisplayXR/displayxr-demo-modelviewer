@@ -394,7 +394,7 @@ cubes are rebaked from it. Loading an HDRI also **switches the analytic key
 light off** — a real capture already contains its own sun, and keeping both
 would double-count the dominant light source.
 
-**Lighting mode.** `L` cycles it; `--env=` sets it at launch; `DXR_MODELVIEWER_LIGHTING=sky|studio|room|none` sets it on any platform (macOS has no `L` key). It is the answer
+**Lighting mode.** `L` cycles it; `--env=` sets it at launch; `DXR_MODELVIEWER_LIGHTING=sky|studio|room|none|scene` sets it on any platform (macOS has no `L` key) and pins it: it replaces the launch default and a model that carries lights no longer switches to Scene (an explicit `--env=` still wins). It is the answer
 to "why does the model change materials when the page hands it to the viewer":
 
 | Mode | What it is |

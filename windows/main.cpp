@@ -5312,11 +5312,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             // default here is safe: the only launches this changes are the ones
             // that named no environment at all, and those are exactly the ones
             // the page renders as room. A plain desktop launch keeps Sky, this
-            // viewer's own look. An explicit --env always wins over both.
+            // viewer's own look. DXR_MODELVIEWER_LIGHTING (pinned by the renderer
+            // at init) replaces both defaults; an explicit --env always wins.
             {
                 ModelRenderer::LightingMode lm =
                     g_launch.fromProtocol ? ModelRenderer::LightingMode::Room
                                           : ModelRenderer::LightingMode::Sky;
+                g_modelRenderer.lightingPinned(lm);
                 if (!g_launch.env.empty() &&
                     !ModelRenderer::parseLightingMode(g_launch.env, lm)) {
                     LOG_WARN("launch: env='%s' is not a lighting mode this viewer "
