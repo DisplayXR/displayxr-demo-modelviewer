@@ -2991,6 +2991,32 @@ static void ApplyAutoFitForLoadedScene() {
     MarkUserInput(g_input);
     g_orbitMotion.stop();  // a new model frames at once: no coast carried over
 
+    // Thumbnail capture (scripts/sample_thumbs/capture_thumbs.sh). Both knobs act once per
+    // load, after the framing above, so the pose is the viewer's own fit turned to a hero
+    // angle and the frame is the viewer's own render:
+    //   DXR_MODELVIEWER_START_POSE=<azimuth_deg>,<elevation_deg>[,<zoom>]  (set_orbit's units)
+    //   DXR_MODELVIEWER_ANIM_HOLD=<clip>:<seconds>  play clip to that time, then pause there
+    if (const char* sp = getenv("DXR_MODELVIEWER_START_POSE"); sp && sp[0]) {
+        float az = 0.0f, el = 0.0f, zm = 1.0f;
+        if (sscanf(sp, "%f,%f,%f", &az, &el, &zm) >= 1) {
+            g_input.yaw = az * 0.0174532925f;
+            g_input.pitch = fmaxf(-85.0f, fminf(85.0f, el)) * 0.0174532925f;
+            g_input.viewParams.scaleFactor = fmaxf(0.1f, fminf(10.0f, zm));
+            g_input.animateEnabled = false;   // hold the pose
+            LOG_INFO("START_POSE: azimuth %.1f elevation %.1f zoom %.2f", az, el, zm);
+        }
+    }
+    if (const char* ah = getenv("DXR_MODELVIEWER_ANIM_HOLD"); ah && ah[0] && g_modelRenderer.hasAnimations()) {
+        int clip = 0; float t = 0.0f;
+        if (sscanf(ah, "%d:%f", &clip, &t) == 2) {
+            g_modelRenderer.setActiveAnimation(clip);
+            g_modelRenderer.setPaused(false);
+            g_modelRenderer.updateAnimation(t);
+            g_modelRenderer.setPaused(true);
+            LOG_INFO("ANIM_HOLD: clip %d held at %.2f s", clip, t);
+        }
+    }
+
     // glTF uses a +Y-up, right-handed coordinate system natively.
     // ModelRenderer::updateUniforms negates the Y row of proj_mat to match the
     // +Y-up convention. No runtime view-stage flips needed.
