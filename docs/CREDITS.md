@@ -33,7 +33,7 @@ repo's `sample-models-v1` release (`assets/remote_samples.json`,
 - **Monster Hunter** (`monster_hunter_jagernaut.glb`, release asset `monster_hunter_jagernaut_v2.glb`: its emission removed, which washed the model out): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Sneaker** (`sneaker.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Jetpack Cat** (`jetpack_cat.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
-- **Sea Turtle** (`sea_turtle.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Sea Turtle** (`sea_turtle.glb`, release asset `sea_turtle_v2.glb`: turned 180° about the vertical so it opens facing the viewer, a parent node only): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - TODO (legal): confirm the licence of each of these four Leia Viewer samples before a release ships them.
 
 ## About-screen text
