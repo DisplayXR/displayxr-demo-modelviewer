@@ -1,11 +1,29 @@
 {
-  "comment": "Sample models too large for git, published as assets of the sample-models-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_MV_SAMPLE_CACHE). To change a model: upload it to a NEW sample-models-vN release (never replace an asset in place), then update url, sha256 and size here.",
+  "comment": "Sample models too large for git, published as assets of the sample-models-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_MV_SAMPLE_CACHE). To change a model: upload it under a NEW asset name (e.g. <stem>_v2.glb; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file, the name in the app, may stay.",
   "files": [
     {
+      "file": "red_sentinel_robot.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/red_sentinel_robot.glb",
+      "sha256": "ad35fdefd510b74f48864d62aecd61efe2a7559d47cb90eac323978a26220946",
+      "size": 8946696
+    },
+    {
+      "file": "horse_head.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/horse_head.glb",
+      "sha256": "516574485da91e3cae3ba7c6cb26a87c0baf04fcee51e0837ec211b7036a1f3d",
+      "size": 1480216
+    },
+    {
+      "file": "marble_bust.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/marble_bust.glb",
+      "sha256": "4d983259ca06823869df1fcb43520877620fba67cfe1a06570bf008962a38a2e",
+      "size": 2036912
+    },
+    {
       "file": "monster_hunter_jagernaut.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut.glb",
-      "sha256": "62c33eb74de39007ae9477bed5bb63303531bd1ee5054586955d54e98a941593",
-      "size": 19703960
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut_v2.glb",
+      "sha256": "0e7b3fdbf659e41e67d93ff18d8b46132b48facc739d469a37d956b60bb85a05",
+      "size": 19703828
     },
     {
       "file": "sneaker.glb",

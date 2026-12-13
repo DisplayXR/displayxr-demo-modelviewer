@@ -22,15 +22,19 @@ the browser itself shows none, since it browses whatever is on disk.
 
 CC BY 4.0: <https://creativecommons.org/licenses/by/4.0/>. CC0 1.0: <https://creativecommons.org/publicdomain/zero/1.0/>.
 
-Four more samples are not in git: every build fetches them (sha256-verified) from this
+Seven more samples are not in git: every build fetches them (sha256-verified) from this
 repo's `sample-models-v1` release (`assets/remote_samples.json`,
 `scripts/fetch_samples.cmake`) and every leg bundles them like the others.
 
-- **Monster Hunter** (`monster_hunter_jagernaut.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Sentinel Robot** (`red_sentinel_robot.glb`): the red robot enemy of the Godot TPS demo (<https://github.com/godotengine/tps-demo/tree/master/enemies/red_robot>), (c) 2018 Juan Linietsky, Fernando Miguel Calabró, **CC BY 3.0** (<https://creativecommons.org/licenses/by/3.0/>). Repackaged as glTF for this viewer (glTF-Transform).
+- **Bronze Horse** (`horse_head.glb`): "Horse Head" by Tina, from Poly Haven (<https://polyhaven.com/a/horse_head>), **CC0 1.0**. Repackaged for this viewer (glTF-Transform).
+- **Roman Bust** (`marble_bust.glb`): "Marble Bust 01" by Rico Cilliers, from Poly Haven (<https://polyhaven.com/a/marble_bust_01>), **CC0 1.0**. Repackaged for this viewer (glTF-Transform).
+
+- **Monster Hunter** (`monster_hunter_jagernaut.glb`, release asset `monster_hunter_jagernaut_v2.glb`: its emission removed, which washed the model out): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Sneaker** (`sneaker.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Jetpack Cat** (`jetpack_cat.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Sea Turtle** (`sea_turtle.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
-- TODO (legal): confirm the licence of each of these four before a release ships them.
+- TODO (legal): confirm the licence of each of these four Leia Viewer samples before a release ships them.
 
 ## About-screen text
 
