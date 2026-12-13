@@ -11,7 +11,7 @@
 # model on its tinted backdrop wall: the frame the viewer shows) and <stem>_mask.png (the
 # same frame with DXR_MODELVIEWER_BACKDROP_TINT=neutral; only the wall differs, so the two
 # give the silhouette exactly). It crops both views with ONE square box (the union of the
-# two silhouettes x MARGIN, so the model fills about 80 % and the display plane stays at
+# two silhouettes x MARGIN, so the model fills about 90 % and the display plane stays at
 # zero disparity), applies a mild grade (SATURATION, CONTRAST), and writes
 # <out_dir>/<stem>_2x1.png: 1024 x 512, view 0 (the left image) in the left half, view 1
 # in the right. The browser's 2D page shows the left half.
@@ -25,7 +25,7 @@ import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
 SIDE = 512
-MARGIN = 1.22   # the box = the silhouette's larger side x this (the model fills ~82 %)
+MARGIN = 1.12   # the box = the silhouette's larger side x this (the model fills ~89 %)
 # A mild grade, the same on both views (so the depth is untouched): at tile size the
 # viewer's own frame reads a little flat, so a thumbnail gets +12 % saturation and +6 %
 # contrast. The model and wall stay the viewer's; only this small lift is added.
