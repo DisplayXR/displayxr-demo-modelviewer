@@ -89,7 +89,7 @@ FetchContent_Declare(
     # feat/ui-kit (displayxr-common#106): displayxr::ui, the viewers' responsive
     #   control kit (top bar, dock, More, sheets, help, the 2D|3D switch, auto-hide);
     #   the viewer chrome and the browser draw with it. Pinned by sha until it is tagged.
-    GIT_TAG b12db224fcb1d742fca3590b22dd9d91e466568e
+    GIT_TAG f661585042f280d2e3691ec80b33b65790eedae2
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)

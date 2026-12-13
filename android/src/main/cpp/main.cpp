@@ -52,6 +52,7 @@
 #include "model_renderer.h"
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
+#include "model_safe_area.h"  // the fit runs clear of the viewer chrome (common/)
 
 #define LOG_TAG "model_viewer_vk_android"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -176,6 +177,28 @@ XrDisplayRenderingWorstCaseDXR g_render_worst_case = {};
 // other to the orbit; every touch shows it again (in 3D it fades after 4 s).
 // System-bar / cutout insets (window fractions l, t, r, b), from MainActivity.
 std::atomic<float> g_inset_frac[4] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}};
+// The viewer chrome's px per dp (density / 160), set with the HUD. 0 = no chrome yet.
+std::atomic<float> g_chrome_px_per_dp{0.0f};
+// The window's share the chrome leaves to the model (common/model_safe_area.h): the
+// rect the fit framed against, and the render thread's eased centre for the offset.
+modelviewer::SafeArea g_fit_safe;
+modelviewer::SafeAreaGlide g_safe_glide;
+
+// The rect the viewer chrome leaves on a w x h window: under the top bar and left
+// of the right rail (landscape) / above the bottom dock (portrait), inside the
+// system bars. The whole window when there is no chrome (browser off).
+modelviewer::SafeArea
+chrome_safe_area(uint32_t w, uint32_t h)
+{
+	float frac[4];
+	const float insets[4] = {g_inset_frac[0].load(std::memory_order_relaxed) * (float)w,
+	                         g_inset_frac[1].load(std::memory_order_relaxed) * (float)h,
+	                         g_inset_frac[2].load(std::memory_order_relaxed) * (float)w,
+	                         g_inset_frac[3].load(std::memory_order_relaxed) * (float)h};
+	const float dp = g_chrome_px_per_dp.load(std::memory_order_relaxed);
+	mvbrowser::chrome_content_area((float)w, (float)h, dp, insets, true, mvbrowser::available() && dp > 0.0f, frac);
+	return modelviewer::SafeAreaFrom(frac);
+}
 bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances
 bool g_info_panel = false;         // More > Info
 std::string g_model_title;         // the loaded model's file name (load_model_path)
@@ -1410,6 +1433,20 @@ load_model_path(const char *path)
 			vp_w = g_native_win_px_w.load(std::memory_order_relaxed);
 			vp_h = g_native_win_px_h.load(std::memory_order_relaxed);
 		}
+		// ...then minus the viewer chrome (common/model_safe_area.h): the fit's
+		// viewport is the rect the chrome leaves, so only its aspect changes here;
+		// the vH comes back to the window's below and the model is centred in it.
+		if (vp_w == 0 || vp_h == 0) {
+			vp_w = g_disp_px_w;
+			vp_h = g_disp_px_h;
+		}
+		g_fit_safe = chrome_safe_area(vp_w, vp_h);
+		if (vp_w > 0 && vp_h > 0) {
+			float sw = (float)vp_w, sh = (float)vp_h;
+			modelviewer::SafeViewport(g_fit_safe, sw, sh);
+			vp_w = std::max<uint32_t>(1, (uint32_t)std::lround(sw));
+			vp_h = std::max<uint32_t>(1, (uint32_t)std::lround(sh));
+		}
 		if (vp_w == 0 || vp_h == 0) {
 			vp_w = g_disp_px_w;
 			vp_h = g_disp_px_h;
@@ -1431,7 +1468,7 @@ load_model_path(const char *path)
 		if (!have_vp && fit_d / kFitDepthLimit > vh) {
 			vh = fit_d / kFitDepthLimit;
 		}
-		g_rig_vh = (vh > 1e-3f) ? vh : kTargetSize / kAutoFitFill;
+		g_rig_vh = ((vh > 1e-3f) ? vh : kTargetSize / kAutoFitFill) * modelviewer::SafeVHeightScale(g_fit_safe);
 		// Cache for the viewport-change refit. The extents are CONTENT
 		// properties, so a rotation re-derives the base without re-measuring.
 		g_fit_ext_w = fit_w;
@@ -1674,7 +1711,10 @@ handle_viewer_press(const mvbrowser::ViewerPress &p)
 		g_auto_rotate = !g_auto_rotate;
 		LOGI("auto-rotate %s", g_auto_rotate ? "on" : "off");
 		break;
-	case mvbrowser::ViewerAction::Reset: g_reset_view_request.store(true, std::memory_order_relaxed); break;
+	case mvbrowser::ViewerAction::Reset:
+		g_reset_view_request.store(true, std::memory_order_relaxed);
+		mvbrowser::chrome_note_reset();  // the kit's "View reset" chip
+		break;
 	case mvbrowser::ViewerAction::Lighting:
 		g_model.cycleLightingMode();
 		LOGI("lighting: %s", g_model.lightingModeName());
@@ -1752,8 +1792,17 @@ render_frame()
 		// aspect must not retrigger -- and RETARGET in flight rather than
 		// restarting, so a two-step settle cannot snap back.
 		{
-			const uint32_t cw = g_win_px_w.load(std::memory_order_relaxed);
-			const uint32_t ch = g_win_px_h.load(std::memory_order_relaxed);
+			// The refit frames against the rect the viewer chrome leaves (common/
+			// model_safe_area.h), so cw/ch below are THAT rect's: a rotation, or the
+			// chrome moving between the bottom dock and the side rail, is an aspect
+			// change; the vH is scaled back to the window's when it lands.
+			const uint32_t win_w = g_win_px_w.load(std::memory_order_relaxed);
+			const uint32_t win_h = g_win_px_h.load(std::memory_order_relaxed);
+			const modelviewer::SafeArea safe_now = chrome_safe_area(win_w, win_h);
+			float safe_w = (float)win_w, safe_h = (float)win_h;
+			modelviewer::SafeViewport(safe_now, safe_w, safe_h);
+			const uint32_t cw = win_w > 0 ? std::max<uint32_t>(1, (uint32_t)std::lround(safe_w)) : 0;
+			const uint32_t ch = win_h > 0 ? std::max<uint32_t>(1, (uint32_t)std::lround(safe_h)) : 0;
 			if (cw > 0 && ch > 0 && g_fit_ext_h > 0.0f) {
 				const float a = (float)cw / (float)ch;
 				// DEBOUNCE. A rotation passes through transient window sizes
@@ -1808,7 +1857,8 @@ render_frame()
 					const float vh = modelviewer::FitVHeightContent(content, (float)cw, (float)ch, kAutoFitFill);
 					if (vh > 1e-3f) {
 						g_refit_from = g_rig_vh;
-						g_refit_to = vh;
+						g_fit_safe = safe_now;
+						g_refit_to = vh * modelviewer::SafeVHeightScale(safe_now);
 						g_refit_t = 0.0f;
 						g_fit_vp_aspect = a;
 						LOGI("refit: viewport=%ux%u aspect=%.3f base %.2f -> %.2f "
@@ -1960,8 +2010,20 @@ render_frame()
 					for (int i = 0; i < 3; ++i) pivot[i] = anchor[i] + g_robust_delta[i];
 				}
 			}
-			const Mat4 splat_model =
+			Mat4 splat_model =
 			    build_splat_model(g_spin_yaw.load(std::memory_order_relaxed), tb, pivot);
+			// Centre the model in the rect the viewer chrome leaves (display XY only;
+			// common/model_safe_area.h). Eased, so a rotation glides with the refit.
+			{
+				const uint32_t ow = g_win_px_w.load(std::memory_order_relaxed);
+				const uint32_t oh = g_win_px_h.load(std::memory_order_relaxed);
+				if (ow > 0 && oh > 0) {
+					const modelviewer::SafeArea &sa = g_safe_glide.Update(g_fit_safe, 1.0f / 60.0f);
+					float dx = 0.0f, dy = 0.0f;
+					modelviewer::SafeOffset(sa, rig_vh, (float)ow / (float)oh, dx, dy);
+					modelviewer::ApplySafeOffset(splat_model.m, dx, dy);
+				}
+			}
 			g_model.setSceneTransform(splat_model.m);
 
 			// ONE atlas swapchain (multiview-tiling invariant): acquire once, render
@@ -2226,6 +2288,7 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				// The density (dpi / 240 keeps the size it was tuned at on a 320 dpi tablet).
 				const int32_t dpi = AConfiguration_getDensity(app->config);
 				bi.ui_scale = dpi > 0 ? (float)dpi / 240.0f : 0.0f;
+				g_chrome_px_per_dp.store(bi.ui_scale * 1.5f, std::memory_order_relaxed);  // the HUD's dp scale
 				bi.io = std::make_shared<mvbrowser::AssetModelIo>(app->activity->assetManager);
 				bi.catalog = mvbrowser::AssetSampleCatalog();
 				bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
@@ -2442,6 +2505,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeResetView(
     JNIEnv * /*env*/, jobject /*thiz*/)
 {
 	g_reset_view_request.store(true, std::memory_order_relaxed);
+	mvbrowser::chrome_note_reset();  // the kit's "View reset" chip (thread-safe)
 }
 
 // Kotlin polls this; true means the native Open button was tapped and the
