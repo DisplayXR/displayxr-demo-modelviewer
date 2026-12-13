@@ -273,8 +273,11 @@ android {
 // a warm cache builds offline. A sha256 mismatch fails the build.
 // ---------------------------------------------------------------------------
 def sampleCacheDir() {
+    // A relative override is relative to the repository root, as in scripts/fetch_samples.cmake.
     def env = System.getenv('DXR_MV_SAMPLE_CACHE')
-    return (env != null && !env.isEmpty()) ? new File(env) : new File(rootDir, '.sample-cache')
+    if (env == null || env.isEmpty()) return new File(rootDir, '.sample-cache')
+    def f = new File(env)
+    return f.isAbsolute() ? f : new File(rootDir, env)
 }
 
 // CMake runs the fetcher: the SDK's CMake (the one the native build uses) when it is

@@ -93,8 +93,12 @@ set(MV_SAMPLE_THUMBS_DIR "${_mv_repo_root}/android/src/main/assets/thumbs" CACHE
 # into the sample cache at configure time by scripts/fetch_samples.cmake, the one fetcher
 # every build path uses. A warm cache configures offline. Android's Gradle runs the same
 # script before its build (android/build.gradle), so its CMake does not.
+# A relative override is relative to the repository root, the same rule as the fetcher,
+# Gradle and the packaging scripts: made absolute here, once, so the configure-time fetch
+# and the build-time copy (which runs in the build tree) name the same folder.
 if(DEFINED ENV{DXR_MV_SAMPLE_CACHE} AND NOT "$ENV{DXR_MV_SAMPLE_CACHE}" STREQUAL "")
     file(TO_CMAKE_PATH "$ENV{DXR_MV_SAMPLE_CACHE}" _mv_sample_cache)
+    get_filename_component(_mv_sample_cache "${_mv_sample_cache}" ABSOLUTE BASE_DIR "${_mv_repo_root}")
 else()
     set(_mv_sample_cache "${_mv_repo_root}/.sample-cache")
 endif()
