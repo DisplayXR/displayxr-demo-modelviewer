@@ -153,6 +153,14 @@ struct ModelRenderer {
     // "studio" / "sky" / "room" / "none" (the LaunchArgs::env vocabulary) -> a mode.
     // Returns false for anything else, leaving `out` untouched.
     static bool  parseLightingMode(const std::string& env, LightingMode& out);
+    // The mode DXR_MODELVIEWER_LIGHTING pinned at init, if it named a valid one.
+    // A pin survives the platform's startup default (the caller applies it in
+    // place of that default; an explicit --env still wins) and stops a model
+    // load from switching to Scene because the file carries lights.
+    bool         lightingPinned(LightingMode& out) const {
+        if (lightingPinned_) out = lightingPin_;
+        return lightingPinned_;
+    }
 
     // Rasterisation samples actually in use (1 when the device or the
     // DXR_MODELVIEWER_MSAA override asked for no multisampling). Surfaced so
@@ -934,6 +942,8 @@ private:
     float     exposureEV_ = 0.0f;
     ToneCurve toneCurve_  = ToneCurve::PbrNeutral;
     LightingMode lightingMode_ = LightingMode::Sky;
+    bool         lightingPinned_ = false;   // DXR_MODELVIEWER_LIGHTING (see lightingPinned)
+    LightingMode lightingPin_    = LightingMode::Sky;
 
     // Carried over from the loaded ModelData; cleared on every model load so it
     // always describes the asset currently on screen.

@@ -391,11 +391,16 @@ bool ModelRenderer::init(VkInstance instance,
     MV_LOG("ModelRenderer: initialized (%ux%u)\n", width_, height_);
     // DXR_MODELVIEWER_LIGHTING=<sky|studio|room|none> starts in another lighting
     // mode: the one way to pick a mode on platforms without the L key (macOS),
-    // and what a capture script uses to pin it.
+    // and what a capture script uses to pin it. A pin survives the startup
+    // default (Windows applies it in place of its own; an explicit --env still
+    // wins) and the "model has lights -> Scene" auto-select in loadModel.
     if (const char* lm = std::getenv("DXR_MODELVIEWER_LIGHTING"); lm && lm[0]) {
         LightingMode m;
-        if (parseLightingMode(lm, m)) setLightingMode(m);
-        else MV_LOG("ModelRenderer: DXR_MODELVIEWER_LIGHTING=%s not understood (ignored)\n", lm);
+        if (parseLightingMode(lm, m)) {
+            lightingPinned_ = true;
+            lightingPin_    = m;
+            setLightingMode(m);
+        } else MV_LOG("ModelRenderer: DXR_MODELVIEWER_LIGHTING=%s not understood (ignored)\n", lm);
     }
     if (const char* ref = std::getenv("DXR_MODELVIEWER_UNITY_REFERENCE"); ref && ref[0] == '1') {
         unityReference_ = true;
@@ -2298,8 +2303,11 @@ bool ModelRenderer::loadModel(const char* gltfPath) {
         }
     }
     shadowsDirty_ = true;
-    if (!sceneLights_.empty()) setLightingMode(LightingMode::Scene);
-    else if (lightingMode_ == LightingMode::Scene) setLightingMode(LightingMode::Sky);
+    // A model with lights selects Scene, unless DXR_MODELVIEWER_LIGHTING pinned
+    // a mode (lightingPinned). Scene without lights still falls back to Sky.
+    if (!sceneLights_.empty() && !lightingPinned_) setLightingMode(LightingMode::Scene);
+    else if (lightingMode_ == LightingMode::Scene && sceneLights_.empty())
+        setLightingMode(LightingMode::Sky);
     return true;
 }
 
