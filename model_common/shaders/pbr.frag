@@ -512,56 +512,56 @@ vec3 studioDiffuseLobe(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 f0, vec3 f90,
 bool slotBound(int s) { return ubo.hemiSky.w > 0.5 || MAT.uvRot[s].y > 0.5; }
 
 // ── Leia Viewer reference (DXR_MODELVIEWER_UNITY_REFERENCE=1, debug) ────
-// What the Unity "Leia Viewer" app showed, as closely as a shader can say it:
-// Unity's built-in Standard shader (BRDF1, metallic workflow) in GAMMA colour
-// space -- lighting summed on display-encoded values, the specular lobe
-// sqrt()-softened as UnityStandardBRDF.cginc does under UNITY_COLORSPACE_GAMMA
-// -- under the Main3DViewerPreloads scene rig: Directional Light (1) at 1.2
-// (Unity forward (0.512,-0.859,0.004)), the camera's Spot Light (2) colour 0.708
-// as a per-vertex diffuse light (Android Ultra quality = 1 pixel light), and a
-// skybox ambient at intensity 2 from the SkyboxPlus/Hemisphere gradient (top
-// 0.364/0.379/0.425, equator 0.236, bottom 0.077/0.077/0.094, exposure 1.25;
-// the ambient below is that gradient's cosine-weighted average, which is
-// linear in N.y). Emission is left out: the converted assets' EMISSION_MAP_ON
-// keyword is not one Unity's Standard shader knows, so the app never drew it.
-// It is the target the Sky rig's constants were fitted to, kept so the two
-// can be A/B'd on any asset. Returns DISPLAY-ENCODED colour.
-float uPow5(float x) { return x*x*x*x*x; }
+// What the Unity "Leia Viewer" app drew on its Android tablets, measured, not
+// assumed. The app (Unity 2022.3, built-in pipeline, Main3DViewerPreloads.unity)
+// ran in GAMMA colour space, so every term below is summed on display-encoded
+// values. Android used Unity's mobile Standard-shader tier: BRDF3 (the shipped
+// GLSL samples unity_NHxRoughness and carries the gamma dielectric constant
+// 0.2209 = encode(0.04)). Lights, as the app sets them at load (its Controller
+// paints every light white and zeroes the light-rig rotation):
+//   - Directional Light (1), 1.2, white, TO-light (-0.512, 0.859, -0.004);
+//   - the camera's Spot Light (2), white (not its authored 0.708), on the view
+//     axis behind the camera. PER-PIXEL, with a highlight: the key is
+//     "Important" and does not use up the one pixel-light slot.
+//   - ambient: the baked skybox probe (SkyboxPlus/Hemisphere at intensity 2),
+//     and reflections from the same sky's baked 64 px cube.
+// The numbers were read off Unity 6 renders of that scene (same assets, same
+// gamma + BRDF3 settings) on spheres: per-diffColor ambient, the spot's 0.95
+// attenuation, the cube's profile against R.y per mip, and the LUT's lobe
+// (Blinn-Phong in R.L, normalised (n+2)/(2 pi), x0.5). Emission is left out:
+// the converted assets' EMISSION_MAP_ON keyword is not one Unity's Standard
+// shader knows, so the app never drew it. Returns DISPLAY-ENCODED colour.
+float uPow4(float x) { float x2 = x * x; return x2 * x2; }
+float unityBrdf3Spec(float rl, float pr) {
+    // unity_NHxRoughness x 16 (its LUT range). Unity indexes it with
+    // Pow4(dot(R, L)) of a mirrored R, hence |rl|.
+    float m = max(pr * pr, 1e-4);
+    // The 8-bit LUT cannot hold a lobe narrower than ~n = 300: smooth surfaces
+    // keep a visible dot in Unity, so the exponent stops there too.
+    float n = clamp(2.0 / (m * m) - 2.0, 1e-4, 300.0);
+    return min(16.0, 0.5 * (n + 2.0) / (2.0 * PI) * pow(min(abs(rl), 1.0), n));
+}
 vec3 unityGammaRig(vec3 N, vec3 V, vec3 albedoLin, float metallic, float pr, float ao) {
-    vec3 alb = pow(max(albedoLin, vec3(0.0)), vec3(1.0/2.2));
+    vec3 alb = linearToSrgb(albedoLin);           // the raw texel Unity sampled
     float omr = 0.7790837 * (1.0 - metallic);
     vec3 specColor = mix(vec3(0.2209163), alb, metallic);
     vec3 diffColor = alb * omr;
-    float smooth_ = 1.0 - pr;
-    float rough = max(pr * pr, 0.002);
-    float nv = abs(dot(N, V));
-    const vec3 A0 = vec3(0.287, 0.291, 0.307), A1 = vec3(0.120, 0.125, 0.137);
-    vec3 amb = (A0 + A1 * N.y) * 2.0;
-    amb += vec3(0.7075) * max(dot(N, vec3(0.0, 0.0, 1.0)), 0.0);   // spot -> vertex light
-    vec3 giD = amb * ao;
+    float nv = clamp(dot(N, V), 0.0, 1.0);
     vec3 R = reflect(-V, N);
-    float t1 = max(R.y, 0.0), t2 = max(-R.y, 0.0);
-    vec3 top = vec3(0.36445355, 0.37947223, 0.4245283), mid = vec3(0.23584908), bot = vec3(0.07742968, 0.07742968, 0.09433961);
-    vec3 sky = mix(mix(mid, top, t1), bot, t2) * 1.25;
-    vec3 giS = mix(sky, A0 + A1 * R.y, pr) * ao;
-    vec3 L = normalize(vec3(-0.512, 0.859, -0.004));
-    float nl = max(dot(N, L), 0.0);
-    vec3 H = normalize(L + V);
-    float nh = max(dot(N, H), 0.0), lh = max(dot(L, H), 0.0);
-    float fd90 = 0.5 + 2.0 * lh * lh * pr;
-    float dTerm = (1.0 + (fd90 - 1.0) * uPow5(1.0 - nl)) * (1.0 + (fd90 - 1.0) * uPow5(1.0 - nv)) * nl;
-    float lV = nl * (nv * (1.0 - rough) + rough), lL = nv * (nl * (1.0 - rough) + rough);
-    float vis = 0.5 / (lV + lL + 1e-5);
-    float a2 = rough * rough; float d = (nh * a2 - nh) * nh + 1.0;
-    float D = 0.31830988618 * a2 / (d * d + 1e-7);
-    float sT = sqrt(max(1e-4, vis * D * PI));
-    sT = max(0.0, sT * nl);
-    float sr = 1.0 - 0.28 * rough * pr;
-    float graz = clamp(smooth_ + (1.0 - omr), 0.0, 1.0);
-    vec3 lc = vec3(1.2);
-    return diffColor * (giD + lc * dTerm)
-         + sT * lc * (specColor + (1.0 - specColor) * uPow5(1.0 - lh))
-         + sr * giS * mix(specColor, vec3(graz), uPow5(1.0 - nv));
+    float graz = clamp((1.0 - pr) + (1.0 - omr), 0.0, 1.0);
+    const vec3 Lk = vec3(-0.5118, 0.8589, -0.0040);
+    const vec3 Ls = vec3(0.0, 0.0, 1.0);
+    vec3 c = (diffColor + unityBrdf3Spec(dot(R, Lk), pr) * specColor) * (1.2 * max(dot(N, Lk), 0.0))
+           + (diffColor + unityBrdf3Spec(dot(R, Ls), pr) * specColor) * (0.95 * max(dot(N, Ls), 0.0));
+    vec3 sh = vec3(0.616, 0.627, 0.664) + vec3(0.206, 0.219, 0.251) * N.y;
+    float t = pr * (1.7 - 0.7 * pr);              // Unity's cube mip / 6
+    vec3 env = vec3(0.310, 0.313, 0.325) + vec3(0.170, 0.180, 0.215) * (1.0 - 0.6 * t * t) * R.y;
+    return c + sh * ao * diffColor + env * ao * mix(specColor, vec3(graz), uPow4(1.0 - nv));
+}
+vec3 srgbToLinear(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, vec3(lessThan(c, vec3(0.04045))));
 }
 
 void main() {
@@ -823,19 +823,21 @@ void main() {
         }
     }
 
-    // Sky rig: a headlight and a hemisphere ambient, both DIFFUSE ONLY.
-    // This is the Leia Viewer's rig carried over (ModelRenderer::kSky*): its
-    // camera spot fell to a per-vertex light on Android (one pixel light), and
-    // its ambient was a hemisphere gradient at intensity 2 -- neither ever put
-    // a highlight on anything. Both feed sceneDiffuse / sceneIrr like a scene
-    // light, so transmission takes them back out and the scatter lobe puts them
-    // back in exactly as it does for every other light.
+    // Sky rig: a headlight (full lobe) and a hemisphere ambient (diffuse).
+    // This is the Leia Viewer's rig carried over (ModelRenderer::kSky*). Its
+    // camera spot was drawn per pixel, highlight included, even on Android's
+    // one-pixel-light tier (the key is "Important" and does not take the
+    // slot), so the headlight takes the full base lobe like a studio light.
+    // Its ambient was a near-grey sky probe, which never made a highlight.
+    // Both feed sceneDiffuse / sceneIrr like a scene light (diffuse part
+    // only), so transmission takes them back out and the scatter lobe puts
+    // them back in exactly as it does for every other light.
     if (ubo.headlight.w > 0.0) {
         vec3 Lh = normalize(ubo.headlight.xyz);
-        vec3 hd = studioDiffuseLobe(N, V, Lh, albedo, f0, f90, metallic,
-                                    diffuseRoughness, ndotv) * ubo.headlight.w;
-        direct += hd;
-        sceneDiffuse += hd;
+        direct += studioDirectLobe(N, V, Lh, albedo, f0, f90, a, metallic,
+                                   diffuseRoughness, ndotv) * ubo.headlight.w;
+        sceneDiffuse += studioDiffuseLobe(N, V, Lh, albedo, f0, f90, metallic,
+                                          diffuseRoughness, ndotv) * ubo.headlight.w;
         sceneIrr += vec3(ubo.headlight.w * max(dot(N, Lh), 0.0));
     }
     vec3 skyHemiDiffuse = vec3(0.0);
@@ -1359,10 +1361,10 @@ void main() {
     // into `color` above has not been through it before.
     if (ubo.skyRig.w > 0.5) {
         // Leia Viewer reference: gamma-space shading, no curve, no exposure.
-        // Decoded with the 2.2 power the reference encoded with, so the
-        // transfer below hands the display what Unity did.
+        // Decoded with the exact sRGB curve, so the transfer below hands the
+        // display the very code value Unity wrote.
         vec3 u = clamp(unityGammaRig(N, V, albedo, metallic, roughness, ao), 0.0, 1.0);
-        color = pow(u, vec3(2.2));
+        color = srgbToLinear(u);
     } else {
         color = applyToneMapping(color, ubo.tone);
     }
