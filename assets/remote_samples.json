@@ -8,10 +8,10 @@
       "size": 19703960
     },
     {
-      "file": "tree_cascade.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/tree_cascade.glb",
-      "sha256": "a2be5c791ce5c31871996be1ba0c8de593ef2c85d3281515f02a118a8c305b73",
-      "size": 99290328
+      "file": "sneaker.glb",
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sneaker.glb",
+      "sha256": "970fbd7176f15c66732e5787ee77bbc46983a4d8cc29617ee06c581fe129599a",
+      "size": 6968320
     },
     {
       "file": "jetpack_cat.glb",

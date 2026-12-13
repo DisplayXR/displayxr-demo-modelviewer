@@ -27,7 +27,7 @@ repo's `sample-models-v1` release (`assets/remote_samples.json`,
 `scripts/fetch_samples.cmake`) and every leg bundles them like the others.
 
 - **Monster Hunter** (`monster_hunter_jagernaut.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
-- **Tree Cascade** (`tree_cascade.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Sneaker** (`sneaker.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Jetpack Cat** (`jetpack_cat.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - **Sea Turtle** (`sea_turtle.glb`): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
 - TODO (legal): confirm the licence of each of these four before a release ships them.
