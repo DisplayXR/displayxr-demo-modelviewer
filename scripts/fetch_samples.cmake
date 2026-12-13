@@ -22,6 +22,11 @@
 # builds offline. A download whose sha256 does not match is deleted and the script FAILS:
 # never build with a model that is not the one the manifest names. Files in the cache the
 # manifest no longer lists are removed (the Android build packages the whole folder).
+#
+# Concurrent runs (a desktop configure and a Gradle build sharing one cache) are
+# serialised by a lock on <cache>/.lock, held for the whole run: the downloads in
+# .partial/, the pruning and the cleanup never interleave. The OS drops the lock if a run
+# dies, so a killed build never wedges the next one.
 cmake_minimum_required(VERSION 3.19)  # string(JSON)
 
 get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
@@ -40,7 +45,13 @@ get_filename_component(CACHE_DIR "${CACHE_DIR}" ABSOLUTE BASE_DIR "${_root}")
 
 file(READ "${MANIFEST}" _json)
 string(JSON _n LENGTH "${_json}" files)
-file(MAKE_DIRECTORY "${CACHE_DIR}" "${CACHE_DIR}/.partial")
+file(MAKE_DIRECTORY "${CACHE_DIR}")
+file(LOCK "${CACHE_DIR}/.lock" GUARD PROCESS TIMEOUT 1800 RESULT_VARIABLE _lock_rc)
+if(NOT _lock_rc EQUAL 0)
+    message(FATAL_ERROR "sample model cache: could not lock ${CACHE_DIR}/.lock (${_lock_rc}); "
+                        "another build has held it for 30 minutes.")
+endif()
+file(MAKE_DIRECTORY "${CACHE_DIR}/.partial")
 
 set(_listed "")
 math(EXPR _last "${_n} - 1")
@@ -95,7 +106,7 @@ endforeach()
 # The cache holds exactly what the manifest lists.
 file(GLOB _present RELATIVE "${CACHE_DIR}" "${CACHE_DIR}/*")
 foreach(_f ${_present})
-    if(IS_DIRECTORY "${CACHE_DIR}/${_f}")
+    if(IS_DIRECTORY "${CACHE_DIR}/${_f}" OR _f STREQUAL ".lock")
         continue()
     endif()
     list(FIND _listed "${_f}" _at)
@@ -105,3 +116,4 @@ foreach(_f ${_present})
     endif()
 endforeach()
 file(REMOVE_RECURSE "${CACHE_DIR}/.partial")
+file(LOCK "${CACHE_DIR}/.lock" RELEASE)
