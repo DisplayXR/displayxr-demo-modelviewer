@@ -45,14 +45,12 @@ ASSETS_SUBDIR=""                                    # repo dir to bundle under a
 # place the Windows NSI drops it in $INSTDIR. Without it the app logs "No
 # bundled model … (skipping)" and launches empty. Deliberately defaults-only
 # (no assets/ dir bundling): sample.glb = the canonical shared DamagedHelmet
-# (identical across windows/macos/android; no linux/ copy exists), plus Fox.glb
-# so the user can demo animation-clip switching via the file-open dialog, plus
+# (identical across windows/macos/android; no linux/ copy exists), plus
 # material_grid.glb (#70) which shows every supported material feature at once.
 # "repo-relative-src:installed-basename" pairs.
 # The in-app browser's Samples (model_common/browser/sample_models.h) are the
 # animated models too, and every sample's thumbnail goes in thumbs/ (below).
-DEFAULT_ASSETS=("windows/assets/sample.glb:sample.glb" "assets/Fox.glb:Fox.glb"
-                "assets/CesiumMan.glb:CesiumMan.glb"
+DEFAULT_ASSETS=("windows/assets/sample.glb:sample.glb" "assets/CesiumMan.glb:CesiumMan.glb"
                 "assets/material_grid.glb:material_grid.glb")
 # The browser's committed 512 px sample thumbnails, shared with the Android APK.
 THUMBS_DIR="android/src/main/assets/thumbs"

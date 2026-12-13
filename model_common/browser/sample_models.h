@@ -23,7 +23,7 @@
 namespace mvbrowser {
 
 struct SampleModel {
-	const char *file;   // e.g. "Fox.glb"
+	const char *file;   // e.g. "CesiumMan.glb"
 	const char *title;  // the tile's caption
 };
 
@@ -34,7 +34,6 @@ inline constexpr SampleModel kSampleModels[] = {
     {"red_sentinel_robot.glb", "Sentinel Robot"},
     {"horse_head.glb", "Bronze Horse"},
     {"marble_bust.glb", "Roman Bust"},
-    {"Fox.glb", "Fox"},
     {"CesiumMan.glb", "Cesium Man"},
     // Not in git: fetched at build time from the sample-models-v1 release
     // (assets/remote_samples.json, scripts/fetch_samples.cmake).
