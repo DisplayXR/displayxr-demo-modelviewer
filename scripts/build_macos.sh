@@ -139,9 +139,6 @@ if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
     mkdir -p "$ARTIFACT_DIR/assets/thumbs"
     cp "$REPO_ROOT/android/src/main/assets/thumbs/"*.png "$ARTIFACT_DIR/assets/thumbs/"
 fi
-if [ -f "$REPO_ROOT/assets/material_grid.glb" ]; then
-    cp "$REPO_ROOT/assets/material_grid.glb" "$ARTIFACT_DIR/assets/"
-fi
 if [ -f "$REPO_ROOT/macos/assets/sample.glb" ]; then
     cp "$REPO_ROOT/macos/assets/sample.glb" "$ARTIFACT_DIR/assets/"
 fi

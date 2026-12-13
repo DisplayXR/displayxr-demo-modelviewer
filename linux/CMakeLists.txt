@@ -110,9 +110,10 @@ if(EXISTS "${BUNDLED_MODEL}")
         COMMENT "Copying bundled sample.glb next to exe")
 endif()
 
-# Material grid (issue #70): every supported material feature in one scene.
-# Shipped next to the binary so it is one File > Open away, but deliberately NOT
-# the startup scene — the bundled helmet stays the default.
+# Material grid (issue #70): every supported material feature in one scene. A TEST
+# asset: copied next to the dev binary so it is one File > Open away while testing,
+# but never packaged (the installers, app bundle, .deb and APK leave it out) and not
+# listed in the in-app browser.
 set(MATERIAL_GRID "${CMAKE_SOURCE_DIR}/assets/material_grid.glb")
 if(EXISTS "${MATERIAL_GRID}")
     add_custom_command(TARGET model_viewer_handle_vk_linux POST_BUILD
