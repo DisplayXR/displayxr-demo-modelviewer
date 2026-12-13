@@ -15,6 +15,8 @@
 # Inputs (all optional, as -D before -P):
 #   MANIFEST   the manifest            [<repo>/assets/remote_samples.json]
 #   CACHE_DIR  where the models go     [$DXR_MV_SAMPLE_CACHE, else <repo>/.sample-cache]
+# A relative CACHE_DIR or DXR_MV_SAMPLE_CACHE is relative to the repository root (every
+# consumer uses that rule: browser.cmake, android/build.gradle, the packaging scripts).
 #
 # A file already in the cache with the right size and sha256 is kept, so a warm cache
 # builds offline. A download whose sha256 does not match is deleted and the script FAILS:
@@ -34,6 +36,7 @@ if(NOT CACHE_DIR)
     endif()
 endif()
 file(TO_CMAKE_PATH "${CACHE_DIR}" CACHE_DIR)
+get_filename_component(CACHE_DIR "${CACHE_DIR}" ABSOLUTE BASE_DIR "${_root}")
 
 file(READ "${MANIFEST}" _json)
 string(JSON _n LENGTH "${_json}" files)

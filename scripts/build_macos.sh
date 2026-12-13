@@ -134,6 +134,7 @@ done
 # the sample cache; re-run the fetcher so a --installer run never packages a stale cache.
 cmake -P "$REPO_ROOT/scripts/fetch_samples.cmake"
 SAMPLE_CACHE="${DXR_MV_SAMPLE_CACHE:-$REPO_ROOT/.sample-cache}"
+case "$SAMPLE_CACHE" in /*) ;; *) SAMPLE_CACHE="$REPO_ROOT/$SAMPLE_CACHE" ;; esac  # relative = to the repo root
 cp "$SAMPLE_CACHE/"*.glb "$ARTIFACT_DIR/assets/"
 if [ -d "$REPO_ROOT/android/src/main/assets/thumbs" ]; then
     mkdir -p "$ARTIFACT_DIR/assets/thumbs"

@@ -124,6 +124,7 @@ done
 # the binary like the others.
 cmake -P "$ROOT/scripts/fetch_samples.cmake"
 SAMPLE_CACHE="${DXR_MV_SAMPLE_CACHE:-$ROOT/.sample-cache}"
+case "$SAMPLE_CACHE" in /*) ;; *) SAMPLE_CACHE="$ROOT/$SAMPLE_CACHE" ;; esac  # relative = to the repo root
 for f in "$SAMPLE_CACHE"/*.glb; do
   install -m 0644 "$f" "$APPDIR/$(basename "$f")"
   echo "==> fetched sample staged: $(basename "$f") ($(du -h "$f" | cut -f1))"
