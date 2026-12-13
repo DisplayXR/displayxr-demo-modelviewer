@@ -2976,6 +2976,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     ub.hemiGround[0] = kStudioHemiGround[0];
     ub.hemiGround[1] = kStudioHemiGround[1];
     ub.hemiGround[2] = kStudioHemiGround[2];
+    ub.hemiGround[3] = forceOpaqueAlpha_ ? 1.0f : 0.0f;   // opaque output alpha (pbr.frag)
     // Sky rig: its hemisphere ambient is a neutral grey gradient, not the
     // studio's white/0x444444 one (see kSkyHemi*). hemiSky.w is the
     // extTexAll flag, written elsewhere: leave it.
@@ -4205,6 +4206,10 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     if (sceneXfSet_ && !turntableGeometry()) mat4Mul(viewMatrix, sceneXf_, viewModel);
     else std::memcpy(viewModel, viewMatrix, sizeof(viewModel));
 
+    // Opaque mode: the window must never show the desktop, so the model writes
+    // alpha 1 whatever its material alpha says (pbr.frag, hemiGround.w). The
+    // facing probe keeps its own alpha encoding.
+    forceOpaqueAlpha_ = !transparentBg && !facingProbe_;
     updateUniforms(viewModel, projMatrix, clipFarViewSpace, &viewUbo->buf);
     VkDescriptorSet viewSet = viewUbo->set;
 

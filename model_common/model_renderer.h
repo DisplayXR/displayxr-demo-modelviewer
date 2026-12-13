@@ -492,7 +492,7 @@ private:
         //   viewport.zw  = DXR_MODELVIEWER_KULLA_CONTY / _COAT_SPEC_HEMI
         //   studio.xyzw, studioFill.w, studioRim.w = the Studio rig
         //   hemiSky.w    = 1 forces every material texture tap (DXR_MODELVIEWER_EXTTEX)
-        //   hemiGround.w = unused (ub{} zeroes it; the only free lane)
+        //   hemiGround.w = 1: opaque output alpha (forceOpaqueAlpha_; pbr.frag)
         float tone[4];         // x=exposure (2^EV), y=curve id, z=directional-light scale,
                                // w=probe select (0 = normal shading; see above)
         // The internal colour target is the size of the whole SWAPCHAIN IMAGE,
@@ -508,7 +508,7 @@ private:
         float studioFill[4];  // xyz = world dir TO the light, w = intensity
         float studioRim[4];
         float hemiSky[4];     // rgb linear
-        float hemiGround[4];  // rgb linear
+        float hemiGround[4];  // rgb linear, w = opaque output alpha flag
         // ── Scene lights (LightingMode::Scene); layout in shaders/scene_lights.glsl.
         float sceneInfo[4];   // x = light count, y = Scene on, z = ambient scale,
                               // w = calibration: renderer radiance per unit of J/d^2
@@ -802,6 +802,10 @@ private:
     // tile is read back whole and its mean logged, 1 frame in
     // kFacingProbeEvery. Mutually exclusive with transmissionProbe_ (same lane).
     bool       facingProbe_ = false;
+    // Opaque mode (renderEye's transparentBg false): pbr.frag writes alpha 1
+    // instead of the material alpha, so a soft-edged or alpha-textured surface
+    // cannot punch a see-through hole in an opaque window. Set per renderEye.
+    bool       forceOpaqueAlpha_ = true;
     ModelBuffer facingProbeBuf_;           // host-visible readback staging
     uint32_t   facingProbeFrame_ = 0;      // tile-0 renders since the probe started
     uint32_t   facingProbePixels_ = 0;     // pixels in the pending readback
