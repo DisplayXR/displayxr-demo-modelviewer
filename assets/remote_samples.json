@@ -39,9 +39,9 @@
     },
     {
       "file": "sea_turtle.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sea_turtle.glb",
-      "sha256": "e14ae69a9a218ce363afa50810af476983e219b31cb47d2d9f17083ed594c81a",
-      "size": 659496
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/sea_turtle_v2.glb",
+      "sha256": "835836a1a72bc7b4764711e0b9987b795e8b95dbe3c7a5098f0586d7bc81eff7",
+      "size": 659568
     }
   ]
 }
