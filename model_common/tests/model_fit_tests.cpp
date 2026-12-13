@@ -123,6 +123,21 @@ int main() {
         Check(std::string(FitBoundByContent(c, 0.45f)) == "portrait: turn width", "fox: bound by the turn");
     }
 
+    std::printf("Clip sweep folds into the rest-pose turn radius\n");
+    {
+        // Full sweep: the clip replaces the rest pose (a T-pose rest the clip
+        // never shows must not shrink the model).
+        Check(FoldClipTurnRMax(1.5f, 1.1f, 0.9f, false) == 1.1f, "full sweep replaces the rest-pose maximum");
+        Check(FoldClipTurnRMax(1.0f, 1.3f, 0.9f, false) == 1.3f, "full sweep can grow it");
+        // Subsampled sweep (dense mesh): a lower bound, so the exact
+        // all-vertex rest-pose maximum survives (a constant clip with a
+        // protrusion at a skipped index keeps its protrusion).
+        Check(FoldClipTurnRMax(1.5f, 1.1f, 0.9f, true) == 1.5f, "subsampled sweep keeps the rest-pose maximum");
+        Check(FoldClipTurnRMax(1.0f, 1.3f, 0.9f, true) == 1.3f, "subsampled sweep can still grow it");
+        Check(FoldClipTurnRMax(0.5f, 0.6f, 0.9f, true) == 0.9f, "never below r99");
+        Check(FoldClipTurnRMax(0.5f, 0.6f, 0.9f, false) == 0.9f, "never below r99 (full sweep)");
+    }
+
     std::printf("\n%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }
