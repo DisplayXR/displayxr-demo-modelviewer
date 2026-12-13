@@ -86,6 +86,8 @@ std::atomic<bool> g_mode3d_available{false};  // the panel has a requestable 3D 
 std::atomic<bool> g_chrome_escape{false};     // chrome_escape(), for the render thread
 std::atomic<bool> g_chrome_help{false};       // chrome_toggle_help(), for the render thread
 std::atomic<bool> g_chrome_live{false};       // the last frame drew the chrome
+std::atomic<bool> g_chrome_reset{false};      // chrome_note_reset(): a "View reset" chip
+std::atomic<bool> g_reduced_motion{false};    // chrome_reduced_motion()
 
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
@@ -623,14 +625,15 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	return r;
 }
 
-dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, const Hud &hud, double now, bool have3D)
+dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height, float pxPerDp, double now,
+                                 bool have3D)
 {
 	using namespace dxr::ui;
 	ChromeFrame f;
 	ChromeSpec &s = f.spec;
-	s.width = (float)hud.w;
-	s.height = (float)hud.h;
-	s.pxPerDp = hud.pxPerDp;
+	s.width = width;
+	s.height = height;
+	s.pxPerDp = pxPerDp;
 	s.safe = Insets{v.insets[0], v.insets[1], v.insets[2], v.insets[3]};
 	s.touch = v.touch;
 	s.title = v.title.empty() ? std::string("Model Viewer") : v.title;
@@ -712,6 +715,90 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, const Hud &hud, double no
 	f.toast = v.toast;
 	f.toastAlpha = v.toast_alpha;
 	return f;
+}
+
+// The setting chip (dxr_ui/chip.h), derived from the ViewerState itself: whatever changed
+// a setting -- a key, a gesture, a dock press, an agent tool -- the leg's next state shows
+// it, so every leg gets the same chips with no per-shortcut wiring. Only "View reset" has
+// no state to diff (chrome_note_reset()).
+struct ChipBaseline {
+	bool valid = false;
+	std::string title;
+	bool is3D = false, autoRotate = false, playing = false, seeThrough = false, hasAnim = false;
+	int clip = -1;
+	std::string lighting, exposure, tone;
+	double quietUntil = 0.0;
+};
+ChipBaseline g_chipBase;
+
+void UpdateChip(Hud &hud, const ViewerState &v)
+{
+	using dxr::ui::Glyph;
+	const std::string dot = " \xC2\xB7 ";  // a middle dot
+	hud.chrome.SetReducedMotion(g_reduced_motion.load(std::memory_order_relaxed));
+	ChipBaseline &b = g_chipBase;
+	const double now = now_s();
+	const bool reset = g_chrome_reset.exchange(false, std::memory_order_relaxed);
+	// A new model (or the first frame) is a new baseline, not a change -- and the second
+	// after it is quiet (a model's own lighting or clip, a start-up 3D switch).
+	if (!b.valid || b.title != v.title) {
+		b = ChipBaseline{};
+		b.valid = true;
+		b.title = v.title;
+		b.is3D = v.is3D;
+		b.autoRotate = v.auto_rotate;
+		b.playing = v.playing;
+		b.seeThrough = v.see_through;
+		b.hasAnim = v.has_animations;
+		b.clip = v.clip;
+		b.lighting = v.lighting;
+		b.exposure = v.exposure;
+		b.tone = v.tone;
+		b.quietUntil = now + 1.0;
+		return;
+	}
+	Glyph icon = Glyph::None;
+	std::string text;
+	auto chip = [&](Glyph g, const std::string &t) {
+		icon = g;
+		text = t;
+	};
+	const bool quiet = now < b.quietUntil;
+	if (v.see_through != b.seeThrough) {
+		// Transparent: no UI at all, so nothing on the way in; a chip only once back
+		// on the opaque side.
+		if (v.see_through) hud.chrome.ClearChip();
+		else chip(Glyph::Window, "Transparent off");
+	}
+	if (v.is3D != b.is3D && !v.mode_busy) chip(Glyph::Rig, v.is3D ? "3D on" : "3D off");
+	if (v.auto_rotate != b.autoRotate) chip(Glyph::AutoRotate, v.auto_rotate ? "Auto-rotate on" : "Auto-rotate off");
+	// A lighting preset carries its own exposure and tone curve: name the preset, not
+	// the grade it brought along.
+	auto cap = [](std::string t) {  // "sky" -> "Sky": a value reads as a name in the chip
+		if (!t.empty() && t[0] >= 'a' && t[0] <= 'z') t[0] = (char)(t[0] - 'a' + 'A');
+		return t;
+	};
+	if (v.lighting != b.lighting && !v.lighting.empty()) chip(Glyph::Lighting, "Lighting" + dot + cap(v.lighting));
+	else if (v.exposure != b.exposure && !v.exposure.empty()) chip(Glyph::Lighting, "Exposure" + dot + v.exposure);
+	else if (v.tone != b.tone && !v.tone.empty()) chip(Glyph::Lighting, "Tone" + dot + cap(v.tone));
+	const std::string clipName = v.clip >= 0 && v.clip < (int)v.clips.size() ? v.clips[v.clip] : std::string();
+	if (v.has_animations && b.hasAnim) {
+		if (v.clip != b.clip && !clipName.empty()) chip(Glyph::Video, "Clip" + dot + clipName);
+		else if (v.playing != b.playing)
+			chip(v.playing ? Glyph::Play : Glyph::Pause,
+			     std::string(v.playing ? "Playing" : "Paused") + (v.clips.size() > 1 && !clipName.empty() ? dot + clipName : ""));
+	}
+	if (reset) chip(Glyph::Reset, "View reset");
+	if (!text.empty() && !v.see_through && (!quiet || reset)) hud.chrome.ShowChip(icon, text);
+	if (!v.mode_busy) b.is3D = v.is3D;
+	b.autoRotate = v.auto_rotate;
+	b.playing = v.playing;
+	b.seeThrough = v.see_through;
+	b.hasAnim = v.has_animations;
+	b.clip = v.clip;
+	b.lighting = v.lighting;
+	b.exposure = v.exposure;
+	b.tone = v.tone;
 }
 
 void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> &out)
@@ -846,7 +933,8 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 			if (s_sheetEnv != nullptr && std::strcmp(s_sheetEnv, "help") == 0) hud->chrome.ShowHelp(true);
 			if (s_sheetEnv != nullptr && std::strcmp(s_sheetEnv, "more") == 0) hud->chrome.ShowMore(true);
 		}
-		const dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, *hud, now_s(), have3D);
+		UpdateChip(*hud, *viewer);
+		const dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
 		const dxr::ui::ChromeResult res = hud->chrome.Build(frame);
 		if (presses != nullptr) MapPresses(res.presses, *presses);
 		g_chrome_live.store(true, std::memory_order_relaxed);
@@ -948,6 +1036,42 @@ chrome_rects()
 	if (hud == nullptr || !g_chrome_live.load(std::memory_order_relaxed)) return out;
 	for (const dxr::ui::Rect &r : hud->chrome.HitRects()) out.push_back({r.x, r.y, r.w, r.h});
 	return out;
+}
+
+void
+chrome_note_reset()
+{
+	g_chrome_reset.store(true, std::memory_order_relaxed);
+}
+
+void
+chrome_reduced_motion(bool reduced)
+{
+	g_reduced_motion.store(reduced, std::memory_order_relaxed);
+}
+
+bool
+chrome_content_area(float width, float height, float px_per_dp, const float insets[4], bool touch,
+                    bool chrome_shown, float out[4])
+{
+	out[0] = 0.0f, out[1] = 0.0f, out[2] = 1.0f, out[3] = 1.0f;
+	if (!chrome_shown || !(width > 0.0f) || !(height > 0.0f)) return false;
+	static const char *s_chromeEnv = std::getenv("DXR_MODELVIEWER_CHROME");
+	if (s_chromeEnv != nullptr && std::strcmp(s_chromeEnv, "hide") == 0) return false;
+	ViewerState v;
+	v.touch = touch;
+	v.have3D = true;
+	if (insets != nullptr)
+		for (int i = 0; i < 4; ++i) v.insets[i] = insets[i];
+	const dxr::ui::ChromeFrame f = ViewerFrame(v, width, height, px_per_dp > 0.0f ? px_per_dp : 1.0f, 0.0, true);
+	const dxr::ui::ChromeLayout L = dxr::ui::LayoutChrome(f.spec);
+	const dxr::ui::Rect c = L.ContentArea();
+	if (!(c.w > 1.0f) || !(c.h > 1.0f)) return false;
+	out[0] = c.x / width;
+	out[1] = c.y / height;
+	out[2] = c.Right() / width;
+	out[3] = c.Bottom() / height;
+	return true;
 }
 
 void

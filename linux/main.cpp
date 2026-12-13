@@ -156,6 +156,7 @@
 #include "recenter_control.h"  // dynamic-recenter per-axis pins (P then X/Y/Z, or DXR_RECENTER_PIN)
 #include "auto_fit.h"          // dxr::AutoFitVHeight — shared width-aware load-time framing
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
+#include "model_safe_area.h"   // modelviewer::SafeArea — the fit runs clear of the chrome
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> orbit deltas (pure math, unit-tested)
@@ -229,6 +230,13 @@ static const float kHandColorLeft[3]  = {0.30f, 0.75f, 1.00f};   // cyan
 static const float kHandColorRight[3] = {1.00f, 0.62f, 0.28f};   // amber
 static std::string g_loadedFileName;
 static uint32_t g_windowW = 1280, g_windowH = 720;
+// The window's share the viewer chrome leaves to the model, as the last fit used it
+// (common/model_safe_area.h), the per-frame glide of its centre, and the chrome's
+// px-per-dp (the HUD's UI scale; set once the session knows the panel).
+static modelviewer::SafeArea g_fitSafe;
+static modelviewer::SafeAreaGlide g_safeGlide;
+static float g_chromeDpScale = 1.0f;
+static bool g_chromeShown = false;  // the chrome draws only into an app-owned window
 
 // ----------------------------------------------------------------------------
 // Transparent background (Ctrl+T) — the Windows leg's g_transparentBg, with
@@ -1570,6 +1578,18 @@ static void ApplyLaunchPose() {
              g_fitYaw * 57.2957795f, g_fitPitch * 57.2957795f, g_fitZoom);
 }
 
+// The HUD's UI scale (= the chrome's px per dp): DXR_MODELVIEWER_UI_SCALE, else the
+// panel's density in quarter steps from 110 dpi, 1..3.
+static float ChromeUiScale(const AppXrSession& xr) {
+    if (const char* e = getenv("DXR_MODELVIEWER_UI_SCALE"); e && atof(e) > 0.0) return (float)atof(e);
+    if (xr.displayPixelWidth > 0 && xr.displayWidthM > 0.0f) {
+        const double dpi = (double)xr.displayPixelWidth / ((double)xr.displayWidthM / 0.0254);
+        const double q = std::floor(dpi / 110.0 * 4.0 + 0.5) / 4.0;
+        return (float)std::min(3.0, std::max(1.0, q));
+    }
+    return 1.0f;
+}
+
 static void ApplyAutoFitForLoadedScene() {
     float center[3], extent[3];
     const bool ok = g_modelRenderer.getRobustSceneBounds(0.05f, 0.95f, center, extent);
@@ -1603,6 +1623,23 @@ static void ApplyAutoFitForLoadedScene() {
         g_fitCenter[0] = center[0]; g_fitCenter[1] = center[1]; g_fitCenter[2] = center[2];
         g_fitExtentH = extent[1];
         g_fitExtentD = extent[2];
+        // ...minus the viewer chrome (common/model_safe_area.h): the fit frames
+        // against the rect under the top bar and left of the right rail
+        // (landscape) / above the bottom dock (portrait), and the model is centred
+        // in it. See-through has no chrome: the whole window. The two locals below
+        // deliberately shadow the window size for the viewport line, so the fit's
+        // viewport IS the safe rect (only its aspect counts); vH is scaled back to
+        // the window's after the fit.
+        {
+            float frac[4];
+            mvbrowser::chrome_content_area((float)::g_windowW, (float)::g_windowH, g_chromeDpScale, nullptr, false,
+                                           g_chromeShown && !g_transparentBg, frac);
+            g_fitSafe = modelviewer::SafeAreaFrom(frac);
+            LOG_INFO("Auto-fit safe area: x %.3f..%.3f y %.3f..%.3f of %ux%u%s", g_fitSafe.x0, g_fitSafe.x1,
+                     g_fitSafe.y0, g_fitSafe.y1, ::g_windowW, ::g_windowH, g_fitSafe.Full() ? " (no chrome)" : "");
+        }
+        const float g_windowW = (float)::g_windowW * (g_fitSafe.x1 - g_fitSafe.x0);
+        const float g_windowH = (float)::g_windowH * (g_fitSafe.y1 - g_fitSafe.y0);
         // Viewport: the app-owned X window when we have one, else the runtime's
         // presentation surface (the panel). Only its aspect matters.
         const float viewportW = (float)g_windowW, viewportH = (float)g_windowH;
@@ -1615,6 +1652,7 @@ static void ApplyAutoFitForLoadedScene() {
         float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH, g_fitFill);
         g_fitExtentW = sweptW;
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM;
+        vh *= modelviewer::SafeVHeightScale(g_fitSafe);  // the safe rect's vH -> the window's
         // --vh wins over the fit: the caller is asserting the scale the asset
         // was authored at; auto-fit's job is to guess one when nobody said.
         if (g_vhOverride > 0.0f) {
@@ -1736,7 +1774,8 @@ static float ToastAlpha() {
 static bool ChromeWindowEvent(const DxrWindowEvent& ev) {
     switch (ev.type) {
     case DxrWindowEvent::Type::KeyDown:
-        mvbrowser::chrome_poke();
+        // No chrome_poke(): a shortcut changes a setting and the kit's setting chip
+        // names it; it must not bring the auto-hidden chrome back in 3D.
         if (ev.keysym == XK_F1 || ev.keysym == XK_question) {
             mvbrowser::chrome_toggle_help();
             return true;
@@ -2361,7 +2400,7 @@ static void HandleWindowEvent(const DxrWindowEvent& ev) {
                              g_modelRenderer.lightingModeName(),
                              g_modelRenderer.environmentName().c_str(),
                              g_modelRenderer.exposureEV(), g_modelRenderer.toneCurveName());
-                    ShowToast(std::string("Lighting  ") + g_modelRenderer.lightingModeName());
+                    // The kit's setting chip names it ("Lighting · Studio").
                 }
                 break;
 
@@ -2777,7 +2816,6 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
     case mvbrowser::ViewerAction::Lighting:
         g_modelRenderer.cycleLightingMode();
         LOG_INFO("Lighting: %s", g_modelRenderer.lightingModeName());
-        ShowToast(std::string("Lighting  ") + g_modelRenderer.lightingModeName());
         break;
     case mvbrowser::ViewerAction::SeeThrough: g_input.transparentBgToggleRequested = true; break;
     case mvbrowser::ViewerAction::ExposureDown:
@@ -2896,6 +2934,8 @@ int main(int argc, char** argv) {
 
     AppXrSession xr = {};
     if (!InitializeOpenXR(xr, requestedBackend)) { LOG_ERROR("OpenXR init failed"); return 1; }
+    g_chromeDpScale = ChromeUiScale(xr);  // the chrome's px per dp, for the load-time fit
+    g_chromeShown = xr.hasAppWindow;
 
     // Handle app: own a window on the 3D panel (display_info queried in
     // InitializeOpenXR gives the panel rect) — X11 or Wayland, whichever the
@@ -3177,6 +3217,7 @@ int main(int argc, char** argv) {
         bool idleResetNow = false;
         if (orbitResetNow) {
             g_idleGlide = g_idleKeepYaw = false;
+            mvbrowser::chrome_note_reset();  // the kit's "View reset" chip
         } else if (!g_idleResetDone && g_idleResetAfterS > 0.0 && g_fitValid &&
                    NowSec() - g_idleActivitySec >= g_idleResetAfterS && !g_orbitMotion.active() &&
                    !g_orbitMotion.dragging() && !g_input.dragging) {
@@ -3250,15 +3291,7 @@ int main(int argc, char** argv) {
         XrCompositionLayerWindowSpaceDXR browserLayer = {};
         bool browserOn = false;
         if (xr.hasAppWindow) {
-            static const float s_uiScale = [&xr] {
-                if (const char* e = getenv("DXR_MODELVIEWER_UI_SCALE"); e && atof(e) > 0.0) return (float)atof(e);
-                if (xr.displayPixelWidth > 0 && xr.displayWidthM > 0.0f) {
-                    const double dpi = (double)xr.displayPixelWidth / ((double)xr.displayWidthM / 0.0254);
-                    const double q = std::floor(dpi / 110.0 * 4.0 + 0.5) / 4.0;
-                    return (float)std::min(3.0, std::max(1.0, q));
-                }
-                return 1.0f;
-            }();
+            static const float s_uiScale = ChromeUiScale(xr);
             uint32_t bw = 0, bh = 0;
             g_window.current_size(&bw, &bh);
             if (bw == 0 || bh == 0) { bw = g_windowW; bh = g_windowH; }
@@ -3356,6 +3389,15 @@ int main(int argc, char** argv) {
                 float sceneXf[16];
                 modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
                                                  modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
+                // Centre the model in the rect the chrome leaves (display XY only;
+                // common/model_safe_area.h). --vh pins the framing: no offset.
+                if (g_vhOverride <= 0.0f && g_windowW > 0 && g_windowH > 0) {
+                    const modelviewer::SafeArea& sa = g_safeGlide.Update(g_fitSafe, dt);
+                    float dx = 0.0f, dy = 0.0f;
+                    modelviewer::SafeOffset(sa, g_input.viewParams.virtualDisplayHeight,
+                                            (float)g_windowW / (float)g_windowH, dx, dy);
+                    modelviewer::ApplySafeOffset(sceneXf, dx, dy);
+                }
                 g_modelRenderer.setSceneTransform(sceneXf);
             }
             const XrPosef cameraPose = modelviewer::OrbitRigPose();
