@@ -51,7 +51,7 @@ FetchContent_MakeAvailable(glm)
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # feat/ui-kit (displayxr-common#106): displayxr::ui. Pinned by sha until tagged.
-    GIT_TAG        b12db224fcb1d742fca3590b22dd9d91e466568e
+    GIT_TAG        f661585042f280d2e3691ec80b33b65790eedae2
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
@@ -145,6 +145,7 @@ target_include_directories(model_viewer_vk_android PRIVATE
     ${REPO_ROOT}/openxr_includes                # DisplayXR XR_EXT_* headers
     ${MV_BROWSER_INCLUDE_DIRS}                  # model_common/browser/ + the player's remaining copies
     ${CMAKE_CURRENT_SOURCE_DIR}/browser         # asset_model_io.h
+    ${REPO_ROOT}/common                         # model_fit.h (the framing rule, shared with the desktop legs)
     ${displayxr_common_rules_SOURCE_DIR}/common) # dxr_view_config.h, vk_frame_ring.h (displayxr-common, LAST)
 
 
