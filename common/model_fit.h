@@ -297,6 +297,20 @@ TurnSweptWidth(float r99, float rMax)
 	return (std::max)(bulk, hull);
 }
 
+//! The farthest-vertex turn radius once an animated model's clip has been
+//! swept (ModelRenderer::recomputeAnimatedBounds). `restRMax` is the exact
+//! all-vertex maximum at the rest pose, `clipRMax` the maximum over the clip
+//! samples. A FULL sweep saw every vertex at every sample and replaces the
+//! rest pose, as the swept box replaces the bind box. A SUBSAMPLED sweep
+//! (dense meshes skip indices) is only a lower bound, so the rest-pose maximum
+//! is kept as well. Never below `r99`.
+inline float
+FoldClipTurnRMax(float restRMax, float clipRMax, float r99, bool subsampled)
+{
+	const float r = subsampled ? (std::max)(clipRMax, restRMax) : clipRMax;
+	return (std::max)(r, r99);
+}
+
 //! The CONTENT half of the fit, cached per model so a viewport change
 //! re-derives the base without re-measuring.
 struct FitContent

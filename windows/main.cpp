@@ -90,6 +90,12 @@ static const wchar_t* WINDOW_TITLE = L"DXR Model Viewer";
 // validated values. A hostile protocol URL never reaches any of them: an
 // entry in `errors` aborts the launch before the window exists.
 static dxr::LaunchArgs g_launch;
+// True once any launch (startup or forwarded over WM_COPYDATA) carried a
+// --rect: an undock, whose page tile framed with the web rule, so the fit
+// keeps the web rule too (common/model_fit.h, the portrait rule). g_launch is
+// startup-only; this follows forwarded launches. Read by the fit on the
+// render thread, written on the window thread.
+static std::atomic<bool> g_undockRect{false};
 // Held for the process lifetime when THIS process is the single instance —
 // a second launch of the same scheme forwards its URL here by WM_COPYDATA
 // instead of opening a second floating window over the desktop.
@@ -895,7 +901,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
         float r99 = 0.0f, rMax = 0.0f;
         if (!(robustCentring && g_modelRenderer.getTurnRadii(&r99, &rMax))) r99 = rMax = 0.0f;
         const modelviewer::FitContent content = modelviewer::MakeFitContent(extent, r99, rMax);
-        const bool portraitRule = !g_launch.hasRect;
+        const bool portraitRule = !g_undockRect.load(std::memory_order_relaxed);
         const float sweptW = content.sweptW;
         float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH, fill, portraitRule);
         // Degenerate scene (all splats in a thin slice) — fall back to a
@@ -1045,7 +1051,7 @@ static void RefitForViewport(float dtSeconds) {
         content.turnW = g_fitTurnW.load(std::memory_order_relaxed);
         content.extentH = extH;
         content.extentD = extD;
-        const bool portraitRule = !g_launch.hasRect;
+        const bool portraitRule = !g_undockRect.load(std::memory_order_relaxed);
         const float vh = modelviewer::FitVHeightContent(content, vpW, vpH, fill, portraitRule);
         if (vh > 1e-3f) {
             // Retarget rather than restart: a resize that settles in two steps
@@ -2168,6 +2174,10 @@ static void ClampRectIntoPanel(int32_t& x, int32_t& y, int32_t w, int32_t h) {
 // move is not a style change, so transparency rule 2 holds), the vHeight pin,
 // and the asset. Window-owning thread only.
 static void ApplyForwardedLaunch(HWND hwnd, const dxr::LaunchArgs& a) {
+    // Publish the undock state BEFORE the move (whose resize refits) and the
+    // load below. A forward without a rect re-drives the same window and
+    // leaves it as it was.
+    if (a.hasRect) g_undockRect.store(true, std::memory_order_relaxed);
     if (a.hasRect) {
         int32_t x = a.rectX, y = a.rectY;
         ClampRectIntoPanel(x, y, a.rectW, a.rectH);
@@ -4925,6 +4935,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // GetCommandLineW rather than WinMain's ANSI lpCmdLine, so non-ASCII paths
     // survive. Logging is not up yet — errors/warnings are reported below.
     g_launch = dxr::ParseLaunchArgsFromCommandLine();
+    g_undockRect.store(g_launch.hasRect, std::memory_order_relaxed);
     // The model loaders fopen a narrow path, so convert once here (same
     // lossiness the old lpCmdLine trim always had — no worse).
     std::string cliModelPath = dxr::NarrowPathForFopen(g_launch.positionalPath);

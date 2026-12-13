@@ -16,6 +16,7 @@
 #include "model_renderer.h"
 #include "model_loader.h"
 #include "mv_log.h"
+#include "model_fit.h"   // modelviewer::FoldClipTurnRMax (common/)
 
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>   // debug.dxr.mv.* switches (no env in a NativeActivity)
@@ -2239,6 +2240,10 @@ glm::mat4 nodeLocal(const ModelNode& n);  // defined with the animation code bel
 // by the rest-pose joint matrices (nodeWorld x inverseBind) when a clip will
 // animate it, and as raw POSITION when nothing animates it (the identity
 // joint buffer finalizeModel leaves in place).
+//
+// Morph targets come first, as in blendMorphs (morph -> skin): a primitive
+// whose node carries nonzero default weights is measured in the shape
+// finalizeModel draws, not its unmorphed base.
 void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
                                         const std::vector<uint32_t>& indices) {
     robustFrame_ = dxr::RobustFrame{};
@@ -2246,10 +2251,22 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
     turnR99_ = turnRMax_ = 0.0f;
     if (verts.empty() || indices.size() < 3 || primitives_.empty()) return;
 
-    // Skinned primitives, pre-placed: positions for the primitive's own vertex
-    // range, and its indices rebased onto that range.
+    // Skinned and morphed primitives, pre-placed: positions for the
+    // primitive's own vertex range (morphed by the node's default weights,
+    // then skinned), and its indices rebased onto that range.
     struct Placed { std::vector<float> pos; std::vector<uint32_t> idx; };
     std::vector<Placed> placed(primitives_.size());
+    // The primitive's morph targets when its node's default weights move it.
+    auto morphOf = [&](const ModelPrimitive& p) -> const ModelMorph* {
+        if (p.morph < 0 || p.morph >= (int)morphs_.size()) return nullptr;
+        if (p.node < 0 || p.node >= (int)nodes_.size()) return nullptr;
+        const ModelMorph& mm = morphs_[p.morph];
+        const std::vector<float>& w = nodes_[p.node].weights;
+        for (uint32_t t = 0; t < mm.targetCount && t < w.size(); ++t)
+            if (w[t] != 0.0f) return &mm;
+        return nullptr;
+    };
+    auto needsPlacing = [&](const ModelPrimitive& p) { return p.skin >= 0 || morphOf(p) != nullptr; };
     {
         const bool animated = activeAnim_ >= 0 && activeAnim_ < (int)animations_.size();
         std::vector<glm::mat4> jm;
@@ -2277,14 +2294,27 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
         }
         for (size_t pi = 0; pi < primitives_.size(); ++pi) {
             const ModelPrimitive& p = primitives_[pi];
-            if (p.skin < 0 || p.firstIndex >= indices.size()) continue;
+            if (!needsPlacing(p) || p.firstIndex >= indices.size()) continue;
             if ((size_t)p.firstVertex + p.vertexCount > verts.size()) continue;
+            const ModelMorph* mm = morphOf(p);
+            const std::vector<float>& mw = nodes_[p.node].weights;  // valid when mm
             Placed& out = placed[pi];
             out.pos.resize((size_t)p.vertexCount * 3);
             for (uint32_t v = 0; v < p.vertexCount; ++v) {
                 const ModelVertex& mv = verts[p.firstVertex + v];
                 glm::vec4 q(mv.pos[0], mv.pos[1], mv.pos[2], 1.0f);
-                if (!jm.empty()) {
+                if (mm) {
+                    for (uint32_t t = 0; t < mm->targetCount && t < mw.size(); ++t) {
+                        const float wt = mw[t];
+                        if (wt == 0.0f) continue;
+                        const size_t off = ((size_t)t * mm->vertexCount + v) * 3;
+                        if (off + 2 >= mm->posDeltas.size()) continue;
+                        q.x += wt * mm->posDeltas[off + 0];
+                        q.y += wt * mm->posDeltas[off + 1];
+                        q.z += wt * mm->posDeltas[off + 2];
+                    }
+                }
+                if (p.skin >= 0 && !jm.empty()) {
                     glm::mat4 m(0.0f);
                     for (int k = 0; k < 4; ++k) {
                         const size_t j = (size_t)p.jointBase + mv.joints0[k];
@@ -2311,10 +2341,13 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
     auto viewOf = [&](size_t pi, View& v) -> bool {
         const ModelPrimitive& p = primitives_[pi];
         if (p.firstIndex >= indices.size()) return false;
-        if (p.skin >= 0) {
+        if (needsPlacing(p)) {
             const Placed& pl = placed[pi];
             if (pl.idx.empty()) return false;
-            v = View{pl.pos.data(), 3 * sizeof(float), (size_t)p.vertexCount, pl.idx.data(), pl.idx.size(), nullptr};
+            // A skinned vertex is placed by its joints; a morphed static one
+            // still goes through the primitive's modelMatrix.
+            v = View{pl.pos.data(), 3 * sizeof(float), (size_t)p.vertexCount, pl.idx.data(), pl.idx.size(),
+                     p.skin >= 0 ? nullptr : p.modelMatrix};
         } else {
             v = View{verts[0].pos, sizeof(ModelVertex), verts.size(), indices.data() + p.firstIndex,
                      std::min<size_t>(p.indexCount, indices.size() - p.firstIndex), p.modelMatrix};
@@ -3228,8 +3261,8 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
     bool has = false;
     glm::vec3 mn(0.0f), mx(0.0f);
     // The farthest any vertex gets from the pivot's vertical axis over the
-    // clip (computeSurfaceStats measured the bind pose; the clip replaces it,
-    // as the swept box replaces the bind box).
+    // clip (computeSurfaceStats measured the rest pose; a full sweep replaces
+    // it, as the swept box replaces the bind box -- see below).
     const bool sweepR = turnRValid_ && robustFrame_.valid;
     const float pivX = robustFrame_.pivot[0], pivZ = robustFrame_.pivot[2];
     float rMaxClip = 0.0f;
@@ -3331,7 +3364,11 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
         }
     }
     if (has && sweepR && std::isfinite(rMaxClip) && rMaxClip > 0.0f) {
-        turnRMax_ = std::max(rMaxClip, turnR99_);
+        // A full sweep (step 1) saw every vertex at every sample, so it
+        // replaces the rest-pose maximum. A subsampled one (dense meshes) is
+        // only a lower bound: keep the exact all-vertex rest-pose maximum too,
+        // or a protrusion at a skipped index would be dropped.
+        turnRMax_ = modelviewer::FoldClipTurnRMax(turnRMax_, rMaxClip, turnR99_, step > 1u);
         MV_LOG("turn radii about the pivot: r99=%.3f rMax=%.3f (swept over the clip)\n", turnR99_, turnRMax_);
     }
     if (has) {
