@@ -64,7 +64,7 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
 
 The wall is an authored display colour: it does not go through the scene's
 tone curve. Under the Sky lighting it is scaled by the look's wall gain (0.8,
-linear, for the default `rich` look; 1 for `fit` and in every other mode), so
+linear, for the default `bright` look and for `rich`; 1 for `fit` and in every other mode), so
 that when the rig is re-weighted the wall keeps its luminance relation to the
 lit model.
 
@@ -74,9 +74,10 @@ makes the silhouette edge a high-contrast step, and that step is what shows as
 crosstalk (ghost edges around the model). A dark neutral wall makes the model
 look richer on a flat screen and worse on the panel. Measured as the mean
 step across the silhouette (model edge band against the adjacent wall band,
-24 px windows, 2560x1440 capture), the neutral wall raised it on seven of
-eight sample models, e.g. Jetpack Cat 40 -> 51 and the marble bust 72 -> 153
-(sRGB luma, 0-255). `DXR_MODELVIEWER_BACKDROP_TINT=neutral` draws it, for
+24 px windows, 2560x1440 capture, the default `bright` look), the neutral wall
+raised it on seven of eight sample models and left the eighth (the sentinel
+robot) level at 13, e.g. the helmet 31 -> 50, the sneaker 51 -> 80 and the
+marble bust 70 -> 143 (sRGB luma, 0-255). `DXR_MODELVIEWER_BACKDROP_TINT=neutral` draws it, for
 reference only. Its scene-linear twin is written too, so transmissive materials
 refract the wall. The IBL is unchanged: the model is still lit and reflected by
 the sky, studio or room environment.

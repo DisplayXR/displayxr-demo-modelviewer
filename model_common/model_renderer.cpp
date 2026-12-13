@@ -1849,7 +1849,7 @@ constexpr float kStudioIblScale = 0.15f;
 //    the real Unity renders it read flat and hazy, and Jetpack Cat's collar
 //    went pale. The headlight's full specular lobe was the cause: a light on
 //    the view axis puts a grey GGX highlight on every rough dielectric facing
-//    the viewer. "rich", the default, keeps 0.2 of it on dielectrics (metals
+//    the viewer. "rich" keeps 0.2 of it on dielectrics (metals
 //    keep it all: their highlight is their colour), trades uniform fill for
 //    key (hemisphere 3 -> 1.6, IBL diffuse 3 -> 1.6, key 1.5 -> 2.2) and
 //    deepens the authored AO (ao^1.5). Monster Hunter's shadows and armour
@@ -1860,6 +1860,17 @@ constexpr float kStudioIblScale = 0.15f;
 //    The backdrop wall follows the darker rig (wallGain 0.8, linear), so the
 //    model-vs-wall luminance step at the silhouette, which is what shows as
 //    crosstalk on a panel, does not grow (docs/backdrop.md).
+//
+// 4. "rich" read well on a flat monitor but too dark on the 3D displays: the
+//    shadows closed up and the darker models lost their form. "bright", the
+//    default, is "rich" with the fill brought back (hemisphere 1.6 -> 2.6,
+//    IBL diffuse 1.6 -> 2.4), a slightly weaker key (2.2 -> 2.0), the AO as
+//    authored (ao^1) and a mild pre-curve contrast cut (-0.12) that lifts the
+//    darks without the grey veil of the full headlight lobe ("fit"). The
+//    headlight keeps 0.2 of its highlight on dielectrics. Against the real
+//    Unity renders: Monster Hunter median 80 (Unity 82), Jetpack Cat 86
+//    (Unity 85); the marble bust 212 with its form kept. Chosen by eye.
+//    DXR_MODELVIEWER_SKY_LOOK=rich restores the darker look.
 constexpr float kSkyKeyDir[3] = {-0.512f, 0.859f, -0.004f};  // = sky.glsl's sun
 constexpr float kSkyHeadDir[3] = {0.0f, 0.15f, 1.0f};        // from the viewer
 // Named looks. Fields: key (x the shader's 3.0), headlight, headlight
@@ -1868,7 +1879,8 @@ constexpr float kSkyHeadDir[3] = {0.0f, 0.15f, 1.0f};        // from the viewer
 struct SkyLookPreset { const char* name; MvSkyLook look; };
 constexpr SkyLookPreset kSkyLooks[] = {
     //            key  head hspec hemi  hsky hgnd  idiff ispec  ao   fdir con   wall
-    {"rich",    {2.2f, 2.5f, 0.2f, 1.6f, 1.0f, 0.3f, 1.6f, 0.5f, 1.5f, 0.0f, 0.0f, 0.8f}},  // default
+    {"bright",  {2.0f, 2.5f, 0.2f, 2.6f, 1.0f, 0.3f, 2.4f, 0.5f, 1.0f, 0.0f, -0.12f, 0.8f}},  // default
+    {"rich",    {2.2f, 2.5f, 0.2f, 1.6f, 1.0f, 0.3f, 1.6f, 0.5f, 1.5f, 0.0f, 0.0f, 0.8f}},  // d2f7a5b
     {"rich-dir",{2.2f, 2.5f, 0.2f, 1.6f, 1.0f, 0.3f, 1.6f, 0.5f, 1.5f, 0.6f, 0.06f, 0.8f}},
     {"fit",     {1.5f, 2.5f, 1.0f, 3.0f, 1.0f, 0.3f, 3.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f}},  // 57d8207
 };
