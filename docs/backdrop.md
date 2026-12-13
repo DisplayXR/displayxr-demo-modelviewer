@@ -54,14 +54,30 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
   change with the lighting mode.
 - The tint is the Leia viewer's rule (`ApplyTintBackground.cs`): the average
   colour in sRGB, scaled up with its hue kept until the smallest channel is at
-  least 0.26. The wall is glow x 2 x tint, computed in sRGB as that app does.
+  least 0.23 (that app uses 0.26; at 0.26 a dark model such as the red
+  sentinel robot stood in front of a wall brighter than its own edges). The
+  wall is glow x 2 x tint, computed in sRGB as that app does.
   The brightest channel is capped at 0.75. So the centre is about the tint
   itself and the far edge about 60% of it: a coloured spot in a lit surround.
   (The Leia viewer averages a lit render; this averages albedo.)
 - A model switch eases the colour over 0.4 s.
 
 The wall is an authored display colour: it does not go through the scene's
-tone curve. Its scene-linear twin is written too, so transmissive materials
+tone curve. Under the Sky lighting it is scaled by the look's wall gain (0.8,
+linear, for the default `rich` look; 1 for `fit` and in every other mode), so
+that when the rig is re-weighted the wall keeps its luminance relation to the
+lit model.
+
+**Why the wall is tinted from the model, and not a dark neutral grey.** On a
+lenticular panel a backdrop much darker than the model, or of another hue,
+makes the silhouette edge a high-contrast step, and that step is what shows as
+crosstalk (ghost edges around the model). A dark neutral wall makes the model
+look richer on a flat screen and worse on the panel. Measured as the mean
+step across the silhouette (model edge band against the adjacent wall band,
+24 px windows, 2560x1440 capture), the neutral wall raised it on seven of
+eight sample models, e.g. Jetpack Cat 40 -> 51 and the marble bust 72 -> 153
+(sRGB luma, 0-255). `DXR_MODELVIEWER_BACKDROP_TINT=neutral` draws it, for
+reference only. Its scene-linear twin is written too, so transmissive materials
 refract the wall. The IBL is unchanged: the model is still lit and reflected by
 the sky, studio or room environment.
 
@@ -82,6 +98,7 @@ Transparent mode draws nothing, as before.
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
 | `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.08 | rest depth behind the glass, vH (0.3 to 2.0) |
 | `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.05 | grain amplitude (0 to 0.3) |
+| `DXR_MODELVIEWER_BACKDROP_TINT` | `debug.dxr.mv.backdrop_tint` | `model` | `model` or `neutral` (a dark grey wall: reference only, more crosstalk) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
 

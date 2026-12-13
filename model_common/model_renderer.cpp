@@ -54,6 +54,8 @@
 
 // A switch read once: the desktop env var, else (Android, where a NativeActivity
 // has no environment) the debug.dxr.mv.* system property. Empty = unset.
+MvSkyLook resolveSkyLook();   // kSkyLooks + the two env knobs (below)
+
 static std::string mvKnob(const char* env, const char* prop) {
     if (const char* e = std::getenv(env)) if (*e) return e;
 #if defined(__ANDROID__)
@@ -349,6 +351,12 @@ bool ModelRenderer::init(VkInstance instance,
         if (!k.empty()) backdropRestDepthVH_ = std::min(2.0f, std::max(0.3f, (float)std::atof(k.c_str())));
         k = mvKnob("DXR_MODELVIEWER_BACKDROP_CONTRAST", "debug.dxr.mv.backdrop_contrast");
         if (!k.empty()) backdropContrast_ = std::min(0.3f, std::max(0.0f, (float)std::atof(k.c_str())));
+        // The wall's colour: the Leia viewer's model tint (default) or a neutral grey.
+        k = mvKnob("DXR_MODELVIEWER_BACKDROP_TINT", "debug.dxr.mv.backdrop_tint");
+        if (k == "model") backdropModelTint_ = true;
+        else if (k == "neutral") backdropModelTint_ = false;
+        else if (!k.empty()) MV_LOG("ModelRenderer: BACKDROP_TINT=%s is not model|neutral, keeping the model tint\n", k.c_str());
+        skyLook_ = resolveSkyLook();
         if (!fastStore_ || extTexAll_)
             MV_LOG("ModelRenderer: A/B override — tile stores %s, material taps %s\n",
                    fastStore_ ? "minimal" : "ALL (tilestore=0)",
@@ -1836,19 +1844,35 @@ constexpr float kStudioIblScale = 0.15f;
 // added to encoded colour). The fit leaves colour ~15-30% more saturated and
 // the deepest shadows darker than Unity's; a Clamp grade lifts the shadows
 // further but flattens the image (std 42 vs 51), so it was not taken.
+//
+// 3. That fit ("fit" below) matched the statistics but not the eye: next to
+//    the real Unity renders it read flat and hazy, and Jetpack Cat's collar
+//    went pale. The headlight's full specular lobe was the cause: a light on
+//    the view axis puts a grey GGX highlight on every rough dielectric facing
+//    the viewer. "rich", the default, keeps 0.2 of it on dielectrics (metals
+//    keep it all: their highlight is their colour), trades uniform fill for
+//    key (hemisphere 3 -> 1.6, IBL diffuse 3 -> 1.6, key 1.5 -> 2.2) and
+//    deepens the authored AO (ao^1.5). Monster Hunter's shadows and armour
+//    colour come back (median 89 -> 73 vs Unity's 82, local contrast held),
+//    the collar is a deep teal again, and the marble bust shows its form
+//    (median 235 -> 207); DamagedHelmet and the bronze horse keep their
+//    metal highlights (p95 198 -> 182, 219 -> 215).
+//    The backdrop wall follows the darker rig (wallGain 0.8, linear), so the
+//    model-vs-wall luminance step at the silhouette, which is what shows as
+//    crosstalk on a panel, does not grow (docs/backdrop.md).
 constexpr float kSkyKeyDir[3] = {-0.512f, 0.859f, -0.004f};  // = sky.glsl's sun
-constexpr float kSkyKeyI      = 1.5f;    // x the shader's 3.0 key: 4.5 in all
 constexpr float kSkyHeadDir[3] = {0.0f, 0.15f, 1.0f};        // from the viewer
-constexpr float kSkyHeadI     = 2.5f;    // full lobe: Unity's spot is per pixel
-constexpr float kSkyHemiI     = 3.0f;    // diffuse only
-constexpr float kSkyHemiSky    = 1.0f;   // neutral grey gradient
-constexpr float kSkyHemiGround = 0.3f;
-// The analytic sky's two halves, weighted apart: its diffuse half up (it is
-// the soft fill the Unity ambient was), its specular half down so the blue
-// sky and the sun stop reading as gloss on every surface (Unity reflected a
-// dim grey sky).
-constexpr float kSkyIblDiffuse  = 3.0f;
-constexpr float kSkyIblSpecular = 0.5f;
+// Named looks. Fields: key (x the shader's 3.0), headlight, headlight
+// specular scale, hemisphere fill, its sky / ground grey, IBL diffuse, IBL
+// specular, AO exponent, fill directionality, pre-curve contrast.
+struct SkyLookPreset { const char* name; MvSkyLook look; };
+constexpr SkyLookPreset kSkyLooks[] = {
+    //            key  head hspec hemi  hsky hgnd  idiff ispec  ao   fdir con   wall
+    {"rich",    {2.2f, 2.5f, 0.2f, 1.6f, 1.0f, 0.3f, 1.6f, 0.5f, 1.5f, 0.0f, 0.0f, 0.8f}},  // default
+    {"rich-dir",{2.2f, 2.5f, 0.2f, 1.6f, 1.0f, 0.3f, 1.6f, 0.5f, 1.5f, 0.6f, 0.06f, 0.8f}},
+    {"fit",     {1.5f, 2.5f, 1.0f, 3.0f, 1.0f, 0.3f, 3.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f}},  // 57d8207
+};
+
 
 void normalizeInto(float out[4], const float dir[3], float intensity) {
     const float n = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
@@ -1858,6 +1882,43 @@ void normalizeInto(float out[4], const float dir[3], float intensity) {
 }
 
 }  // namespace
+
+// DXR_MODELVIEWER_SKY_LOOK=<name> (Android debug.dxr.mv.sky_look) picks a
+// preset from kSkyLooks; DXR_MODELVIEWER_SKY_RIG=key=1.5,hspec=0.3,... (Android
+// debug.dxr.mv.sky_rig) then overrides single weights -- a tuning aid.
+MvSkyLook resolveSkyLook() {
+    MvSkyLook l = kSkyLooks[0].look;
+    std::string k = mvKnob("DXR_MODELVIEWER_SKY_LOOK", "debug.dxr.mv.sky_look");
+    if (!k.empty()) {
+        bool found = false;
+        for (const SkyLookPreset& p : kSkyLooks)
+            if (k == p.name) { l = p.look; found = true; }
+        MV_LOG("ModelRenderer: SKY_LOOK=%s %s\n", k.c_str(), found ? "" : "not known, keeping the default");
+    }
+    k = mvKnob("DXR_MODELVIEWER_SKY_RIG", "debug.dxr.mv.sky_rig");
+    if (!k.empty()) {
+        struct { const char* n; float* v; } f[] = {
+            {"key", &l.keyI}, {"head", &l.headI}, {"hspec", &l.headSpec}, {"hemi", &l.hemiI},
+            {"hsky", &l.hemiSky}, {"hgnd", &l.hemiGround}, {"idiff", &l.iblDiffuse},
+            {"ispec", &l.iblSpecular}, {"ao", &l.aoPow}, {"fdir", &l.fillDir}, {"con", &l.contrast},
+            {"wall", &l.wallGain}};
+        size_t pos = 0;
+        while (pos < k.size()) {
+            size_t e = k.find(',', pos);
+            if (e == std::string::npos) e = k.size();
+            const std::string item = k.substr(pos, e - pos);
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos)
+                for (auto& x : f)
+                    if (item.compare(0, eq, x.n) == 0) *x.v = (float)std::atof(item.c_str() + eq + 1);
+            pos = e + 1;
+        }
+    }
+    MV_LOG("ModelRenderer: sky look key %.2f head %.2f hspec %.2f hemi %.2f (%.2f/%.2f) ibl %.2f/%.2f ao^%.2f fdir %.2f con %.2f wall %.2f\n",
+           l.keyI, l.headI, l.headSpec, l.hemiI, l.hemiSky, l.hemiGround, l.iblDiffuse, l.iblSpecular,
+           l.aoPow, l.fillDir, l.contrast, l.wallGain);
+    return l;
+}
 
 void ModelRenderer::setLightingMode(LightingMode m) {
     const bool wasRoom = envUsesRoom();
@@ -2620,7 +2681,7 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
     }
     // The wall's tint, as the Leia viewer computes it (ApplyTintBackground.cs):
     // the model's average colour in sRGB, scaled up (hue kept) until its
-    // smallest channel is at least sqrt(0.12) * 0.75 = 0.26, so the wall is
+    // smallest channel is at least 0.23 (that app: 0.26), so the wall is
     // never black. The shader multiplies the glow texture by 2 * tint.
     float lab[3] = {0.5f, 0.5f, 0.5f};   // nothing sampled: neutral (named lab for the ease below; holds sRGB)
     float modelL = 0.0f, modelC = 0.0f;
@@ -2636,7 +2697,10 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
             lab[k] = c <= 0.0031308f ? 12.92f * c : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
             mn = std::min(mn, lab[k]);
         }
-        const float floorS = 0.2598f;
+        // 0.23, below the Leia viewer's sqrt(0.12) * 0.75 = 0.26: a dark model
+        // (red_sentinel_robot) was lifted to a wall BRIGHTER than its own
+        // edges, the silhouette contrast that shows as crosstalk on a panel.
+        const float floorS = 0.23f;
         if (mn < floorS) {
             if (mn < 1.0e-3f) { lab[0] = lab[1] = lab[2] = floorS; }
             else for (int k = 0; k < 3; ++k) lab[k] = std::min(1.0f, lab[k] * floorS / mn);
@@ -2644,6 +2708,15 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
         // Cap the brightest channel (hue kept) so a white model's wall stays below white.
         const float mx = std::max(lab[0], std::max(lab[1], lab[2]));
         if (mx > 0.75f) for (int k = 0; k < 3; ++k) lab[k] *= 0.75f / mx;
+    }
+    // Neutral wall (the default): a dark grey that keeps a trace of the
+    // model's hue, so the model is what carries the colour. The centre of the
+    // pool lands at about sRGB 0.25 (#404040), the far edge at 0.15. Never
+    // black: the far edge is the darkest the wall gets.
+    if (!backdropModelTint_) {
+        const float grey = 0.25f, hue = 0.12f;
+        const float mean = (lab[0] + lab[1] + lab[2]) / 3.0f;
+        for (int k = 0; k < 3; ++k) lab[k] = bdClamp(grey + hue * (lab[k] - mean), 0.18f, 0.32f);
     }
     // Ease from whatever is on screen now (a model switch must not pop).
     const double now = bdNowS();
@@ -2654,8 +2727,8 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
     std::memcpy(backdropLabFrom_, cur, sizeof(cur));
     std::memcpy(backdropLabTo_, lab, sizeof(lab));
     backdropEaseStartS_ = now;
-    MV_LOG("Backdrop: %s - model average L=%.2f C=%.3f -> tint sRGB %.2f %.2f %.2f (rest depth %.2f vH, grain %.0f%%)\n",
-           backdropMode_ == BackdropMode::Wall ? "wall" : "sky", modelL, modelC, lab[0], lab[1], lab[2],
+    MV_LOG("Backdrop: %s (%s) - model average L=%.2f C=%.3f -> tint sRGB %.2f %.2f %.2f (rest depth %.2f vH, grain %.0f%%)\n",
+           backdropMode_ == BackdropMode::Wall ? "wall" : "sky", backdropModelTint_ ? "model tint" : "neutral", modelL, modelC, lab[0], lab[1], lab[2],
            backdropRestDepthVH_, backdropContrast_ * 100.0f);
 }
 
@@ -2726,6 +2799,10 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
     ub.backdropTint[3] = 1.0f / (2.0f * sigma * sigma);
     ub.backdropCentre[0] = 0.5f * (hit[0][0] + hit[1][0]);
     ub.backdropCentre[1] = 0.5f * (hit[0][1] + hit[1][1]);
+    // The wall follows the Sky look's exposure (MvSkyLook::wallGain), so the
+    // wall-to-model luminance ratio the panel was tuned at holds when the
+    // rig is re-weighted. Other modes keep the authored wall.
+    ub.backdropCentre[2] = (lightingMode_ == LightingMode::Sky) ? skyLook_.wallGain : 1.0f;
 }
 
 void ModelRenderer::setSceneTransform(const float m[16]) {
@@ -2823,7 +2900,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     // the scene does not have, so it goes off as in Room.
     ub.tone[2] = (lightingMode_ == LightingMode::NoLights
                   || lightingMode_ == LightingMode::Room
-                  || lightingMode_ == LightingMode::Scene || envIsHdri_) ? 0.0f : kSkyKeyI;
+                  || lightingMode_ == LightingMode::Scene || envIsHdri_) ? 0.0f : skyLook_.keyI;
     // Probe SELECT, not a bool: 1 = transmission (#75), 2 = facing (#98). One
     // lane, one meaning — init() makes the two mutually exclusive.
     ub.tone[3] = facingProbe_ ? 2.0f : (transmissionProbe_ ? 1.0f : 0.0f);
@@ -2852,15 +2929,19 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     const bool skyRig = (lightingMode_ == LightingMode::Sky) && !envIsHdri_;
     if (skyRig) {
         for (int i = 0; i < 3; ++i) {
-            ub.hemiSky[i]    = kSkyHemiSky;
-            ub.hemiGround[i] = kSkyHemiGround;
+            ub.hemiSky[i]    = skyLook_.hemiSky;
+            ub.hemiGround[i] = skyLook_.hemiGround;
         }
     }
-    normalizeInto(ub.headlight, kSkyHeadDir, skyRig ? kSkyHeadI : 0.0f);
-    ub.skyRig[0] = skyRig ? kSkyIblDiffuse  : 1.0f;
-    ub.skyRig[1] = skyRig ? kSkyIblSpecular : 1.0f;
-    ub.skyRig[2] = skyRig ? kSkyHemiI       : 0.0f;
+    normalizeInto(ub.headlight, kSkyHeadDir, skyRig ? skyLook_.headI : 0.0f);
+    ub.skyRig[0] = skyRig ? skyLook_.iblDiffuse  : 1.0f;
+    ub.skyRig[1] = skyRig ? skyLook_.iblSpecular : 1.0f;
+    ub.skyRig[2] = skyRig ? skyLook_.hemiI       : 0.0f;
     ub.skyRig[3] = unityReference_ ? 1.0f : 0.0f;
+    ub.skyRig2[0] = skyLook_.headSpec;
+    ub.skyRig2[1] = skyRig ? skyLook_.aoPow    : 1.0f;
+    ub.skyRig2[2] = skyRig ? skyLook_.fillDir  : 0.0f;
+    ub.skyRig2[3] = skyRig ? skyLook_.contrast : 0.0f;
 
     // Scene lights. Written unconditionally like the studio rig; the shader
     // reads them only when sceneInfo.y is 1.

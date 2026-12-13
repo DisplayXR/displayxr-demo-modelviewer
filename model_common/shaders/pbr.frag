@@ -64,6 +64,8 @@ layout(set = 0, binding = 0) uniform UBO {
     vec4 skyRig;         // x = IBL diffuse scale, y = IBL specular scale,
                          // z = hemisphere ambient intensity (hemiSky/hemiGround),
                          // w = 1: render the Leia Viewer reference instead (debug)
+    vec4 skyRig2;        // x = headlight specular scale, y = AO exponent,
+                         // z = fill directionality, w = pre-curve contrast
 } ubo;
 
 // Scale on EVERY environment read. Scene mode dims the sky to a fill; doing it
@@ -580,7 +582,7 @@ void main() {
     float metallic  = clamp(mr.b * pc.mrParams.x, 0.0, 1.0);
     float roughness = clamp(mr.g * pc.mrParams.y, 0.04, 1.0);
     float a = roughness * roughness;
-    float ao = texture(occlusionTex, xfUV(XF_OCCLUSION, inUV)).r;
+    float ao = pow(texture(occlusionTex, xfUV(XF_OCCLUSION, inUV)).r, ubo.skyRig2.y);
     vec3 emissive = texture(emissiveTex, xfUV(XF_EMISSIVE, inUV)).rgb * pc.emissive.rgb;   // _SRGB view
 
     vec3 V = normalize(ubo.cameraPos.xyz - inWorldPos);
@@ -834,10 +836,18 @@ void main() {
     // them back in exactly as it does for every other light.
     if (ubo.headlight.w > 0.0) {
         vec3 Lh = normalize(ubo.headlight.xyz);
-        direct += studioDirectLobe(N, V, Lh, albedo, f0, f90, a, metallic,
-                                   diffuseRoughness, ndotv) * ubo.headlight.w;
-        sceneDiffuse += studioDiffuseLobe(N, V, Lh, albedo, f0, f90, metallic,
-                                          diffuseRoughness, ndotv) * ubo.headlight.w;
+        vec3 hFull = studioDirectLobe(N, V, Lh, albedo, f0, f90, a, metallic,
+                                      diffuseRoughness, ndotv);
+        vec3 hDiff = studioDiffuseLobe(N, V, Lh, albedo, f0, f90, metallic,
+                                       diffuseRoughness, ndotv);
+        // skyRig2.x scales the headlight's specular half on DIELECTRICS: a
+        // light on the view axis puts a grey highlight on every surface facing
+        // the viewer, a veil over the darks and colours of rough dielectrics.
+        // Metals keep the full lobe: their highlight IS their colour, and
+        // without it bronze and steel go dull.
+        float hSpec = mix(ubo.skyRig2.x, 1.0, metallic);
+        direct += (hDiff + (hFull - hDiff) * hSpec) * ubo.headlight.w;
+        sceneDiffuse += hDiff * ubo.headlight.w;
         sceneIrr += vec3(ubo.headlight.w * max(dot(N, Lh), 0.0));
     }
     vec3 skyHemiDiffuse = vec3(0.0);
@@ -845,6 +855,14 @@ void main() {
         // three.js HemisphereLight form, as the studio rig uses below:
         // irradiance mix(ground, sky, 0.5*N.y + 0.5) * intensity, Lambertian.
         vec3 E = mix(ubo.hemiGround.rgb, ubo.hemiSky.rgb, 0.5 * N.y + 0.5) * ubo.skyRig.z * ao;
+        // skyRig2.z makes the fill directional: a wrapped light from the front
+        // right (opposite the key), so faces turned away from both go darker
+        // instead of every crease getting the same lift. 1.6 keeps a
+        // front-facing normal at about the uniform fill.
+        if (ubo.skyRig2.z > 0.0) {
+            float w = 0.5 + 0.5 * dot(N, normalize(vec3(0.6, 0.1, 0.8)));
+            E *= mix(1.0, 1.6 * w * w, ubo.skyRig2.z);
+        }
         skyHemiDiffuse = E * albedo * (1.0 - metallic) / PI;
         sceneDiffuse += skyHemiDiffuse;
         sceneIrr += E;
@@ -1366,6 +1384,13 @@ void main() {
         vec3 u = clamp(unityGammaRig(N, V, albedo, metallic, roughness, ao), 0.0, 1.0);
         color = srgbToLinear(u);
     } else {
+        // skyRig2.w: contrast about mid-grey before the curve (a power on
+        // luminance, hue kept), so the darks go deeper and the curve
+        // still rolls the highlights off.
+        if (ubo.skyRig2.w != 0.0) {
+            float Y = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+            color *= pow(Y / 0.18, ubo.skyRig2.w);
+        }
         color = applyToneMapping(color, ubo.tone);
     }
     if (ubo.cameraPos.w > 0.5) color = linearToSrgb(color);

@@ -35,6 +35,22 @@
 #include "shaders/material_slots.glsl"
 #include "shaders/scene_lights.glsl"
 
+// The Sky rig's weights (LightingMode::Sky; kSkyLooks in model_renderer.cpp).
+// One struct so the look switches as a whole: DXR_MODELVIEWER_SKY_LOOK picks a
+// named preset, DXR_MODELVIEWER_SKY_RIG overrides single weights.
+struct MvSkyLook {
+    float keyI;         // key, x the shader's 3.0
+    float headI;        // camera headlight
+    float headSpec;     // headlight specular scale (1 = full lobe)
+    float hemiI;        // hemisphere fill (diffuse only)
+    float hemiSky, hemiGround;   // its grey at the zenith / nadir
+    float iblDiffuse, iblSpecular;   // the analytic sky's two halves
+    float aoPow;        // AO exponent (1 = as authored)
+    float fillDir;      // 0 = uniform fill, 1 = fill from the front right only (pbr.frag)
+    float contrast;     // pre-curve contrast about 0.18 (0 = none)
+    float wallGain;     // backdrop wall luminance, linear (1 = as authored)
+};
+
 struct ModelRenderer {
     bool init(VkInstance instance,
               VkPhysicalDevice physicalDevice,
@@ -494,12 +510,16 @@ private:
         float backdrop[4];       // x = 1 wall / 0 sky, y = wall depth behind the glass,
                                  // z = 1 / mottle feature period, w = mottle amplitude
         float backdropTint[4];   // OKLab L, a, b of the light pool's centre; w = 1 / (2 sigma^2)
-        float backdropCentre[4]; // xy = centre of the canvas on the display plane; zw unused
+        float backdropCentre[4]; // xy = centre of the canvas on the display plane; z = wall gain; w unused
         // ── Sky rig (LightingMode::Sky; kSky* in model_renderer.cpp) ────────
         float headlight[4];      // xyz = world dir TO the light, w = intensity (0 = off)
         float skyRig[4];         // x = IBL diffuse scale, y = IBL specular scale (1/1
                                  // outside Sky), z = hemisphere ambient intensity,
                                  // w = 1: Leia Viewer reference shading (debug)
+        float skyRig2[4];        // x = headlight specular scale (1 = full lobe),
+                                 // y = AO exponent (1 = as authored), z = fill
+                                 // directionality (0 = uniform hemisphere), w =
+                                 // pre-curve contrast about mid-grey (0 = none)
     };
 
     bool createRenderTargets();
@@ -907,6 +927,8 @@ private:
     // DXR_MODELVIEWER_UNITY_REFERENCE=1: shade with the Unity Leia Viewer
     // emulation the Sky rig was fitted to (pbr.frag unityGammaRig), for A/B.
     bool        unityReference_ = false;
+    // The Sky rig's weights (kSkyLooks in model_renderer.cpp).
+    MvSkyLook   skyLook_{};
     std::string envName_ = "analytic sky";
 
     // ── Grading (issue #70 phase 0) ──────────────────────────────────────────
@@ -1033,6 +1055,9 @@ private:
     BackdropMode backdropMode_ = BackdropMode::Wall;
     float backdropRestDepthVH_ = 1.08f;  // DXR_MODELVIEWER_BACKDROP_DEPTH (display heights)
     float backdropContrast_ = 0.05f;     // DXR_MODELVIEWER_BACKDROP_CONTRAST (peak-to-mean)
+    bool  backdropModelTint_ = true;     // DXR_MODELVIEWER_BACKDROP_TINT=neutral: a dark grey wall
+                                         // instead of the model-tinted one (reference only:
+                                         // more silhouette contrast = more crosstalk on a panel)
     float backdropLabFrom_[3] = {0.5f, 0.5f, 0.5f};
     float backdropLabTo_[3] = {0.5f, 0.5f, 0.5f};
     double backdropEaseStartS_ = -1.0;   // steady-clock seconds; < 0 = settled
