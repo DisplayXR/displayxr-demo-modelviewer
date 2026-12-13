@@ -34,7 +34,7 @@ inline constexpr SampleModel kSampleModels[] = {
     // Not in git: fetched at build time from the sample-models-v1 release
     // (assets/remote_samples.json, scripts/fetch_samples.cmake).
     {"monster_hunter_jagernaut.glb", "Monster Hunter"},
-    {"tree_cascade.glb", "Tree Cascade"},
+    {"sneaker.glb", "Sneaker"},
     {"jetpack_cat.glb", "Jetpack Cat"},
     {"sea_turtle.glb", "Sea Turtle"},
 };
