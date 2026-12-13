@@ -270,20 +270,12 @@ at. (Subsurface is the big one: nothing carries.)
 9 material families × a 7-step parameter sweep, plus a textured row — 70
 spheres.
 
-**It ships with the viewer.** The installers put it next to the executable on
-Windows, macOS and Linux, so it is one *File ▸ Open* (`Ctrl+O`, or drag-and-drop
-on Windows and macOS) away — no build required. It is deliberately **not** the startup
-scene; the bundled helmet stays the default. If you want to see everything this
-renderer does in one screen, open the grid:
-
-| Platform | Where it lands |
-|---|---|
-| Windows | next to `model_viewer_handle_vk_win.exe` in the install dir |
-| macOS | inside the `.app` bundle, `Contents/Resources/` |
-| Linux | next to the binary (`.deb` / tarball) |
-
-In a source tree it is `assets/material_grid.glb`, and the build copies it next
-to the executable alongside `sample.glb`.
+**It is a test asset and does not ship.** It lives in the source tree as
+`assets/material_grid.glb` (with `coat_test.glb` and `diffuse_fuzz_test.glb`
+beside it), and a local dev build copies the three next to the executable, so
+one *File ▸ Open* (`Ctrl+O`, or drag-and-drop on Windows and macOS) opens them
+there. The installers, the macOS app bundle, the Linux `.deb` and the Android
+APK leave them out, and the in-app browser does not list them.
 
 | Row | Family | Sweep |
 |---|---|---|

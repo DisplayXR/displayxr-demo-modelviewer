@@ -204,9 +204,10 @@ if(EXISTS "${BUNDLED_MODEL}")
     )
 endif()
 
-# Material grid (issue #70): every supported material feature in one scene.
-# Shipped next to the binary so it is one File > Open away, but deliberately NOT
-# the startup scene — the bundled helmet stays the default.
+# Material grid (issue #70): every supported material feature in one scene. A TEST
+# asset: copied next to the dev binary so it is one File > Open away while testing,
+# but never packaged (the installers, app bundle, .deb and APK leave it out) and not
+# listed in the in-app browser.
 set(MATERIAL_GRID "${CMAKE_SOURCE_DIR}/assets/material_grid.glb")
 if(EXISTS "${MATERIAL_GRID}")
     add_custom_command(TARGET model_viewer_handle_vk_win POST_BUILD
@@ -214,12 +215,9 @@ if(EXISTS "${MATERIAL_GRID}")
         COMMENT "Copying material_grid.glb next to exe"
     )
 
-# The KHR_materials_coat and fuzz/diffuse-roughness sweeps (#81, #84), carried
-# next to the exe on the same terms as the material grid above. They are small
-# (about 118 KB each against the bundled model's 3.7 MB), and shipping them means
-# anyone reviewing the draft-extension work — including outside this repo — can
-# open them from an installed build with Ctrl+O instead of needing a source
-# checkout and a generator run.
+# The KHR_materials_coat and fuzz/diffuse-roughness sweeps (#81, #84): test
+# assets on the same terms as the material grid above (dev build only, never
+# packaged).
 foreach(_sweep coat_test diffuse_fuzz_test)
     add_custom_command(TARGET model_viewer_handle_vk_win POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

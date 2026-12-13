@@ -195,10 +195,9 @@ Section "DXR Model Viewer" SecDemo
     SetOutPath "$INSTDIR"
     File "${BIN_DIR}\model_viewer_handle_vk_win.exe"
     File "${BIN_DIR}\sample.glb"
-    ; Material grid (#70) — opened from the file dialog, not auto-loaded.
-    File "${BIN_DIR}\material_grid.glb"
-    File "${BIN_DIR}\coat_test.glb"
-    File "${BIN_DIR}\diffuse_fuzz_test.glb"
+    ; The material test scenes (material_grid, coat_test, diffuse_fuzz_test) are test
+    ; assets: they stay in the repo and are not installed. Their Delete lines below remove
+    ; copies an earlier version installed.
     ; The in-app model browser's other samples, and every sample's thumbnail.
     File "${BIN_DIR}\CesiumMan.glb"
     ; Fetched at build time (assets/remote_samples.json), copied next to the exe by CMake.
