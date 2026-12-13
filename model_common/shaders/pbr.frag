@@ -52,7 +52,7 @@ layout(set = 0, binding = 0) uniform UBO {
     vec4 studioFill;   // xyz = world dir TO the light, w = intensity
     vec4 studioRim;    // xyz = world dir TO the light, w = intensity
     vec4 hemiSky;      // rgb = linear sky colour
-    vec4 hemiGround;   // rgb = linear ground colour
+    vec4 hemiGround;   // rgb = linear ground colour, w = 1: opaque mode, output alpha 1
     // ── Scene lights (LightingMode::Scene); layout in scene_lights.glsl ─────────
     vec4 sceneInfo;    // x = count, y = on, z = ambient scale, w = calibration
     vec4 sceneLights[MV_MAX_SCENE_LIGHTS * MV_SCENE_LIGHT_VEC4S];
@@ -1394,6 +1394,15 @@ void main() {
         color = applyToneMapping(color, ubo.tone);
     }
     if (ubo.cameraPos.w > 0.5) color = linearToSrgb(color);
-    outColor = vec4(color, baseSample.a * pc.baseColorFactor.a);
+    // Output alpha. The model pipeline has blending OFF, so this value REPLACES
+    // the backdrop's alpha 1 in the colour target and reaches the swapchain as
+    // is. The material alpha (base texture alpha x factor, e.g. a BLEND
+    // material's soft edges or a hair card) therefore punched holes through an
+    // opaque window and the desktop showed through bright, faded surfaces.
+    // Opaque mode (hemiGround.w = 1) writes 1: the window is fully opaque
+    // unless the user asked for the transparent background. Transparent mode
+    // keeps the material alpha as before.
+    float outA = (ubo.hemiGround.w > 0.5) ? 1.0 : baseSample.a * pc.baseColorFactor.a;
+    outColor = vec4(color, outA);
     outSceneLinear = vec4(sceneLinear, baseSample.a * pc.baseColorFactor.a);
 }
