@@ -25,12 +25,13 @@
 # - DXR_MODELVIEWER_SHIFT_ANGLE=0.05: 5 % of the model's depth in front of the glass instead of
 #   a third (model_orbit.h, ScreenPlaneShiftForTurn).
 # Measured on the committed set (2nd to 98th percentile per model): disparity between
-# -1.5 % and +2.1 % of the thumbnail's width (make_thumbs.py --measure: + = behind). The
+# -1.5 % and +2.0 % of the thumbnail's width (make_thumbs.py --measure: + = behind). The
 # viewer's own tracking is off (DXR_TRACKING_PROVIDERS=0, DXR_VIEWER_POSE_PAGE=none) so the
 # eyes sit at the nominal viewer, and hand tracking is off so nothing in front of the camera turns the model.
 #
 # THE POSE. DXR_MODELVIEWER_START_POSE=<azimuth>,<elevation>,<zoom> turns the viewer's own fit
 # to a hero angle (zoom < 1 leaves the crop room inside the view);
+# a negative elevation looks down on the model.
 # DXR_MODELVIEWER_ANIM_HOLD=<clip>:<seconds> holds an animated model on a good frame. Both are
 # capture knobs of the macOS leg (macos/main.mm, ApplyAutoFitForLoadedScene).
 set -euo pipefail
@@ -44,15 +45,15 @@ OUT="$(cd "$OUT" && pwd)"
 
 # stem | file next to the binary | azimuth,elevation,zoom | animation hold (clip:seconds, or -)
 TABLE="
-sample|sample.glb|28,12,0.8|-
-red_sentinel_robot|red_sentinel_robot.glb|30,12,0.72|-
-horse_head|horse_head.glb|35,15,0.8|-
-marble_bust|marble_bust.glb|30,12,0.8|-
-CesiumMan|CesiumMan.glb|35,10,0.8|0:0.5
-monster_hunter_jagernaut|monster_hunter_jagernaut.glb|30,18,0.8|0:1.0
+sample|sample.glb|28,-10,0.8|-
+red_sentinel_robot|red_sentinel_robot.glb|30,-10,0.72|-
+horse_head|horse_head.glb|35,-12,0.8|-
+marble_bust|marble_bust.glb|30,-8,0.8|-
+CesiumMan|CesiumMan.glb|35,-8,0.8|0:0.5
+monster_hunter_jagernaut|monster_hunter_jagernaut.glb|30,-15,0.6|0:1.0
 sneaker|sneaker.glb|0,0,0.75|-
-jetpack_cat|jetpack_cat.glb|30,12,0.8|0:1.0
-sea_turtle|sea_turtle.glb|20,25,0.7|0:1.0
+jetpack_cat|jetpack_cat.glb|30,-10,0.8|0:1.0
+sea_turtle|sea_turtle.glb|20,-25,0.7|0:1.0
 "
 
 TMP="$(mktemp -d)"
