@@ -318,6 +318,14 @@ if(MODELVIEWER_BUILD_TESTS)
     target_link_libraries(model_fit_tests PRIVATE displayxr::rules)
     add_test(NAME model_fit_tests COMMAND model_fit_tests)
 
+    # The look-around room the framing leaves inside the chrome's safe rect
+    # (common/model_safe_area.h). Header-only, pure maths.
+    add_executable(model_safe_area_tests
+        tests/model_safe_area_tests.cpp
+    )
+    target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+    add_test(NAME model_safe_area_tests COMMAND model_safe_area_tests)
+
     # The skinned ghost hand: bone-name -> XR joint map, bone frames, and the
     # blend, run against the embedded asset itself. Pure C++ + tinygltf (its
     # implementation compiled into the test), no OpenXR, no Vulkan.

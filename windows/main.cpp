@@ -411,6 +411,8 @@ static void OrbitMouseHook(UINT msg, float dYaw, float dPitch) {
 }
 static std::atomic<bool> g_running{true};
 static XrSessionManager* g_xr = nullptr;
+// The load fit's look-around scale (common/model_safe_area.h), kept for the viewport refits.
+static float g_lookScale = 1.0f;
 
 // Hand tracking (XR_EXT_hand_tracking): joints -> pinch gestures -> orbit
 // deltas on the shared input state, plus a translucent hand mesh drawn
@@ -813,9 +815,11 @@ static void ApplyAutoFitForLoadedScene_locked() {
     g_robustDelta[0] = g_robustDelta[1] = g_robustDelta[2] = 0.0f;
     g_screenPlaneShift.store(0.0f, std::memory_order_relaxed);
     bool robustCentring = false;
+    float lookBoxC[3] = {0.0f, 0.0f, 0.0f}, lookBoxE[3] = {0.0f, 0.0f, 0.0f};  // the full box, for the look-around room
     if (ok) {
         const float boxCenter[3] = {center[0], center[1], center[2]};
         const float boxExtent[3] = {extent[0], extent[1], extent[2]};
+        for (int i = 0; i < 3; ++i) lookBoxC[i] = boxCenter[i], lookBoxE[i] = boxExtent[i];
         float shift = 0.0f;
         const char* how = modelviewer::ApplyCentering(
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
@@ -889,6 +893,24 @@ static void ApplyAutoFitForLoadedScene_locked() {
         // sensible vHeight rather than failing the fit. Mirrors macOS:1399.
         if (!(vh > 1e-3f)) vh = kFallbackVirtualDisplayHeightM;
         vh *= modelviewer::SafeVHeightScale(ViewSafeArea());  // the safe rect's vH -> the window's
+        // Room for the look-around (common/model_safe_area.h): the full box, seen from the
+        // display's NOMINAL viewer (+-8.5 deg), inside the safe rect; at most a 15% shrink.
+        // Skipped in see-through, for an undock launch, under --vh and without display info.
+        g_lookScale = 1.0f;
+        if (g_xr != nullptr && g_xr->displayPixelHeight > 0 && !g_transparentBg.load() &&
+            !g_undockRect.load(std::memory_order_relaxed) && !(g_vhOverride.load(std::memory_order_relaxed) > 0.0f) &&
+            g_windowWidth > 0 && g_windowHeight > 0 &&
+            modelviewer::LookRoomEnabled(std::getenv("DXR_MODELVIEWER_LOOK_ROOM"))) {
+            const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
+            const float nominal[3] = {g_xr->nominalViewerX, g_xr->nominalViewerY, g_xr->nominalViewerZ};
+            g_lookScale = modelviewer::NominalLookAroundScaleForFit(
+                lookBoxC, lookBoxE, center, ProtoAngleShift(rest, g_screenPlaneShift.load(std::memory_order_relaxed)), vh,
+                (float)g_windowWidth / (float)g_windowHeight, (float)g_windowHeight, (float)g_xr->displayPixelHeight,
+                g_xr->displayHeightM, nominal, ViewSafeArea());
+            LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
+                     g_lookScale, vh, vh / g_lookScale, nominal[0], nominal[1], nominal[2]);
+            vh /= g_lookScale;
+        }
         // --vh wins over the fit. The caller is asserting the scale the asset
         // was authored at (a CAD part undocked at 1:1); auto-fit's job is to
         // guess one when nobody said, not to overrule someone who did.
@@ -1039,10 +1061,10 @@ static void RefitForViewport(float dtSeconds) {
             // Retarget rather than restart: a resize that settles in two steps
             // must not snap back to where it started.
             // (The fit ran on the chrome's safe rect: scale its vH to the window's.)
-            g_fitTransition.start(g_fitTransition.value(), vh * modelviewer::SafeVHeightScale(ViewSafeArea()));
+            g_fitTransition.start(g_fitTransition.value(), vh * modelviewer::SafeVHeightScale(ViewSafeArea()) / g_lookScale);
             const float prev = g_fitVHeight;
             g_fitAspect.store(aspect, std::memory_order_relaxed);
-            g_fitVHeight = vh * modelviewer::SafeVHeightScale(ViewSafeArea());  // Space-reset target follows the live viewport
+            g_fitVHeight = vh * modelviewer::SafeVHeightScale(ViewSafeArea()) / g_lookScale;  // Space-reset target follows the live viewport
             LOG_INFO("Auto-fit refit: viewport=%.3fx%.3f (%s) aspect=%.3f bound-by=%s "
                      "base %.3f -> %.3f (zoom preserved)",
                      vpW, vpH, fromCanvas ? "runtime canvas, m" : "client rect, px", aspect,

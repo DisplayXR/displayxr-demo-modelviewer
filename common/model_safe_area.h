@@ -99,6 +99,169 @@ ApplySafeOffset(float sceneXf[16], float dx, float dy)
 	sceneXf[13] += dy;
 }
 
+// ── Room for the look-around: the fit checked through the LOCATED views ────
+//
+// The fit (model_fit.h) sizes the model's extent at the display plane, assuming the rig's
+// vH spans the window and the eye sits on its axis. Neither holds in general: the runtime
+// maps vH through its own metres-to-virtual scale (on a window smaller than the display it
+// can span less than the window, which magnifies the model), the tracked eye is wherever
+// the viewer is (the macOS sim display's nominal eye sits 0.1 m above the panel centre; a
+// viewer sitting high on a real panel does the same), and ~1/3 of the model's depth stands
+// in front of the glass, magnified. The result was a model whose display-plane extent fit
+// the safe rect but whose projected base fell under the bottom bar or the window edge.
+//
+// So once the views are located at the opening pose, every corner of the model's box is
+// projected onto the canvas through each view's eye, and through that eye moved by
+// +-kLookTan x its distance in x and y (a viewer moving about), and the model is shrunk
+// just enough that all of them land inside the safe part of the canvas. The canvas rect is
+// read off the located view itself (eye + asymmetric FOV, on the display plane), so the
+// check is exact whatever the runtime's scale or the eye's position. Because the eyes and
+// the canvas both scale with vH, shrinking the scene by s is the same picture as growing
+// vH by 1/s; LookAroundScale() returns s (<= 1).
+
+//! Half-angle (tan) of the head movement allowed around each located eye: ~+-8.5 deg.
+inline constexpr float kLookTan = 0.15f;
+
+//! One located view: eye position and FOV tangents (left/down negative), locate space,
+//! looking down -z at a display plane at z = planeZ.
+struct LocatedView
+{
+	float eye[3] = {0.0f, 0.0f, 1.0f};
+	float tanL = -0.5f, tanR = 0.5f, tanD = -0.5f, tanU = 0.5f;
+};
+
+//! True when point p (locate space) projects inside the safe part of view v's canvas from
+//! the eye moved by (ox, oy).
+inline bool
+ProjectsInside(const LocatedView &v, float planeZ, const SafeArea &a, const float p[3], float ox, float oy)
+{
+	const float d = v.eye[2] - planeZ;
+	if (!(d > 0.0f)) return true;
+	const float L = v.eye[0] + d * v.tanL, R = v.eye[0] + d * v.tanR;
+	const float B = v.eye[1] + d * v.tanD, T = v.eye[1] + d * v.tanU;
+	const float sx0 = L + a.x0 * (R - L), sx1 = L + a.x1 * (R - L);
+	const float syT = T - a.y0 * (T - B), syB = T - a.y1 * (T - B);
+	const float ex = v.eye[0] + ox, ey = v.eye[1] + oy, ez = v.eye[2];
+	const float dz = ez - p[2];
+	if (!(dz > 1e-4f * d)) return false;  // at or behind the eye
+	const float t = (ez - planeZ) / dz;
+	const float X = ex + (p[0] - ex) * t, Y = ey + (p[1] - ey) * t;
+	const float eps = 1e-5f * (R - L);
+	return X >= sx0 - eps && X <= sx1 + eps && Y >= syB - eps && Y <= syT + eps;
+}
+
+//! True when all 8 corners, scaled by s about the origin then moved by (offX, offY), project
+//! inside the safe rect from every view and every head offset.
+inline bool
+CornersFit(const float corners[8][3], float s, float offX, float offY, const LocatedView *views, int viewCount,
+           float planeZ, const SafeArea &a, float lookTan)
+{
+	for (int vi = 0; vi < viewCount; ++vi) {
+		const LocatedView &v = views[vi];
+		const float m = lookTan * (v.eye[2] - planeZ);
+		const float offs[5][2] = {{0, 0}, {-m, 0}, {m, 0}, {0, -m}, {0, m}};
+		for (int c = 0; c < 8; ++c) {
+			const float p[3] = {corners[c][0] * s + offX, corners[c][1] * s + offY, corners[c][2] * s};
+			for (const auto &o : offs)
+				if (!ProjectsInside(v, planeZ, a, p, o[0], o[1])) return false;
+		}
+	}
+	return true;
+}
+
+//! The scale s in (0, 1] to apply to the scene (equivalently vH /= s) so the box fits.
+//! `corners` = the box's 8 corners in locate space WITHOUT the safe offset (offX, offY),
+//! i.e. as the model transform places them at scale 1 about the display centre.
+//! Returns 1 when it already fits or the inputs are degenerate.
+inline float
+LookAroundScale(const float corners[8][3], float offX, float offY, const LocatedView *views, int viewCount,
+                float planeZ, const SafeArea &a, float lookTan = kLookTan)
+{
+	if (views == nullptr || viewCount <= 0 || !a.Valid()) return 1.0f;
+	if (CornersFit(corners, 1.0f, offX, offY, views, viewCount, planeZ, a, lookTan)) return 1.0f;
+	float lo = 0.05f, hi = 1.0f;  // lo fits (or is the floor), hi does not
+	if (!CornersFit(corners, lo, offX, offY, views, viewCount, planeZ, a, lookTan)) return lo;
+	for (int i = 0; i < 30; ++i) {
+		const float mid = 0.5f * (lo + hi);
+		if (CornersFit(corners, mid, offX, offY, views, viewCount, planeZ, a, lookTan)) lo = mid;
+		else hi = mid;
+	}
+	return lo;
+}
+
+//! The opening size must not depend on where the viewer happens to sit when the model
+//! loads, so the fit checks against the display's NOMINAL viewer (XR_DXR_display_info's
+//! nominal viewing position), not the live located eye: two eyes +-kLookHalfIpdM about it,
+//! each with the +-kLookTan allowance, looking at the window as if it were centred on the
+//! display. The result is clamped to [kLookMinScale, 1]: never grows a model, and never
+//! shrinks it by more than 15% (an extreme viewer may then clip slightly).
+inline constexpr float kLookMinScale = 0.85f;
+inline constexpr float kLookHalfIpdM = 0.032f;
+
+//! `lo` / `hi` = the model's box at the opening pose in MODEL units: x, y about the pivot,
+//! z in display depth (0 = the glass, + toward the viewer). `vh` = the window's vH (after
+//! SafeVHeightScale), `aspect` = window w / h, `canvasHeightM` = the window's physical
+//! height, `nominal` = the nominal viewer in display space (metres, about the display
+//! centre). Returns the scale to apply (vH /= scale), in [kLookMinScale, 1]; 1 when any
+//! input is missing (the caller then has no nominal viewer and skips the correction).
+inline float
+NominalLookAroundScale(const float lo[3], const float hi[3], float vh, float aspect, float canvasHeightM,
+                       const float nominal[3], const SafeArea &a, float lookTan = kLookTan,
+                       float minScale = kLookMinScale)
+{
+	if (!(vh > 0.0f) || !(aspect > 0.0f) || !(canvasHeightM > 0.0f) || !(nominal[2] > 0.0f) || !a.Valid())
+		return 1.0f;
+	const float m2v = vh / canvasHeightM;
+	float corners[8][3];
+	for (int c = 0; c < 8; ++c)
+		for (int r = 0; r < 3; ++r) corners[c][r] = ((c >> r) & 1) ? hi[r] : lo[r];
+	float offX = 0.0f, offY = 0.0f;
+	SafeOffset(a, vh, aspect, offX, offY);
+	const float W = aspect * vh, H = vh;
+	LocatedView views[2];
+	for (int i = 0; i < 2; ++i) {
+		const float ex = (nominal[0] + (i ? kLookHalfIpdM : -kLookHalfIpdM)) * m2v;
+		const float ey = nominal[1] * m2v, ez = nominal[2] * m2v;
+		views[i].eye[0] = ex, views[i].eye[1] = ey, views[i].eye[2] = ez;
+		views[i].tanL = (-0.5f * W - ex) / ez;
+		views[i].tanR = (0.5f * W - ex) / ez;
+		views[i].tanD = (-0.5f * H - ey) / ez;
+		views[i].tanU = (0.5f * H - ey) / ez;
+	}
+	const float s = LookAroundScale(corners, offX, offY, views, 2, 0.0f, a, lookTan);
+	return s < minScale ? minScale : (s > 1.0f ? 1.0f : s);
+}
+
+//! The per-leg call, at the fit's own call site. `boxCenter` / `boxExtent` = the model's
+//! FULL box (model units), `pivot` = the fit centre, `restShift` = the screen-plane shift
+//! at the opening pose (model_orbit.h ScreenPlaneShiftForTurn at identity), `vh` = the
+//! window's vH, `aspect` = window w / h, `windowPx` / `displayPx` = window and display
+//! heights in the same pixels, `displayHeightM` = the panel height. 1 when anything is
+//! missing.
+inline float
+NominalLookAroundScaleForFit(const float boxCenter[3], const float boxExtent[3], const float pivot[3],
+                             float restShift, float vh, float aspect, float windowPx, float displayPx,
+                             float displayHeightM, const float nominal[3], const SafeArea &a)
+{
+	if (!(windowPx > 0.0f) || !(displayPx > 0.0f) || !(displayHeightM > 0.0f)) return 1.0f;
+	float lo[3], hi[3];
+	for (int i = 0; i < 3; ++i) {
+		lo[i] = boxCenter[i] - 0.5f * boxExtent[i] - pivot[i];
+		hi[i] = boxCenter[i] + 0.5f * boxExtent[i] - pivot[i];
+	}
+	lo[2] += restShift;
+	hi[2] += restShift;
+	return NominalLookAroundScale(lo, hi, vh, aspect, displayHeightM * windowPx / displayPx, nominal, a);
+}
+
+//! DXR_MODELVIEWER_LOOK_ROOM=0 (Android: debug.dxr.mv.lookroom 0) is the A/B switch back to
+//! the display-plane-only fit; anything else, including unset, keeps the room.
+inline bool
+LookRoomEnabled(const char *value)
+{
+	return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+}
+
 //! Eases the offset's centre toward a new safe rect (a refit, see-through) instead of
 //! jumping: exponential, ~0.2 s to settle. Render thread.
 struct SafeAreaGlide

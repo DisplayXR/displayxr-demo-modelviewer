@@ -338,6 +338,10 @@ static uint32_t g_windowW = 0, g_windowH = 0;
 // (common/model_safe_area.h), and the per-frame glide of its centre.
 static modelviewer::SafeArea g_fitSafe;
 static modelviewer::SafeAreaGlide g_safeGlide;
+// Look-around room (common/model_safe_area.h NominalLookAroundScale): the display's
+// nominal viewer (metres, display space) and pixel height; z = 0 until display info arrives.
+static float g_nominalViewer[3] = {0, 0, 0};
+static uint32_t g_displayPixelH = 0;
 
 // Atlas capture helpers (filename / Pictures dir / flash overlay / Vulkan
 // readback) live in test_apps/common/atlas_capture* — see dxr_capture::*.
@@ -2701,9 +2705,9 @@ static void ApplyAutoFitForLoadedScene() {
         // The turntable turns about the pivot; g_screenPlaneShift slides the p75
         // depth onto the glass (common/model_orbit.h). No per-frame skeleton
         // re-centring on this leg, so the pivot offset is unused.
+        const float boxCenter[3] = {center[0], center[1], center[2]};
+        const float boxExtent[3] = {extent[0], extent[1], extent[2]};
         {
-            const float boxCenter[3] = {center[0], center[1], center[2]};
-            const float boxExtent[3] = {extent[0], extent[1], extent[2]};
             float robustDelta[3];
             const char *how = modelviewer::ApplyCentering(
                 g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
@@ -2764,6 +2768,22 @@ static void ApplyAutoFitForLoadedScene() {
         float vh = modelviewer::FitVHeightContent(content, viewportW, viewportH);
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM; // degenerate scene
         vh *= modelviewer::SafeVHeightScale(g_fitSafe);         // the safe rect's vH -> the window's
+        // Room for the look-around (common/model_safe_area.h): every corner of the full box,
+        // seen from the display's NOMINAL viewer (+-8.5 deg), inside the safe rect. Clamped to
+        // a 15% shrink; skipped in see-through, under --vh and without display info.
+        if (!g_transparentBg && g_vhOverride <= 0.0f && g_nominalViewer[2] > 0.0f && g_displayPixelH > 0 &&
+            g_displayHeightM > 0.0f && g_windowH > 0 &&
+            modelviewer::LookRoomEnabled(std::getenv("DXR_MODELVIEWER_LOOK_ROOM"))) {
+            const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
+            const float restShift = modelviewer::ScreenPlaneShiftForTurn(rest, g_turnHalf, g_turnK, g_screenPlaneShift);
+            const float winAspect = safeH > 0.0f && viewportH > 0.0f ? (viewportW / safeW) / (viewportH / safeH) : 0.0f;
+            const float sc = modelviewer::NominalLookAroundScaleForFit(boxCenter, boxExtent, center, restShift, vh, winAspect,
+                                                                       (float)g_windowH, (float)g_displayPixelH,
+                                                                       g_displayHeightM, g_nominalViewer, g_fitSafe);
+            LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
+                     sc, vh, vh / sc, g_nominalViewer[0], g_nominalViewer[1], g_nominalViewer[2]);
+            vh /= sc;
+        }
         if (g_vhOverride > 0.0f) vh = g_vhOverride;             // --vh pins it
         g_fitVHeight = vh;
         // Full extents for the XR_DXR_depth_budget v2 content bounds.
@@ -3284,6 +3304,12 @@ int main(int argc, char** argv) {
     g_input.viewParams.virtualDisplayHeight = kDefaultVirtualDisplayHeightM;
     g_input.nominalViewerZ = xr.nominalViewerZ;
     g_displayHeightM = xr.displayHeightM;
+    if (xr.displayPixelHeight > 0) {  // XR_DXR_display_info answered: the nominal viewer is real
+        g_nominalViewer[0] = xr.nominalViewerX;
+        g_nominalViewer[1] = xr.nominalViewerY;
+        g_nominalViewer[2] = xr.nominalViewerZ;
+        g_displayPixelH = xr.displayPixelHeight;
+    }
     g_input.renderingModeCount = xr.renderingModeCount;
     // Align the runtime's active rendering mode with the app's default
     // (currentRenderingMode = 1, the first 3D mode) at startup. The sim display
