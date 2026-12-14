@@ -654,6 +654,17 @@ keeps its size **and** its depth placement. `DXR_MODELVIEWER_CENTER=box`
 (Android: `setprop debug.dxr.mv.center box`) restores the bounding-box rule;
 `--vh` still pins the scale under either rule.
 
+**Animated models frame the pose they hold, not the whole clip.** "The box" above is,
+for an animated model, built from 24 samples of the active clip. It is centred on the
+median of the per-sample box centres, and it covers the whole clip's motion about that
+centre up to 1.1x the median pose's half-extent. Motion in place (a walk, an idle)
+stays inside that cap and frames exactly as the swept clip does. A brief excursion is
+capped: Jetpack Cat flies up for 3 s of its 18.6 s clip, which used to lift the
+centre 0.59 above its resting pose and push the cat and its pedestal to the bottom of
+the window. At the top of such an excursion the model may leave the safe area a
+little. The rule is `modelviewer::AnimatedFramingAxis` in `common/model_fit.h`;
+`DXR_MODELVIEWER_ANIM_BOX=swept` restores the swept clip for A/B.
+
 **The opening pose is held, not spun — and that is a deliberate difference from
 the page.** The storefront's tile passes a non-zero `idleSpin` to the SDK, so a
 product starts turning a few seconds after it appears. The undocked view does

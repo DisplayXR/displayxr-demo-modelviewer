@@ -3447,7 +3447,12 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
     float rMaxClip = 0.0f;
     glm::dvec3 centroidSum(0.0);   // mean joint position summed over all samples
     uint32_t centroidCount = 0;    // (for the anchor visual-centre correction)
+    // Per-sample boxes, for the framing box at the end of this function.
+    std::vector<glm::vec3> sampleMn, sampleMx;
+    sampleMn.reserve(N); sampleMx.reserve(N);
     for (int si = 0; si < N; ++si) {
+        bool hasS = false;
+        glm::vec3 smn(0.0f), smx(0.0f);
         const float t = (anim.duration > 0.0f && N > 1)
             ? anim.duration * (float)si / (float)(N - 1) : 0.0f;
 
@@ -3538,9 +3543,37 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
                 }
                 if (!has) { mn = mx = glm::vec3(wp); has = true; }
                 else { mn = glm::min(mn, glm::vec3(wp)); mx = glm::max(mx, glm::vec3(wp)); }
+                if (!hasS) { smn = smx = glm::vec3(wp); hasS = true; }
+                else { smn = glm::min(smn, glm::vec3(wp)); smx = glm::max(smx, glm::vec3(wp)); }
                 if (sweepR) rMaxClip = std::max(rMaxClip, std::hypot(wp.x - pivX, wp.z - pivZ));
             }
         }
+        if (hasS) { sampleMn.push_back(smn); sampleMx.push_back(smx); }
+    }
+    // The framing box: centred on the pose the model holds most of the clip, not on the
+    // swept union, so a brief excursion (a flight, a jump) neither drags the centre off the
+    // model nor shrinks it to make room. Motion in place keeps the union unchanged.
+    // modelviewer::AnimatedFramingAxis (common/model_fit.h) has the rule.
+    // DXR_MODELVIEWER_ANIM_BOX=swept restores the swept union for A/B.
+    const char* animBoxEnv = std::getenv("DXR_MODELVIEWER_ANIM_BOX");
+    if (has && !sampleMn.empty() && !(animBoxEnv && std::strcmp(animBoxEnv, "swept") == 0)) {
+        const size_t ns = sampleMn.size();
+        std::vector<float> smn(ns), smx(ns), scratch(ns);
+        const glm::vec3 umn = mn, umx = mx;
+        bool capped[3] = {false, false, false};
+        for (int a = 0; a < 3; ++a) {
+            for (size_t k = 0; k < ns; ++k) { smn[k] = sampleMn[k][a]; smx[k] = sampleMx[k][a]; }
+            capped[a] = modelviewer::AnimatedFramingAxis(smn.data(), smx.data(), ns, umn[a], umx[a],
+                                                         scratch.data(), &mn[a], &mx[a]);
+        }
+        if (capped[0] || capped[1] || capped[2])
+            MV_LOG("animated framing box: swept centre=(%.3f, %.3f, %.3f) size=(%.3f, %.3f, %.3f) -> "
+                   "centre=(%.3f, %.3f, %.3f) size=(%.3f, %.3f, %.3f) (capped %s%s%s)\n",
+                   0.5f * (umn.x + umx.x), 0.5f * (umn.y + umx.y), 0.5f * (umn.z + umx.z),
+                   umx.x - umn.x, umx.y - umn.y, umx.z - umn.z,
+                   0.5f * (mn.x + mx.x), 0.5f * (mn.y + mx.y), 0.5f * (mn.z + mx.z),
+                   mx.x - mn.x, mx.y - mn.y, mx.z - mn.z,
+                   capped[0] ? "x" : "", capped[1] ? "y" : "", capped[2] ? "z" : "");
     }
     if (has && sweepR && std::isfinite(rMaxClip) && rMaxClip > 0.0f) {
         // A full sweep (step 1) saw every vertex at every sample, so it
