@@ -234,6 +234,10 @@ static uint32_t g_windowW = 1280, g_windowH = 720;
 // (common/model_safe_area.h), the per-frame glide of its centre, and the chrome's
 // px-per-dp (the HUD's UI scale; set once the session knows the panel).
 static modelviewer::SafeArea g_fitSafe;
+// Look-around room (common/model_safe_area.h): the display's nominal viewer (metres,
+// display space), pixel height and panel height, from XR_DXR_display_info; 0 = none.
+static float g_lookNominal[3] = {0, 0, 0};
+static float g_lookDisplayPx = 0.0f, g_lookDisplayHeightM = 0.0f;
 static modelviewer::SafeAreaGlide g_safeGlide;
 static float g_chromeDpScale = 1.0f;
 static bool g_chromeShown = false;  // the chrome draws only into an app-owned window
@@ -1009,6 +1013,11 @@ static bool InitializeOpenXR(AppXrSession& xr, DxrWindowBackend requestedBackend
             xr.displayHeightM = di.displaySizeMeters.height;
             xr.nominalViewerZ = di.nominalViewerPositionInDisplaySpace.z;
             xr.displayPixelWidth = di.displayPixelWidth;
+            g_lookNominal[0] = di.nominalViewerPositionInDisplaySpace.x;
+            g_lookNominal[1] = di.nominalViewerPositionInDisplaySpace.y;
+            g_lookNominal[2] = di.nominalViewerPositionInDisplaySpace.z;
+            g_lookDisplayPx = (float)di.displayPixelHeight;
+            g_lookDisplayHeightM = di.displaySizeMeters.height;
             xr.displayPixelHeight = di.displayPixelHeight;
             xr.displayScreenLeft = desktopPos.left;
             xr.displayScreenTop = desktopPos.top;
@@ -1600,9 +1609,11 @@ static void ApplyAutoFitForLoadedScene() {
     g_robustDelta[0] = g_robustDelta[1] = g_robustDelta[2] = 0.0f;
     g_screenPlaneShift = 0.0f;
     bool robustCentring = false;
+    float lookBoxC[3] = {0.0f, 0.0f, 0.0f}, lookBoxE[3] = {0.0f, 0.0f, 0.0f};  // the full box, for the look-around room
     if (ok) {
         const float boxCenter[3] = {center[0], center[1], center[2]};
         const float boxExtent[3] = {extent[0], extent[1], extent[2]};
+        for (int i = 0; i < 3; ++i) lookBoxC[i] = boxCenter[i], lookBoxE[i] = boxExtent[i];
         const char* how = modelviewer::ApplyCentering(
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
             g_fitFill, center, extent, g_robustDelta, &g_screenPlaneShift);
@@ -1653,6 +1664,20 @@ static void ApplyAutoFitForLoadedScene() {
         g_fitExtentW = sweptW;
         if (!(vh > 1e-3f)) vh = kDefaultVirtualDisplayHeightM;
         vh *= modelviewer::SafeVHeightScale(g_fitSafe);  // the safe rect's vH -> the window's
+        // Room for the look-around (common/model_safe_area.h): the full box, seen from the
+        // display's NOMINAL viewer (+-8.5 deg), inside the safe rect; at most a 15% shrink.
+        // Skipped in see-through, under --vh and without display info.
+        if (!g_transparentBg && !(g_vhOverride > 0.0f) && g_lookDisplayPx > 0.0f && ::g_windowW > 0 && ::g_windowH > 0 &&
+            modelviewer::LookRoomEnabled(std::getenv("DXR_MODELVIEWER_LOOK_ROOM"))) {
+            const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
+            const float sc = modelviewer::NominalLookAroundScaleForFit(
+                lookBoxC, lookBoxE, center, modelviewer::ScreenPlaneShiftForTurn(rest, g_turnHalf, g_turnK, g_screenPlaneShift),
+                vh, (float)::g_windowW / (float)::g_windowH, (float)::g_windowH, g_lookDisplayPx, g_lookDisplayHeightM,
+                g_lookNominal, g_fitSafe);
+            LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
+                     sc, vh, vh / sc, g_lookNominal[0], g_lookNominal[1], g_lookNominal[2]);
+            vh /= sc;
+        }
         // --vh wins over the fit: the caller is asserting the scale the asset
         // was authored at; auto-fit's job is to guess one when nobody said.
         if (g_vhOverride > 0.0f) {
