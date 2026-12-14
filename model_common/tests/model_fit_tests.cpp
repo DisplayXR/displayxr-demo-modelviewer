@@ -138,6 +138,41 @@ int main() {
         Check(FoldClipTurnRMax(0.5f, 0.6f, 0.9f, false) == 0.9f, "never below r99 (full sweep)");
     }
 
+    std::printf("Animated framing box: the pose held most of the clip, not the swept union\n");
+    {
+        // A brief excursion: 18 samples at rest (y -0.83..5.79), 6 flying (0.6..6.96),
+        // the shape of the bundled jetpack sample's clip.
+        float mn[24], mx[24], scratch[24];
+        for (int k = 0; k < 24; ++k) {
+            const bool fly = k >= 11 && k < 17;
+            mn[k] = -0.83f; mx[k] = fly ? 6.96f : 5.79f;
+        }
+        float lo = 0.0f, hi = 0.0f;
+        const bool capped = AnimatedFramingAxis(mn, mx, 24, -0.83f, 6.96f, scratch, &lo, &hi);
+        Check(capped, "excursion: capped");
+        Check(Near(0.5f * (lo + hi), 2.48f, 1e-3f), "excursion: centred on the rest pose (2.48, not the union's 3.07)");
+        Check(lo <= -0.83f && hi >= 5.79f, "excursion: the rest pose (pedestal included) fits");
+        Check(Near(hi - lo, kAnimBoxGrowCap * 6.62f, 1e-3f), "excursion: size = cap x the rest pose");
+    }
+    {
+        // Motion in place (a walk cycle): within the cap, so the union is kept bit for bit.
+        float mn[24], mx[24], scratch[24];
+        for (int k = 0; k < 24; ++k) {
+            const float s = 0.02f * std::sin(0.5f * (float)k);
+            mn[k] = -0.27f + s; mx[k] = 0.31f - s;
+        }
+        float umn = mn[0], umx = mx[0];
+        for (int k = 1; k < 24; ++k) { umn = std::fmin(umn, mn[k]); umx = std::fmax(umx, mx[k]); }
+        float lo = 0.0f, hi = 0.0f;
+        const bool capped = AnimatedFramingAxis(mn, mx, 24, umn, umx, scratch, &lo, &hi);
+        Check(!capped && lo == umn && hi == umx, "in place: the swept union, unchanged");
+    }
+    {
+        float lo = 1.0f, hi = 2.0f, scratch[1];
+        Check(!AnimatedFramingAxis(nullptr, nullptr, 0, -1.0f, 3.0f, scratch, &lo, &hi) && lo == -1.0f && hi == 3.0f,
+              "no samples: the union");
+    }
+
     std::printf("\n%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }

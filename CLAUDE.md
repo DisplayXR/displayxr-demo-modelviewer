@@ -238,6 +238,15 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   identically — don't change it here alone. `DXR_MODELVIEWER_CENTER=box`
   (Android `debug.dxr.mv.center box`) is the A/B fallback; every leg logs
   `Centering: robust|box ...` once per load.
+- **"The box" of an ANIMATED model is the pose it holds, not the swept clip.**
+  `recomputeAnimatedBounds` samples the clip 24 times; per axis,
+  `modelviewer::AnimatedFramingAxis` (common/model_fit.h) centres on the median
+  per-sample box centre and caps the box at 1.1x the median pose's half-extent,
+  keeping the swept union unchanged when the motion stays inside the cap (walks,
+  idles). Without it, Jetpack Cat's 3 s flight lifted the centre 0.59 above its
+  resting pose and the cat opened at the bottom of the window. Shared by all four
+  legs (Android compiles model_renderer.cpp). `DXR_MODELVIEWER_ANIM_BOX=swept`
+  restores the swept union.
 - **The screen plane follows the turn (default on every leg).** A slide fixed at load is right
   only at the rest pose: a model deep along one axis sits behind the glass once turned side-on.
   So each frame the slide is k x the fit extent's half-reach along the view axis at the current

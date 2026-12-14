@@ -311,6 +311,41 @@ FoldClipTurnRMax(float restRMax, float clipRMax, float r99, bool subsampled)
 	return (std::max)(r, r99);
 }
 
+//! Growth cap of AnimatedFramingAxis: the framing box holds at most this
+//! multiple of the median pose's half-extent.
+constexpr float kAnimBoxGrowCap = 1.10f;
+
+//! One axis of an animated model's framing box (ModelRenderer::
+//! recomputeAnimatedBounds), from the clip's per-sample boxes `sMin`/`sMax`
+//! (n samples) and their union `uMin`/`uMax`. The swept union alone frames
+//! the pose the model is in for a moment: a character that flies up for 3 s of
+//! an 18.6 s clip got its centre lifted 0.59 above its rest-pose centre, and
+//! sat low on screen for the whole idle. So: c = the MEDIAN of the per-sample
+//! box centres (the pose the model holds most of the time), hMed = the median
+//! of the per-sample half-extents about c. When the swept motion about c stays
+//! within kAnimBoxGrowCap x hMed (a walk or idle in place), the union is kept
+//! unchanged; otherwise the box is c +- kAnimBoxGrowCap x hMed, and the brief
+//! excursion may leave the safe area a little. The median pose always fits.
+//! Returns true when the axis was capped. `scratch` holds n floats.
+inline bool
+AnimatedFramingAxis(const float *sMin, const float *sMax, size_t n, float uMin, float uMax, float *scratch,
+                    float *outMin, float *outMax)
+{
+	*outMin = uMin;
+	*outMax = uMax;
+	if (n == 0) return false;
+	for (size_t k = 0; k < n; ++k) scratch[k] = 0.5f * (sMin[k] + sMax[k]);
+	std::nth_element(scratch, scratch + n / 2, scratch + n);
+	const float c = scratch[n / 2];
+	for (size_t k = 0; k < n; ++k) scratch[k] = (std::max)(sMax[k] - c, c - sMin[k]);
+	std::nth_element(scratch, scratch + n / 2, scratch + n);
+	const float h = kAnimBoxGrowCap * scratch[n / 2];
+	if (!((std::max)(uMax - c, c - uMin) > h)) return false;
+	*outMin = c - h;
+	*outMax = c + h;
+	return true;
+}
+
 //! The CONTENT half of the fit, cached per model so a viewport change
 //! re-derives the base without re-measuring.
 struct FitContent
