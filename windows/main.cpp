@@ -2362,8 +2362,11 @@ static bool BrowserWindowMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         mvbrowser::pointer_wheel((float)GET_WHEEL_DELTA_WPARAM(wParam) / (float)WHEEL_DELTA);
         return true;
     case WM_KEYDOWN:
-        // Esc (or Ctrl+O again) goes back; the paging keys scroll; the rest (the
-        // mode keys, WASD) waits until it closes.
+        // Esc (or Ctrl+O again) goes back; the paging keys scroll; F11 still
+        // toggles full screen (the Library is the home screen, so swallowing it
+        // made F11 look dead at start); the rest (the mode keys, WASD) waits
+        // until it closes.
+        if (wParam == VK_F11) return false;
         if (wParam == 'O' && (GetKeyState(VK_CONTROL) & 0x8000)) mvbrowser::request_back();
         else if (BrowserKeyFromVk(wParam, k)) mvbrowser::key(k, true);
         return true;
