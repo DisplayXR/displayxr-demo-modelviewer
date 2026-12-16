@@ -316,7 +316,21 @@ class LibraryStore(
             out.add(Scanned(f, available, docs))
             Log.i(TAG, "library: folder ${f.name}: ${docs.size} model(s)${if (available) "" else " (unavailable)"}")
         }
-        synchronized(lock) { scanned = out }
+        synchronized(lock) {
+            scanned = out
+            // A Recent entry follows its file as the scan found it (replaced: a new size or
+            // modified time, so a new thumbnail key).
+            var changed = false
+            for (i in recent.indices) {
+                val r = recent[i]
+                val now = out.firstNotNullOfOrNull { s -> s.docs.firstOrNull { it.uri == r.doc.uri } } ?: continue
+                if (now.size != r.doc.size || now.mtime != r.doc.mtime) {
+                    recent[i] = Recent(r.doc.copy(size = now.size, mtime = now.mtime), r.persisted)
+                    changed = true
+                }
+            }
+            if (changed) save()
+        }
         return snapshot()
     }
 
@@ -390,17 +404,46 @@ class LibraryStore(
         return a
     }
 
-    // The document a Library pick names: its uri, or the path of its copy.
-    fun findDoc(entry: String): Doc? = synchronized(lock) {
-        for (r in recent) {
-            if (r.doc.uri == entry || copyFileFor(r.doc)?.path == entry) return r.doc
-        }
-        for (s in scanned) {
-            for (d in s.docs) {
-                if (d.uri == entry || copyFileFor(d)?.path == entry) return d
+    // The document a Library pick names: its uri, or the path of its copy. The last scan
+    // comes first, and a Recent entry is read again from its provider: a file replaced under
+    // the same name keeps its uri but not its size or modified time, and those decide both
+    // the copy (ensureCopy) and the thumbnail key.
+    fun findDoc(entry: String): Doc? {
+        val found = synchronized(lock) {
+            var hit: Doc? = null
+            for (s in scanned) {
+                for (d in s.docs) {
+                    if (d.uri == entry || copyFileFor(d)?.path == entry) {
+                        hit = d
+                        break
+                    }
+                }
+                if (hit != null) break
             }
+            if (hit != null) return hit
+            recent.firstOrNull { it.doc.uri == entry || copyFileFor(it.doc)?.path == entry }?.doc
+        } ?: return null
+        return current(found)
+    }
+
+    // The document as its provider describes it now (size, modified time); as it was when
+    // that cannot be read (its copy is then all there is).
+    private fun current(d: Doc): Doc {
+        try {
+            ctx.contentResolver.query(
+                Uri.parse(d.uri),
+                arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val size = if (c.isNull(0)) d.size else c.getLong(0)
+                    val mtime = if (c.isNull(1)) d.mtime else c.getLong(1)
+                    return d.copy(size = size, mtime = mtime)
+                }
+            }
+        } catch (_: Throwable) {
         }
-        null
+        return d
     }
 
     // ── Copies ──────────────────────────────────────────────────────────────
@@ -433,7 +476,7 @@ class LibraryStore(
     fun ensureCopy(d: Doc): File? {
         val dir = copyDirFor(d.uri)
         val main = copyFileFor(d) ?: return null
-        if (isComplete(dir) && main.isFile && (d.size <= 0 || main.length() == d.size)) {
+        if (isComplete(dir) && main.isFile && (d.size <= 0 || main.length() == d.size) && copiedFrom(dir) == stamp(d)) {
             dir.setLastModified(System.currentTimeMillis())  // the newest copy is evicted last
             return main
         }
@@ -445,8 +488,18 @@ class LibraryStore(
             return null
         }
         if (d.name.endsWith(".gltf", true)) copyGltfFiles(d, main, dir)
-        File(dir, COMPLETE).writeText("")
+        File(dir, COMPLETE).writeText(stamp(d))
         return main
+    }
+
+    // What a copy was made from: the document's size and modified time, kept in its marker,
+    // so a file replaced by another of the same size is copied again.
+    private fun stamp(d: Doc): String = "${d.size} ${d.mtime}"
+
+    private fun copiedFrom(dir: File): String = try {
+        File(dir, COMPLETE).readText()
+    } catch (_: Throwable) {
+        ""
     }
 
     // Keep the copies within their limits, `incoming` bytes about to be written: the least
