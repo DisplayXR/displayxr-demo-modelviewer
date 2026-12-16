@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace mvbrowser {
 
@@ -42,5 +43,19 @@ bool ThumbnailCropBox(const uint8_t *rgba0, const uint8_t *rgba1, uint32_t w, ui
 // dstSide, at column dstX of a dstWidth-wide RGBA picture).
 void ThumbnailResample(const uint8_t *src, size_t strideBytes, const ThumbnailCrop &crop, uint8_t *dst,
                        uint32_t dstWidth, uint32_t dstX, uint32_t dstSide);
+
+// A capture as the GPU wrote it (model_thumbnail.h): one (2 viewPx) x (2 viewPx) RGBA8
+// picture, rows top-down, the opaque views in the top row (the left view on the left) and
+// the see-through ones, whose alpha is the silhouette, below.
+struct ThumbnailCapture {
+	std::vector<uint8_t> rgba;
+	uint32_t viewPx = 0;
+};
+
+// The view pair of a capture: out = (2 x shot.side) x shot.side RGBA8, both views cropped
+// to ThumbnailCropBox of the silhouettes and resampled. CPU only, so it runs on the
+// writer's thread, not the render thread. False: nothing covered (or a malformed capture).
+bool ComposeThumbnailPair(const ThumbnailCapture &cap, const ThumbnailShot &shot, std::vector<uint8_t> &out,
+                          uint32_t &width, uint32_t &height);
 
 } // namespace mvbrowser

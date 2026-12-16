@@ -108,4 +108,25 @@ ThumbnailResample(const uint8_t *src, size_t strideBytes, const ThumbnailCrop &c
 	}
 }
 
+bool
+ComposeThumbnailPair(const ThumbnailCapture &cap, const ThumbnailShot &shot, std::vector<uint8_t> &out,
+                     uint32_t &width, uint32_t &height)
+{
+	const uint32_t R = cap.viewPx;
+	if (R == 0 || shot.side == 0 || cap.rgba.size() < (size_t)2 * R * 2 * R * 4) return false;
+	const uint8_t *px = cap.rgba.data();
+	const size_t stride = (size_t)2 * R * 4;
+	const uint8_t *colour[2] = {px, px + (size_t)R * 4};
+	const uint8_t *mask[2] = {px + (size_t)R * stride, px + (size_t)R * stride + (size_t)R * 4};
+	ThumbnailCrop crop;
+	if (!ThumbnailCropBox(mask[0], mask[1], R, R, stride, shot.margin, crop)) return false;
+	width = 2 * shot.side;
+	height = shot.side;
+	out.assign((size_t)width * height * 4, 0);
+	for (int v = 0; v < 2; ++v) {
+		ThumbnailResample(colour[v], stride, crop, out.data(), width, (uint32_t)v * shot.side, shot.side);
+	}
+	return true;
+}
+
 } // namespace mvbrowser
