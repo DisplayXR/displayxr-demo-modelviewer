@@ -1737,6 +1737,8 @@ static void TryAutoLoadBundledEnvironment() {
     }
 }
 
+static void NoteModelLoaded(const std::string &path, bool userFile = true);  // below g_thumbs
+
 static void TryAutoLoadBundledScene() {
     std::string dir = ExeDir();
     if (dir.empty()) return;
@@ -1780,7 +1782,7 @@ static mvbrowser::ThumbnailOnOpen g_thumbs;
 // A model loaded from `path`: a user's file gets its thumbnail once it has settled; a
 // bundled sample (or a --src download, a temporary file) does not, and drops a capture
 // still pending.
-static void NoteModelLoaded(const std::string &path, bool userFile = true) {
+static void NoteModelLoaded(const std::string &path, bool userFile) {
     if (!userFile || mvbrowser::DesktopPlaces::IsSample(path, ExeDir())) g_thumbs.Cancel();
     else g_thumbs.Opened(path);
 }
