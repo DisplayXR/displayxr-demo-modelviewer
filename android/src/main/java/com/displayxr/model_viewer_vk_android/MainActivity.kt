@@ -12,6 +12,9 @@
 //      is NOT fed by dispatchTouchEvent.
 //   3. Wake the DisplayXR runtime out of Android's "stopped" state before
 //      xrCreateInstance and, if it can't be reached, prompt the user.
+//   4. The Library's places (LibraryStore.kt): the user's folders ("Add folder...",
+//      Storage Access Framework trees), rescanned each time the Library opens, and the
+//      copies of the documents it opens.
 //
 // Vendor-neutral + out-of-process (ADR-025): no CNSDK, no CAMERA — the OOP
 // runtime service owns eye tracking. Binds to whichever runtime flavor is
@@ -51,6 +54,7 @@ class MainActivity : NativeActivity() {
         )
 
         private const val REQUEST_PICK_MODEL = 1001
+        private const val REQUEST_ADD_FOLDER = 1002
     }
 
     // Implemented in main.cpp. rotation = Surface.ROTATION_0/90/180/270 → 0/1/2/3.
@@ -78,6 +82,44 @@ class MainActivity : NativeActivity() {
 
     // Hand a picked model (already copied into app-private storage) to native.
     private external fun nativeOpenModelPath(path: String)
+
+    // ── The Library's places (LibraryStore.kt, android_places.h) ────────────
+    // Strings that carry file names go as UTF-8 bytes (JNI's own string encoding differs).
+    // A user's document, copied into the cache: the copy's path, and the document's uri,
+    // size and modified time (ms), which key its thumbnail.
+    private external fun nativeOpenModelDocument(path: ByteArray, uri: ByteArray, size: Long, mtimeMs: Long)
+
+    // The places, as JSON (android_places.h).
+    private external fun nativeSetLibrary(json: ByteArray)
+
+    // Polled: a Library pick that is the user's (a document uri or its copy's path), once.
+    private external fun nativeConsumeDocumentRequest(): ByteArray?
+
+    // Polled: "Add folder..." was tapped, once.
+    private external fun nativeConsumeAddFolder(): Boolean
+
+    // Polled: the index of a folder whose cross was tapped, once; -1 = none.
+    private external fun nativeConsumeRemoveFolder(): Int
+
+    // After "Add folder...": show that folder once it is listed.
+    private external fun nativeShowFolder(index: Int)
+
+    // SanitizeDisplayName (library_cache.h).
+    private external fun nativeSanitizeDisplayName(name: ByteArray): ByteArray
+
+    private val library by lazy {
+        LibraryStore(this) { name ->
+            try {
+                String(nativeSanitizeDisplayName(name.toByteArray(Charsets.UTF_8)), Charsets.UTF_8)
+            } catch (_: Throwable) {
+                "model"
+            }
+        }
+    }
+
+    // One worker for the Library's scans, copies and state: in order, never the UI thread.
+    private val libraryWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var libraryShown = false
 
     // ── In-app model browser (native, browser/browser_hud.h) ────────────────
     // True while the browser (the Library page) shows: touches go to it, not to the orbit.
@@ -263,6 +305,10 @@ class MainActivity : NativeActivity() {
             .registerDisplayListener(displayListener, null)
         watchForRuntimeUnavailable()
         watchForOpenRequest()
+        libraryWorker.execute {
+            library.load()
+            pushLibrary(library.snapshot())
+        }
         watchInsets()
         showControlsHint()
     }
@@ -304,11 +350,73 @@ class MainActivity : NativeActivity() {
                     if (isFinishing) return
                     val requested = try { nativeConsumeOpenRequest() } catch (_: Throwable) { false }
                     if (requested) launchModelPicker()
+                    pollLibrary()
                     handler.postDelayed(this, 250)
                 }
             },
             2000,
         )
+    }
+
+    // The Library's requests: a rescan each time it opens, "Add folder...", a folder's cross,
+    // and a pick of the user's own model (copied, then opened).
+    private fun pollLibrary() {
+        val showing = try { nativeBrowserShowing() } catch (_: Throwable) { false }
+        if (showing && !libraryShown) rescanLibrary()
+        libraryShown = showing
+        val add = try { nativeConsumeAddFolder() } catch (_: Throwable) { false }
+        if (add) launchFolderPicker()
+        val remove = try { nativeConsumeRemoveFolder() } catch (_: Throwable) { -1 }
+        if (remove >= 0) {
+            libraryWorker.execute {
+                library.removeFolder(remove)
+                pushLibrary(library.snapshot())
+            }
+        }
+        val doc = try { nativeConsumeDocumentRequest() } catch (_: Throwable) { null }
+        if (doc != null) openLibraryDocument(String(doc, Charsets.UTF_8))
+    }
+
+    private fun rescanLibrary() {
+        libraryWorker.execute { pushLibrary(library.scan()) }
+    }
+
+    private fun pushLibrary(json: String) {
+        try {
+            nativeSetLibrary(json.toByteArray(Charsets.UTF_8))
+        } catch (t: Throwable) {
+            android.util.Log.w("model_viewer", "library: snapshot not handed over", t)
+        }
+    }
+
+    private fun launchFolderPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQUEST_ADD_FOLDER)
+        } catch (t: Throwable) {
+            android.util.Log.e("model_viewer", "folder picker launch failed", t)
+        }
+    }
+
+    // A pick from the Library that is not a bundled sample: copy it into the cache if it is
+    // not there (with a .gltf's own files), then open the copy.
+    private fun openLibraryDocument(entry: String) {
+        libraryWorker.execute {
+            val doc = library.findDoc(entry)
+            val file = doc?.let { library.ensureCopy(it) }
+            if (doc == null || file == null) {
+                runOnUiThread {
+                    Toast.makeText(this, "Could not open this model", Toast.LENGTH_SHORT).show()
+                }
+                return@execute
+            }
+            android.util.Log.i("model_viewer", "library: opening ${file.path}")
+            nativeOpenModelDocument(
+                file.path.toByteArray(Charsets.UTF_8), doc.uri.toByteArray(Charsets.UTF_8), doc.size, doc.mtime,
+            )
+        }
     }
 
     private fun launchModelPicker() {
@@ -330,6 +438,25 @@ class MainActivity : NativeActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_ADD_FOLDER) {
+            val tree = data?.data
+            if (resultCode != RESULT_OK || tree == null) return
+            libraryWorker.execute {
+                val index = library.addFolder(tree)
+                if (index < 0) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this, "This folder could not be added (${LibraryStore.MAX_FOLDERS} at most)",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    return@execute
+                }
+                pushLibrary(library.scan())
+                try { nativeShowFolder(index) } catch (_: Throwable) {}
+            }
+            return
+        }
         if (requestCode != REQUEST_PICK_MODEL || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         // Copy to app-private storage off the UI thread (the glTF loader needs
@@ -379,6 +506,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        libraryWorker.shutdown()
         try {
             (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
                 .unregisterDisplayListener(displayListener)
