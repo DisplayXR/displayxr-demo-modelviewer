@@ -17,6 +17,10 @@ namespace {
 
 int appendDecoded(const unsigned char* bytes, int size, ModelData& out) {
     int w = 0, h = 0, comp = 0;
+    // A background load's cancel and texture budget (model_loader.h): refused before decoding.
+    if (model_loader_should_stop() ||
+        (stbi_info_from_memory(bytes, size, &w, &h, &comp) && !model_loader_charge_texture(w, h)))
+        return -1;
     unsigned char* data = stbi_load_from_memory(bytes, size, &w, &h, &comp, 4);  // force RGBA
     if (!data) return -1;
     ModelTexture t;

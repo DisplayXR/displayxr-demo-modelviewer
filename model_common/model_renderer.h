@@ -23,6 +23,7 @@
 #include <string>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 #include "model_vulkan_utils.h"
 #include "model_loader.h"
@@ -65,8 +66,43 @@ struct ModelRenderer {
     // tablet over the frame budget; the knob still wins.
     void setDefaultMsaa(uint32_t n) { defaultMsaa_ = n; }
 
+    // Load synchronously: prepareModel() + adoptModel() in one call, on the render
+    // thread. An .hdr goes to setEnvironment(). Kept for the MCP tool, deterministic
+    // runs and tests; the legs load through ModelLoadQueue (model_load_queue.h).
     bool loadModel(const char* gltfPath);
     bool loadDebugModel();
+
+    // ── Loading in two halves (model_load_queue.h) ───────────────────────────
+    // 1. prepareModel(), ANY thread: read, parse, decode the textures and do every
+    //    CPU derivation finalize needs (surface statistics, the animated framing
+    //    box, the backdrop tint, the ray-cast BVH), into a ModelPrepared that
+    //    touches no Vulkan object. `config` is prepareConfig() of the renderer
+    //    that will adopt it, taken on the render thread. Null on failure. `control`
+    //    (optional): cancel + decoded-texture budget (model_loader.h).
+    // 2. beginAdopt() + adoptStep(), render thread, outside beginFrame/endFrame:
+    //    upload into new GPU objects while the old model keeps rendering, at most
+    //    `byteBudget` bytes a call (a texture is never split), then swap the new
+    //    model in at once. adoptStep: 1 = the new model is on screen, 0 = call again
+    //    (next frame), -1 = failed (the old model is untouched). abortAdopt() drops
+    //    an adoption in progress; cleanup() does too.
+    struct PrepareConfig {
+        bool backdropModelTint = true;
+        int  backdropMode = 0;
+        float backdropRestDepthVH = 1.08f, backdropContrast = 0.05f;
+    };
+    PrepareConfig prepareConfig() const;
+    static std::unique_ptr<struct ModelPrepared> prepareModel(const char* path, const PrepareConfig& config,
+                                                              struct ModelLoadControl* control = nullptr);
+    bool beginAdopt(std::unique_ptr<struct ModelPrepared> prepared);
+    int  adoptStep(uint64_t byteBudget);
+    void abortAdopt();
+    bool adopting() const { return adopt_ != nullptr; }
+    // The next adopted model takes its backdrop tint at once instead of easing to it
+    // from the one on screen (an offscreen renderer that captures right away).
+    void setBackdropEase(bool ease) { backdropEase_ = ease; }
+    // For a second, offscreen renderer that must render like this one (ThumbnailBackfill).
+    uint32_t defaultMsaa() const { return defaultMsaa_; }
+    VkInstance vkInstance() const { return instance_; }
     bool hasModel() const;
     const std::string& modelPath() const;
     uint32_t primitiveCount() const;
@@ -576,6 +612,13 @@ private:
     // slots (base colour, emissive, and the KHR_materials_* colour textures);
     // alpha is never decoded, on either format.
     ModelImage uploadTexture(const struct ModelTexture& tex, bool srgb = false);
+    // uploadTexture in three parts, so a large texture can go up over several frames:
+    // the image (all mips, view), then rows [row0, row0 + rows) of mip 0 into one or
+    // two images (the sRGB and the linear role share the bytes), then the mip chain.
+    ModelImage createTextureImage(uint32_t w, uint32_t h, bool srgb);
+    bool uploadTextureRows(ModelImage* const* imgs, int count, const struct ModelTexture& tex,
+                           uint32_t row0, uint32_t rows);
+    bool finishTexture(ModelImage& img);
 // Set 1 is one combined-image-sampler per material texture slot: the five core
     // glTF maps plus the texture-driven variants of the KHR_materials_* factors.
     // Passed as an array rather than 13 positional parameters — the order is the
@@ -603,6 +646,16 @@ private:
 
     VkDescriptorSet makeMaterialSet(const VkImageView views[MTEX_COUNT]);
     bool finalizeModel(struct ModelData& md);   // upload geometry+textures, build material sets
+    // The CPU half of finalize, on a staging renderer that is never init()ed: fills the
+    // model members from `md` and derives everything that needs no GPU.
+    void prepareCpu(struct ModelData& md);
+    // The swap at the end of an adoption: the staged CPU members and the uploaded GPU
+    // objects become the model on screen.
+    bool commitAdopt();
+    struct AdoptState;
+    std::shared_ptr<AdoptState> adopt_;  // shared_ptr: AdoptState is complete only in the .cpp
+    bool backdropEase_ = true;
+    void beginBackdropEase(const float target[3]);
     // Override the load-time (bind-pose) AABB with one measured from the active
     // animation: sample the clip, skin the verts on the CPU, union the box. The
     // bind pose lives in mesh space, which a re-orienting skeleton (e.g. a Z-up
@@ -1103,4 +1156,14 @@ private:
     // matrices (jointMatsCpu_, empty = the identity bind pose).
     ModelRaycaster     raycaster_;
     std::vector<float> jointMatsCpu_;
+};
+
+// A model read and prepared off the render thread (ModelRenderer::prepareModel), waiting
+// for adoptModel's upload. Plain CPU memory only: it may be freed on any thread.
+struct ModelPrepared {
+    std::string path;
+    std::unique_ptr<ModelRenderer> cpu;  // a staging renderer: its model members, never init()ed
+    ModelData md;                        // vertices, indices and textures still to upload
+    // Bytes the upload will move (vertices + indices + decoded textures).
+    uint64_t uploadBytes() const;
 };

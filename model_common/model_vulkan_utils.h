@@ -50,6 +50,17 @@ ModelImage modelCreateImage2D(VkDevice device,
 // Destroy an image, its view, and free memory.
 void modelDestroyImage(VkDevice device, ModelImage& img);
 
+// Upload `size` bytes of CPU data to `dst` at `dstOffset` via a staging buffer
+// (submits and waits). A large buffer goes up in pieces, one per call.
+bool modelUploadBufferRange(VkDevice device,
+                    VkPhysicalDevice physDevice,
+                    VkQueue queue,
+                    VkCommandPool cmdPool,
+                    ModelBuffer& dst,
+                    VkDeviceSize dstOffset,
+                    const void* data,
+                    VkDeviceSize size);
+
 // Upload CPU data to a device-local buffer via a staging buffer.
 bool modelUploadBuffer(VkDevice device,
                     VkPhysicalDevice physDevice,

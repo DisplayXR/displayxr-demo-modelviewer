@@ -161,6 +161,19 @@ bool modelUploadBuffer(VkDevice device,
                     const void* data,
                     VkDeviceSize size)
 {
+    return modelUploadBufferRange(device, physDevice, queue, cmdPool, dst, 0, data, size);
+}
+
+bool modelUploadBufferRange(VkDevice device,
+                    VkPhysicalDevice physDevice,
+                    VkQueue queue,
+                    VkCommandPool cmdPool,
+                    ModelBuffer& dst,
+                    VkDeviceSize dstOffset,
+                    const void* data,
+                    VkDeviceSize size)
+{
+    if (size == 0) return true;
     // Create staging buffer
     ModelBuffer staging = modelCreateBuffer(device, physDevice, size,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -186,6 +199,7 @@ bool modelUploadBuffer(VkDevice device,
     vkBeginCommandBuffer(cmd, &bi);
 
     VkBufferCopy region = {};
+    region.dstOffset = dstOffset;
     region.size = size;
     vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
 

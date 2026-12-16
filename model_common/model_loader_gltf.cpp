@@ -44,6 +44,14 @@ bool LoadImageStb(tinygltf::Image* image, const int /*imageIdx*/, std::string* e
                   std::string* /*warn*/, int /*reqW*/, int /*reqH*/,
                   const unsigned char* bytes, int size, void* /*user*/) {
     int w = 0, h = 0, comp = 0;
+    // A background load (model_load_queue.h): stop at a cancel, and refuse a texture that
+    // would pass the decoded-memory budget before decoding it. Failing here fails the
+    // whole parse, which is the earliest tinygltf lets a load stop.
+    if (model_loader_should_stop() ||
+        (stbi_info_from_memory(bytes, size, &w, &h, &comp) && !model_loader_charge_texture(w, h))) {
+        if (err) *err = "load stopped";
+        return false;
+    }
     unsigned char* data = stbi_load_from_memory(bytes, size, &w, &h, &comp, 4);  // force RGBA
     if (!data) {
         if (err) *err = std::string("stbi_load_from_memory failed: ") +

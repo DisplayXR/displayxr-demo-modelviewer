@@ -43,9 +43,50 @@ ModelFormat formatFromPath(const std::string& path) {
     return ModelFormat::Unknown;
 }
 
+thread_local ModelLoadControl* t_control = nullptr;
+
+bool loadByFormat(const char* path, ModelData& out);
+
 }  // namespace
 
+ModelLoadControlScope::ModelLoadControlScope(ModelLoadControl* c) : prev_(t_control) { t_control = c; }
+ModelLoadControlScope::~ModelLoadControlScope() { t_control = prev_; }
+
+bool model_loader_should_stop() {
+    const ModelLoadControl* c = t_control;
+    if (!c) return false;
+    return c->overBudget || (c->cancel && c->cancel->load(std::memory_order_relaxed));
+}
+
+bool model_loader_charge_texture(int w, int h) {
+    ModelLoadControl* c = t_control;
+    if (!c) return true;
+    if (c->cancel && c->cancel->load(std::memory_order_relaxed)) return false;
+    if (w <= 0 || h <= 0) return true;  // stb fails it by itself
+    const uint64_t bytes = (uint64_t)w * (uint64_t)h * 4u;
+    if (c->maxDecodedBytes > 0 && c->decodedBytes + bytes > c->maxDecodedBytes) {
+        if (!c->overBudget)
+            MV_ERR("[model_loader] textures would take more than %llu MB decoded; not loaded\n",
+                   (unsigned long long)(c->maxDecodedBytes >> 20));
+        c->overBudget = true;
+        return false;
+    }
+    c->decodedBytes += bytes;
+    return true;
+}
+
 bool model_loader_load(const char* path, ModelData& out) {
+    const bool ok = loadByFormat(path, out);
+    if (model_loader_should_stop()) {
+        out = ModelData{};  // a cancelled or refused load hands back nothing
+        return false;
+    }
+    return ok;
+}
+
+namespace {
+
+bool loadByFormat(const char* path, ModelData& out) {
     if (!path) return false;
     switch (formatFromPath(path)) {
         case ModelFormat::Gltf:
@@ -72,6 +113,8 @@ bool model_loader_load(const char* path, ModelData& out) {
             return false;
     }
 }
+
+}  // namespace
 
 // ── Path helpers ──────────────────────────────────────────────────────────
 // model_validate_file gates the file-open dialogs and drag-drop. It lists only

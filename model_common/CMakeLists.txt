@@ -177,6 +177,7 @@ add_custom_command(
 add_library(model_renderer STATIC
     model_renderer.h
     model_renderer.cpp
+    model_load_queue.cpp       # models load in the background (worker parse + per-frame upload)
     model_raycast.h
     model_raycast.cpp          # CPU ray cast (per-cluster BVH) for the depth-aware cursor
     model_loader.h

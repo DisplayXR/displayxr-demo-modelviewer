@@ -1213,12 +1213,27 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
 }
 
 ModelImage ModelRenderer::uploadTexture(const ModelTexture& tex, bool srgb) {
+    if (tex.width <= 0 || tex.height <= 0 || tex.rgba.empty()) return ModelImage{};
+    ModelImage img = createTextureImage((uint32_t)tex.width, (uint32_t)tex.height, srgb);
+    if (img.image == VK_NULL_HANDLE) return img;
+    ModelImage* one[1] = {&img};
+    if (!uploadTextureRows(one, 1, tex, 0, (uint32_t)tex.height) || !finishTexture(img)) {
+        modelDestroyImage(device_, img);
+        return ModelImage{};
+    }
+    return img;
+}
+
+static uint32_t textureMipCount(uint32_t w, uint32_t h) {
+    return (uint32_t)std::floor(std::log2((float)std::max(w, h))) + 1u;
+}
+
+ModelImage ModelRenderer::createTextureImage(uint32_t w, uint32_t h, bool srgb) {
     ModelImage img;
-    if (tex.width <= 0 || tex.height <= 0 || tex.rgba.empty()) return img;
-    img.width = tex.width;
-    img.height = tex.height;
-    const uint32_t w = (uint32_t)tex.width, h = (uint32_t)tex.height;
-    const uint32_t mips = (uint32_t)std::floor(std::log2((float)std::max(w, h))) + 1u;
+    if (w == 0 || h == 0) return img;
+    img.width = w;
+    img.height = h;
+    const uint32_t mips = textureMipCount(w, h);
 
     VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1254,14 +1269,39 @@ ModelImage ModelRenderer::uploadTexture(const ModelTexture& tex, bool srgb) {
     vci.format = ici.format;
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
     vkCreateImageView(device_, &vci, nullptr, &img.view);
+    return img;
+}
 
-    // Staging upload of mip 0.
-    ModelBuffer staging = modelCreateBuffer(device_, physDevice_, tex.rgba.size(),
+namespace {
+void textureBarrier(VkCommandBuffer cmd, VkImage image, uint32_t mip, uint32_t count, VkImageLayout oldL,
+                    VkImageLayout newL, VkAccessFlags srcA, VkAccessFlags dstA, VkPipelineStageFlags srcS,
+                    VkPipelineStageFlags dstS) {
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.oldLayout = oldL; b.newLayout = newL;
+    b.srcAccessMask = srcA; b.dstAccessMask = dstA;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1};
+    vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+}  // namespace
+
+// Rows [row0, row0 + rows) of mip 0, from one staging copy into each image. The first
+// band (row0 == 0) moves mip 0 to TRANSFER_DST; mip 0 stays there until finishTexture.
+bool ModelRenderer::uploadTextureRows(ModelImage* const* imgs, int count, const ModelTexture& tex,
+                                      uint32_t row0, uint32_t rows) {
+    const uint32_t w = (uint32_t)tex.width, h = (uint32_t)tex.height;
+    if (count <= 0 || rows == 0 || row0 >= h) return true;
+    rows = std::min(rows, h - row0);
+    const VkDeviceSize rowBytes = (VkDeviceSize)w * 4u;
+    const VkDeviceSize bytes = rowBytes * rows;
+    ModelBuffer staging = modelCreateBuffer(device_, physDevice_, bytes,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (staging.buffer == VK_NULL_HANDLE) return false;
     void* mapped = nullptr;
-    vkMapMemory(device_, staging.memory, 0, tex.rgba.size(), 0, &mapped);
-    std::memcpy(mapped, tex.rgba.data(), tex.rgba.size());
+    vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped);
+    std::memcpy(mapped, tex.rgba.data() + rowBytes * row0, (size_t)bytes);
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBufferAllocateInfo cbai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -1270,35 +1310,48 @@ ModelImage ModelRenderer::uploadTexture(const ModelTexture& tex, bool srgb) {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
+    for (int i = 0; i < count; ++i) {
+        if (!imgs[i] || imgs[i]->image == VK_NULL_HANDLE) continue;
+        if (row0 == 0)  // mip 0 → TRANSFER_DST
+            textureBarrier(cmd, imgs[i]->image, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy region = {};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = {0, (int32_t)row0, 0};
+        region.imageExtent = {w, rows, 1};
+        vkCmdCopyBufferToImage(cmd, staging.buffer, imgs[i]->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
+    const bool ok = vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
+    vkQueueWaitIdle(queue_);
+    vkFreeCommandBuffers(device_, cmdPool_, 1, &cmd);
+    modelDestroyBuffer(device_, staging);
+    return ok;
+}
 
-    auto barrier = [&](uint32_t mip, uint32_t count, VkImageLayout oldL, VkImageLayout newL,
-                       VkAccessFlags srcA, VkAccessFlags dstA, VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
-        VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.oldLayout = oldL; b.newLayout = newL;
-        b.srcAccessMask = srcA; b.dstAccessMask = dstA;
-        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = img.image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1};
-        vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
-    };
-
-    // mip 0 → TRANSFER_DST, copy.
-    barrier(0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkBufferImageCopy region = {};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {w, h, 1};
-    vkCmdCopyBufferToImage(cmd, staging.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-    // Generate mips by successive blits.
-    int32_t mw = (int32_t)w, mh = (int32_t)h;
+// The mip chain by successive blits from mip 0 (TRANSFER_DST), every level left
+// SHADER_READ_ONLY.
+bool ModelRenderer::finishTexture(ModelImage& img) {
+    if (img.image == VK_NULL_HANDLE) return false;
+    const uint32_t mips = textureMipCount(img.width, img.height);
+    VkCommandBufferAllocateInfo cbai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cbai.commandPool = cmdPool_; cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cbai.commandBufferCount = 1;
+    VkCommandBuffer cmd; vkAllocateCommandBuffers(device_, &cbai, &cmd);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    int32_t mw = (int32_t)img.width, mh = (int32_t)img.height;
     for (uint32_t i = 1; i < mips; ++i) {
         // src mip (i-1): TRANSFER_DST → TRANSFER_SRC
-        barrier(i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        textureBarrier(cmd, img.image, i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT);
         // dst mip (i): UNDEFINED → TRANSFER_DST
-        barrier(i, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        textureBarrier(cmd, img.image, i, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         int32_t nw = mw > 1 ? mw / 2 : 1, nh = mh > 1 ? mh / 2 : 1;
         VkImageBlit blit = {};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
@@ -1308,22 +1361,22 @@ ModelImage ModelRenderer::uploadTexture(const ModelTexture& tex, bool srgb) {
         vkCmdBlitImage(cmd, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
         // src mip (i-1) → SHADER_READ
-        barrier(i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        textureBarrier(cmd, img.image, i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         mw = nw; mh = nh;
     }
     // last mip → SHADER_READ
-    barrier(mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-
+    textureBarrier(cmd, img.image, mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
-    vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+    const bool ok = vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
     vkQueueWaitIdle(queue_);
     vkFreeCommandBuffers(device_, cmdPool_, 1, &cmd);
-    modelDestroyBuffer(device_, staging);
-    return img;
+    return ok;
 }
 
 bool ModelRenderer::createSamplerAndDefaults() {
@@ -2040,78 +2093,56 @@ VkDescriptorSet ModelRenderer::makeMaterialSet(const VkImageView views[MTEX_COUN
     return set;
 }
 
-bool ModelRenderer::finalizeModel(ModelData& md) {
-    cleanupModel();
+// ── Loading in two halves (model_load_queue.h) ──────────────────────────────
+//
+// prepareModel() runs anywhere: the file is parsed and every CPU derivation that
+// finalize used to do on the render thread is done into a STAGING renderer, a
+// ModelRenderer that is never init()ed and so owns no Vulkan object. Only its
+// model members are used (prepareCpu). The render thread then uploads the
+// staged vertices, indices and textures into new GPU objects while the old
+// model keeps rendering (adoptStep, a budget a call), and swaps everything in
+// at once (commitAdopt). loadModel() is the same two halves back to back.
 
+struct ModelRenderer::AdoptState {
+    std::unique_ptr<ModelPrepared> p;
+    bool buffersMade = false;
+    ModelBuffer vb, ib;
+    VkDeviceSize vbDone = 0, ibDone = 0;
+    std::vector<ModelImage> tex, texSrgb;
+    std::vector<uint8_t> needLinear, needSrgb, alphaOnly;
+    size_t nextTex = 0;
+    uint32_t texRows = 0;       // rows of md.textures[nextTex] uploaded so far
+    bool texMade = false;       // its images exist
+    int steps = 0;              // adoptStep calls so far
+    double worstStepMs = 0.0;   // the longest one (a frame the upload held up)
+};
+
+uint64_t ModelPrepared::uploadBytes() const {
+    uint64_t n = (uint64_t)md.vertices.size() * sizeof(ModelVertex) + (uint64_t)md.indices.size() * sizeof(uint32_t);
+    for (const ModelTexture& t : md.textures) n += t.rgba.size();
+    return n;
+}
+
+ModelRenderer::PrepareConfig ModelRenderer::prepareConfig() const {
+    PrepareConfig c;
+    c.backdropModelTint = backdropModelTint_;
+    c.backdropMode = (int)backdropMode_;
+    c.backdropRestDepthVH = backdropRestDepthVH_;
+    c.backdropContrast = backdropContrast_;
+    return c;
+}
+
+// finalize's CPU half, in the order finalize always did it.
+void ModelRenderer::prepareCpu(ModelData& md) {
     // Morph models need a CPU-writable vertex buffer (re-blended each frame);
-    // everything else keeps the device-local staged upload.
+    // keep the base verts for re-blending.
     hasMorph_ = !md.morphs.empty();
-    const VkDeviceSize vbSize = md.vertices.size() * sizeof(ModelVertex);
-    vertexBuffer_ = modelCreateBuffer(device_, physDevice_, vbSize,
-        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        hasMorph_ ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                  : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    indexBuffer_ = modelCreateBuffer(device_, physDevice_,
-        md.indices.size() * sizeof(uint32_t),
-        VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vertexBuffer_.buffer == VK_NULL_HANDLE || indexBuffer_.buffer == VK_NULL_HANDLE) return false;
-    if (hasMorph_) {
-        // Keep the base verts for re-blending; seed the buffer with them.
-        morphBase_ = md.vertices;
-        void* mapped = nullptr;
-        vkMapMemory(device_, vertexBuffer_.memory, 0, vbSize, 0, &mapped);
-        std::memcpy(mapped, md.vertices.data(), (size_t)vbSize);
-        vkUnmapMemory(device_, vertexBuffer_.memory);
-    } else {
-        modelUploadBuffer(device_, physDevice_, queue_, cmdPool_, vertexBuffer_,
-                          md.vertices.data(), vertexBuffer_.size);
-    }
-    modelUploadBuffer(device_, physDevice_, queue_, cmdPool_, indexBuffer_,
-                      md.indices.data(), indexBuffer_.size);
-
-    // Upload textures (parallel to md.textures; empty entries stay null), once
-    // per role they are referenced in. glTF fixes the transfer function by the
-    // referencing SLOT, not by the image (spec 3.6.2: any colour-space data in
-    // the PNG/JPEG MUST be ignored), so the role decides the format:
-    //   sRGB   the RGB colour slots — base colour, emissive, sheen colour,
-    //          specular colour, multiscatter colour, coat colour
-    //   linear everything else
-    // The alpha-only slots (sheen roughness, specular, scatter strength) read a
-    // channel neither format decodes, so they reuse the sRGB image when their
-    // texture is also a colour slot's (the usual packing for those three
-    // extensions) instead of forcing a second, UNORM upload of it.
-    const size_t nTex = md.textures.size();
-    std::vector<uint8_t> needLinear(nTex, 0), needSrgb(nTex, 0), alphaOnly(nTex, 0);
-    auto mark = [&](std::vector<uint8_t>& v, int idx) {
-        if (idx >= 0 && (size_t)idx < nTex) v[(size_t)idx] = 1;
-    };
-    for (const ModelMaterial& m : md.materials) {
-        for (int idx : {m.baseColorTex, m.emissiveTex, m.sheenColorTex,
-                        m.specularColorTex, m.multiscatterColorTex, m.coatColorTex})
-            mark(needSrgb, idx);
-        for (int idx : {m.metallicRoughnessTex, m.normalTex, m.occlusionTex,
-                        m.clearcoatTex, m.clearcoatRoughnessTex, m.transmissionTex,
-                        m.thicknessTex, m.coatAnisotropyTex, m.diffuseRoughnessTex,
-                        m.fuzzTex, m.coatNormalTex})
-            mark(needLinear, idx);
-        for (int idx : {m.sheenRoughnessTex, m.specularTex, m.scatterStrengthTex})
-            mark(alphaOnly, idx);
-    }
-    modelTextures_.resize(nTex);
-    modelTexturesSrgb_.resize(nTex);
-    for (size_t i = 0; i < nTex; ++i) {
-        if (md.textures[i].rgba.empty()) continue;
-        if (needSrgb[i]) modelTexturesSrgb_[i] = uploadTexture(md.textures[i], /*srgb=*/true);
-        if (needLinear[i] || (alphaOnly[i] && !needSrgb[i]))
-            modelTextures_[i] = uploadTexture(md.textures[i], /*srgb=*/false);
-    }
+    if (hasMorph_) morphBase_ = md.vertices;
 
     materials_ = std::move(md.materials);
     hasTransmissive_ = false;
     for (const ModelMaterial& m : materials_)
         if (m.transmissionFactor > 0.0f) { hasTransmissive_ = true; break; }
-    if (!uploadMaterialExtensions(materials_)) return false;
     matNoShadow_.assign(materials_.size(), 0);
     for (size_t i = 0; i < materials_.size(); ++i) matNoShadow_[i] = materials_[i].transmissionFactor > 0.0f;
     primitives_ = std::move(md.primitives);
@@ -2128,12 +2159,303 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     animTime_ = 0.0f;
     paused_ = false;
 
-    // ── Skinning: joint-matrix SSBO (set = 3) ────────────────────────────────
-    // Sized to all skins' joints concatenated; ≥1 matrix so static models still
-    // bind a valid set 3. Host-visible: updateAnimation memcpy's it each frame.
-    // Initialized to identity — the static fast-path then leaves it untouched.
+    // Skinning: the joint-matrix SSBO is sized to all skins' joints concatenated
+    // (>= 1 matrix so static models still bind a valid set 3); made at commit.
     skins_ = std::move(md.skins);
     jointCount_ = md.totalJoints > 0 ? md.totalJoints : 1;
+
+    std::memcpy(bboxMin_, md.bboxMin, sizeof(bboxMin_));
+    std::memcpy(bboxMax_, md.bboxMax, sizeof(bboxMax_));
+    hasBBox_ = md.hasBBox;
+    numPrimitives_ = md.primitiveCount;
+
+    // For animated models, replace the bind-pose AABB with the swept animated
+    // bounds (correct height/center for the auto-fit). Needs primitives_/nodes_/
+    // animations_/skins_ (set above) plus the still-intact CPU verts + indices.
+    // Surface stats FIRST: they need only the bind placement, and the clip
+    // sweep below measures the turn radius about their pivot.
+    // A background load can be cancelled between the steps (model_loader.h).
+    if (model_loader_should_stop()) return;
+    computeSurfaceStats(md.vertices, md.indices);
+    if (model_loader_should_stop()) return;
+    recomputeAnimatedBounds(md.vertices, md.indices);
+    computeBackdropPalette(md.vertices, md.indices, md.textures);
+    if (model_loader_should_stop()) return;
+
+    // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
+    // geometry, bind-pose transforms.
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        raycaster_.build(md.vertices, md.indices, primitives_);
+        jointMatsCpu_.clear();
+        raycaster_.updateTransforms(primitives_, nullptr, 0);
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        MV_LOG("ModelRenderer: ray-cast BVH %u triangles in %u clusters, built in %.1f ms\n",
+               raycaster_.triangleCount(), raycaster_.clusterCount(), ms);
+    }
+
+    unsupportedExtensions_ = md.unsupportedExtensions;
+    sceneLights_ = md.lights;
+    sceneCameras_ = md.cameras;
+    // Shadow far plane: the farthest model corner from any light.
+    {
+        float mn[3], mx[3];
+        shadowFar_ = 10.0f;
+        if (!sceneLights_.empty() && getSceneBBox(mn, mx)) {
+            float far2 = 0.0f;
+            for (const ModelLight& L : sceneLights_)
+                for (int c = 0; c < 8; ++c) {
+                    float d2 = 0.0f;
+                    for (int a = 0; a < 3; ++a) {
+                        float v = ((c >> a) & 1 ? mx[a] : mn[a]) - L.position[a];
+                        d2 += v * v;
+                    }
+                    far2 = std::max(far2, d2);
+                }
+            shadowFar_ = std::max(1.0f, std::sqrt(far2) * 1.05f);
+        }
+    }
+}
+
+std::unique_ptr<ModelPrepared> ModelRenderer::prepareModel(const char* path, const PrepareConfig& config,
+                                                           ModelLoadControl* control) {
+    if (!path) return nullptr;
+    ModelLoadControlScope scope(control);
+    auto p = std::make_unique<ModelPrepared>();
+    p->path = path;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!model_loader_load(path, p->md)) return nullptr;
+    const auto t1 = std::chrono::steady_clock::now();
+    p->cpu = std::make_unique<ModelRenderer>();
+    ModelRenderer& c = *p->cpu;
+    c.backdropModelTint_ = config.backdropModelTint;
+    c.backdropMode_ = (BackdropMode)config.backdropMode;
+    c.backdropRestDepthVH_ = config.backdropRestDepthVH;
+    c.backdropContrast_ = config.backdropContrast;
+    c.prepareCpu(p->md);
+    if (model_loader_should_stop()) return nullptr;
+    const auto t2 = std::chrono::steady_clock::now();
+    MV_LOG("ModelRenderer: prepared %s off the render thread (parse %.0f ms, derive %.0f ms, %.1f MB to upload)\n",
+           path, std::chrono::duration<double, std::milli>(t1 - t0).count(),
+           std::chrono::duration<double, std::milli>(t2 - t1).count(), (double)p->uploadBytes() / (1024.0 * 1024.0));
+    return p;
+}
+
+bool ModelRenderer::beginAdopt(std::unique_ptr<ModelPrepared> prepared) {
+    abortAdopt();
+    if (!initialized_ || !prepared || !prepared->cpu) return false;
+    adopt_ = std::make_shared<AdoptState>();
+    AdoptState& a = *adopt_;
+    a.p = std::move(prepared);
+    // Each texture is uploaded once per role it is referenced in. glTF fixes the
+    // transfer function by the referencing SLOT, not by the image (spec 3.6.2: any
+    // colour-space data in the PNG/JPEG MUST be ignored), so the role decides the
+    // format:
+    //   sRGB   the RGB colour slots — base colour, emissive, sheen colour,
+    //          specular colour, multiscatter colour, coat colour
+    //   linear everything else
+    // The alpha-only slots (sheen roughness, specular, scatter strength) read a
+    // channel neither format decodes, so they reuse the sRGB image when their
+    // texture is also a colour slot's (the usual packing for those three
+    // extensions) instead of forcing a second, UNORM upload of it.
+    const size_t nTex = a.p->md.textures.size();
+    a.needLinear.assign(nTex, 0);
+    a.needSrgb.assign(nTex, 0);
+    a.alphaOnly.assign(nTex, 0);
+    auto mark = [&](std::vector<uint8_t>& v, int idx) {
+        if (idx >= 0 && (size_t)idx < nTex) v[(size_t)idx] = 1;
+    };
+    for (const ModelMaterial& m : a.p->cpu->materials_) {
+        for (int idx : {m.baseColorTex, m.emissiveTex, m.sheenColorTex,
+                        m.specularColorTex, m.multiscatterColorTex, m.coatColorTex})
+            mark(a.needSrgb, idx);
+        for (int idx : {m.metallicRoughnessTex, m.normalTex, m.occlusionTex,
+                        m.clearcoatTex, m.clearcoatRoughnessTex, m.transmissionTex,
+                        m.thicknessTex, m.coatAnisotropyTex, m.diffuseRoughnessTex,
+                        m.fuzzTex, m.coatNormalTex})
+            mark(a.needLinear, idx);
+        for (int idx : {m.sheenRoughnessTex, m.specularTex, m.scatterStrengthTex})
+            mark(a.alphaOnly, idx);
+    }
+    a.tex.resize(nTex);
+    a.texSrgb.resize(nTex);
+    return true;
+}
+
+void ModelRenderer::abortAdopt() {
+    if (!adopt_) return;
+    AdoptState& a = *adopt_;
+    if (device_ != VK_NULL_HANDLE) {
+        // Nothing renders from these yet; uploads wait for the queue themselves.
+        if (a.vb.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.vb);
+        if (a.ib.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.ib);
+        for (auto& t : a.tex) if (t.image != VK_NULL_HANDLE) modelDestroyImage(device_, t);
+        for (auto& t : a.texSrgb) if (t.image != VK_NULL_HANDLE) modelDestroyImage(device_, t);
+    }
+    adopt_.reset();
+}
+
+int ModelRenderer::adoptStep(uint64_t byteBudget) {
+    if (!adopt_) return -1;
+    if (!initialized_) { abortAdopt(); return -1; }
+    AdoptState& a = *adopt_;
+    ModelData& md = a.p->md;
+    const ModelRenderer& c = *a.p->cpu;
+    if (byteBudget == 0) byteBudget = 1;
+    uint64_t spent = 0;
+    const auto stepStart = std::chrono::steady_clock::now();
+    auto stepMs = [&]() {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepStart).count();
+    };
+
+    if (!a.buffersMade) {
+        const VkDeviceSize vbSize = md.vertices.size() * sizeof(ModelVertex);
+        const VkDeviceSize ibSize = md.indices.size() * sizeof(uint32_t);
+        a.vb = modelCreateBuffer(device_, physDevice_, vbSize,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            c.hasMorph_ ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                        : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        a.ib = modelCreateBuffer(device_, physDevice_, ibSize,
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (a.vb.buffer == VK_NULL_HANDLE || a.ib.buffer == VK_NULL_HANDLE) {
+            MV_LOG("ModelRenderer: could not allocate the new model's buffers; the old model stays\n");
+            abortAdopt();
+            return -1;
+        }
+        if (c.hasMorph_) {
+            // Host-visible: seed it whole (blendMorphs rewrites it per frame anyway).
+            void* mapped = nullptr;
+            vkMapMemory(device_, a.vb.memory, 0, vbSize, 0, &mapped);
+            std::memcpy(mapped, md.vertices.data(), (size_t)vbSize);
+            vkUnmapMemory(device_, a.vb.memory);
+            a.vbDone = vbSize;
+            spent += vbSize;
+        }
+        a.buffersMade = true;
+    }
+    // Vertices, then indices, in pieces of the budget.
+    auto pump = [&](ModelBuffer& dst, VkDeviceSize& done, const void* src) -> bool {
+        while (done < dst.size && spent < byteBudget) {
+            const VkDeviceSize n = std::min<VkDeviceSize>(dst.size - done, (VkDeviceSize)(byteBudget - spent));
+            if (!modelUploadBufferRange(device_, physDevice_, queue_, cmdPool_, dst, done,
+                                        static_cast<const uint8_t*>(src) + done, n))
+                return false;
+            done += n;
+            spent += n;
+        }
+        return true;
+    };
+    if (!pump(a.vb, a.vbDone, md.vertices.data()) || !pump(a.ib, a.ibDone, md.indices.data())) {
+        MV_LOG("ModelRenderer: the new model's upload failed; the old model stays\n");
+        abortAdopt();
+        return -1;
+    }
+    // Textures, in bands of rows within the budget; each is freed from CPU memory once
+    // it is on the GPU (the backdrop tint was sampled in prepareCpu, nothing reads the
+    // pixels again). A texture that fails to upload is left out, as uploadTexture did.
+    while (a.nextTex < md.textures.size() && spent < byteBudget && a.vbDone >= a.vb.size && a.ibDone >= a.ib.size) {
+        const size_t i = a.nextTex;
+        ModelTexture& t = md.textures[i];
+        const bool wantSrgb = a.needSrgb[i] != 0;
+        const bool wantLinear = a.needLinear[i] || (a.alphaOnly[i] && !a.needSrgb[i]);
+        if (t.rgba.empty() || t.width <= 0 || t.height <= 0 || (!wantSrgb && !wantLinear)) {
+            std::vector<uint8_t>().swap(t.rgba);
+            ++a.nextTex;
+            continue;
+        }
+        if (!a.texMade) {
+            if (wantSrgb) a.texSrgb[i] = createTextureImage((uint32_t)t.width, (uint32_t)t.height, true);
+            if (wantLinear) a.tex[i] = createTextureImage((uint32_t)t.width, (uint32_t)t.height, false);
+            a.texMade = true;
+            a.texRows = 0;
+        }
+        ModelImage* imgs[2] = {&a.texSrgb[i], &a.tex[i]};
+        const uint64_t rowBytes = (uint64_t)t.width * 4u;
+        const uint32_t rows = (uint32_t)std::max<uint64_t>(1, (byteBudget - spent) / rowBytes);
+        bool ok = uploadTextureRows(imgs, 2, t, a.texRows, rows);
+        const uint32_t did = std::min<uint32_t>(rows, (uint32_t)t.height - a.texRows);
+        a.texRows += did;
+        spent += rowBytes * did;
+        if (ok && a.texRows < (uint32_t)t.height) continue;
+        for (ModelImage* img : imgs)
+            if (img->image != VK_NULL_HANDLE && (!ok || !finishTexture(*img))) modelDestroyImage(device_, *img);
+        std::vector<uint8_t>().swap(t.rgba);
+        a.texMade = false;
+        ++a.nextTex;
+    }
+    ++a.steps;
+    a.worstStepMs = std::max(a.worstStepMs, stepMs());
+    if (a.vbDone < a.vb.size || a.ibDone < a.ib.size || a.nextTex < md.textures.size()) return 0;
+
+    const auto commitStart = std::chrono::steady_clock::now();
+    const bool ok = commitAdopt();
+    MV_LOG("ModelRenderer: uploaded in %d step(s), the longest %.0f ms; swap %.0f ms\n", a.steps, a.worstStepMs,
+           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - commitStart).count());
+    adopt_.reset();
+    return ok ? 1 : -1;
+}
+
+bool ModelRenderer::commitAdopt() {
+    AdoptState& a = *adopt_;
+    ModelRenderer& c = *a.p->cpu;
+    // Nothing in flight may still read the old model's buffers or sets.
+    waitAllInFlight();
+    vkQueueWaitIdle(queue_);
+    cleanupModel();
+
+    // The staged CPU half.
+    hasMorph_ = c.hasMorph_;
+    morphBase_ = std::move(c.morphBase_);
+    materials_ = std::move(c.materials_);
+    hasTransmissive_ = c.hasTransmissive_;
+    matNoShadow_ = std::move(c.matNoShadow_);
+    primitives_ = std::move(c.primitives_);
+    nodes_ = std::move(c.nodes_);
+    animations_ = std::move(c.animations_);
+    rootNodes_ = std::move(c.rootNodes_);
+    morphs_ = std::move(c.morphs_);
+    bindNodes_ = std::move(c.bindNodes_);
+    nodeWorld_ = std::move(c.nodeWorld_);
+    activeAnim_ = c.activeAnim_;
+    animTime_ = c.animTime_;
+    paused_ = c.paused_;
+    skins_ = std::move(c.skins_);
+    jointCount_ = c.jointCount_;
+    std::memcpy(bboxMin_, c.bboxMin_, sizeof(bboxMin_));
+    std::memcpy(bboxMax_, c.bboxMax_, sizeof(bboxMax_));
+    hasBBox_ = c.hasBBox_;
+    numPrimitives_ = c.numPrimitives_;
+    robustFrame_ = c.robustFrame_;
+    protoPts_ = std::move(c.protoPts_);
+    turnR99_ = c.turnR99_;
+    turnRMax_ = c.turnRMax_;
+    turnRValid_ = c.turnRValid_;
+    std::memcpy(anchorOffset_, c.anchorOffset_, sizeof(anchorOffset_));
+    anchorOffsetValid_ = c.anchorOffsetValid_;
+    raycaster_ = std::move(c.raycaster_);
+    jointMatsCpu_.clear();
+    unsupportedExtensions_ = std::move(c.unsupportedExtensions_);
+    sceneLights_ = std::move(c.sceneLights_);
+    sceneCameras_ = std::move(c.sceneCameras_);
+    shadowFar_ = c.shadowFar_;
+
+    // The uploaded GPU half.
+    vertexBuffer_ = a.vb;
+    indexBuffer_ = a.ib;
+    a.vb = ModelBuffer{};
+    a.ib = ModelBuffer{};
+    modelTextures_ = std::move(a.tex);
+    modelTexturesSrgb_ = std::move(a.texSrgb);
+    a.tex.clear();
+    a.texSrgb.clear();
+
+    if (!uploadMaterialExtensions(materials_)) return false;
+
+    // ── Skinning: joint-matrix SSBO (set = 3) ────────────────────────────────
+    // Host-visible: updateAnimation memcpy's it each frame. Initialized to
+    // identity — the static fast-path then leaves it untouched.
     jointBuffer_ = modelCreateBuffer(device_, physDevice_,
         (VkDeviceSize)jointCount_ * 16 * sizeof(float),
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -2167,33 +2489,6 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
         jw.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         jw.pBufferInfo = &jdbi;
         vkUpdateDescriptorSets(device_, 1, &jw, 0, nullptr);
-    }
-
-    std::memcpy(bboxMin_, md.bboxMin, sizeof(bboxMin_));
-    std::memcpy(bboxMax_, md.bboxMax, sizeof(bboxMax_));
-    hasBBox_ = md.hasBBox;
-    numPrimitives_ = md.primitiveCount;
-
-    // For animated models, replace the bind-pose AABB with the swept animated
-    // bounds (correct height/center for the auto-fit). Needs primitives_/nodes_/
-    // animations_/skins_ (set above) plus the still-intact CPU verts + indices.
-    // Surface stats FIRST: they need only the bind placement, and the clip
-    // sweep below measures the turn radius about their pivot.
-    computeSurfaceStats(md.vertices, md.indices);
-    recomputeAnimatedBounds(md.vertices, md.indices);
-    computeBackdropPalette(md.vertices, md.indices, md.textures);
-
-    // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
-    // geometry (before md's CPU arrays go out of scope), bind-pose transforms.
-    {
-        const auto t0 = std::chrono::steady_clock::now();
-        raycaster_.build(md.vertices, md.indices, primitives_);
-        jointMatsCpu_.clear();
-        raycaster_.updateTransforms(primitives_, nullptr, 0);
-        const double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t0).count();
-        MV_LOG("ModelRenderer: ray-cast BVH %u triangles in %u clusters, built in %.1f ms\n",
-               raycaster_.triangleCount(), raycaster_.clusterCount(), ms);
     }
 
     // Apply the rest-pose morph once so a model with nonzero default weights and
@@ -2258,8 +2553,38 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     dflt[MTEX_COAT_NORMAL] = flatNormalTex_.view;
     defaultMatSet_ = makeMaterialSet(dflt);
 
+    // The wall eases from what is on screen to the new model's tint.
+    beginBackdropEase(c.backdropLabTo_);
+
     modelLoaded_ = true;
+    loadedModelPath_ = a.p->path;
+    if (sceneLights_.size() > MV_MAX_SCENE_LIGHTS)
+        MV_LOG("ModelRenderer: %zu scene lights - drawing the first %d\n",
+               sceneLights_.size(), MV_MAX_SCENE_LIGHTS);
+    shadowsDirty_ = true;
+    // A file that carries lights is lit by them; leaving Scene on for a model
+    // without any would light it with nothing. A model with lights selects Scene,
+    // unless DXR_MODELVIEWER_LIGHTING pinned a mode (lightingPinned). Scene without
+    // lights still falls back to Sky.
+    if (!sceneLights_.empty() && !lightingPinned_) setLightingMode(LightingMode::Scene);
+    else if (lightingMode_ == LightingMode::Scene && sceneLights_.empty())
+        setLightingMode(LightingMode::Sky);
     return true;
+}
+
+bool ModelRenderer::finalizeModel(ModelData& md) {
+    if (!initialized_) return false;
+    auto p = std::make_unique<ModelPrepared>();
+    p->cpu = std::make_unique<ModelRenderer>();
+    const PrepareConfig cfg = prepareConfig();
+    p->cpu->backdropModelTint_ = cfg.backdropModelTint;
+    p->cpu->backdropMode_ = backdropMode_;
+    p->cpu->backdropRestDepthVH_ = cfg.backdropRestDepthVH;
+    p->cpu->backdropContrast_ = cfg.backdropContrast;
+    p->cpu->prepareCpu(md);
+    p->md = std::move(md);
+    if (!beginAdopt(std::move(p))) return false;
+    return adoptStep(UINT64_MAX) == 1;
 }
 
 // Every platform's file-open / drag-drop path funnels here, so this is also
@@ -2275,43 +2600,9 @@ bool ModelRenderer::loadModel(const char* gltfPath) {
                        [](unsigned char c) { return (char)std::tolower(c); });
         if (ext == ".hdr") return setEnvironment(gltfPath);
     }
-    ModelData md;
-    if (!model_loader_load(gltfPath, md)) return false;
-    if (!finalizeModel(md)) return false;
-    loadedModelPath_ = gltfPath;
-    unsupportedExtensions_ = md.unsupportedExtensions;
-    sceneLights_ = md.lights;
-    sceneCameras_ = md.cameras;
-    if (sceneLights_.size() > MV_MAX_SCENE_LIGHTS)
-        MV_LOG("ModelRenderer: %zu scene lights - drawing the first %d\n",
-               sceneLights_.size(), MV_MAX_SCENE_LIGHTS);
-    // A file that carries lights is lit by them; leaving Scene on for a model
-    // without any would light it with nothing.
-    // Shadow far plane: the farthest model corner from any light.
-    {
-        float mn[3], mx[3];
-        shadowFar_ = 10.0f;
-        if (!sceneLights_.empty() && getSceneBBox(mn, mx)) {
-            float far2 = 0.0f;
-            for (const ModelLight& L : sceneLights_)
-                for (int c = 0; c < 8; ++c) {
-                    float d2 = 0.0f;
-                    for (int a = 0; a < 3; ++a) {
-                        float v = ((c >> a) & 1 ? mx[a] : mn[a]) - L.position[a];
-                        d2 += v * v;
-                    }
-                    far2 = std::max(far2, d2);
-                }
-            shadowFar_ = std::max(1.0f, std::sqrt(far2) * 1.05f);
-        }
-    }
-    shadowsDirty_ = true;
-    // A model with lights selects Scene, unless DXR_MODELVIEWER_LIGHTING pinned
-    // a mode (lightingPinned). Scene without lights still falls back to Sky.
-    if (!sceneLights_.empty() && !lightingPinned_) setLightingMode(LightingMode::Scene);
-    else if (lightingMode_ == LightingMode::Scene && sceneLights_.empty())
-        setLightingMode(LightingMode::Sky);
-    return true;
+    std::unique_ptr<ModelPrepared> p = prepareModel(gltfPath, prepareConfig());
+    if (!p || !beginAdopt(std::move(p))) return false;
+    return adoptStep(UINT64_MAX) == 1;
 }
 
 std::string ModelRenderer::unsupportedExtensionsSummary(size_t maxNamed) const {
@@ -2771,18 +3062,30 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
         const float mean = (lab[0] + lab[1] + lab[2]) / 3.0f;
         for (int k = 0; k < 3; ++k) lab[k] = bdClamp(grey + hue * (lab[k] - mean), 0.18f, 0.32f);
     }
-    // Ease from whatever is on screen now (a model switch must not pop).
+    // Ease from whatever is on screen now (a model switch must not pop). A staging
+    // renderer (prepareCpu) only records the target here; commitAdopt eases the
+    // renderer on screen to it.
+    beginBackdropEase(lab);
+    MV_LOG("Backdrop: %s (%s) - model average L=%.2f C=%.3f -> tint sRGB %.2f %.2f %.2f (rest depth %.2f vH, grain %.0f%%)\n",
+           backdropMode_ == BackdropMode::Wall ? "wall" : "sky", backdropModelTint_ ? "model tint" : "neutral", modelL, modelC, lab[0], lab[1], lab[2],
+           backdropRestDepthVH_, backdropContrast_ * 100.0f);
+}
+
+void ModelRenderer::beginBackdropEase(const float target[3]) {
+    if (!backdropEase_) {
+        std::memcpy(backdropLabFrom_, target, sizeof(backdropLabFrom_));
+        std::memcpy(backdropLabTo_, target, sizeof(backdropLabTo_));
+        backdropEaseStartS_ = -1.0;  // settled: the tint at once
+        return;
+    }
     const double now = bdNowS();
     float cur[3];
     float e = 1.0f;
     if (backdropEaseStartS_ >= 0.0) e = bdClamp((float)((now - backdropEaseStartS_) / 0.4), 0.0f, 1.0f);
     for (int k = 0; k < 3; ++k) cur[k] = backdropLabFrom_[k] + (backdropLabTo_[k] - backdropLabFrom_[k]) * e;
     std::memcpy(backdropLabFrom_, cur, sizeof(cur));
-    std::memcpy(backdropLabTo_, lab, sizeof(lab));
+    std::memcpy(backdropLabTo_, target, sizeof(backdropLabTo_));
     backdropEaseStartS_ = now;
-    MV_LOG("Backdrop: %s (%s) - model average L=%.2f C=%.3f -> tint sRGB %.2f %.2f %.2f (rest depth %.2f vH, grain %.0f%%)\n",
-           backdropMode_ == BackdropMode::Wall ? "wall" : "sky", backdropModelTint_ ? "model tint" : "neutral", modelL, modelC, lab[0], lab[1], lab[2],
-           backdropRestDepthVH_, backdropContrast_ * 100.0f);
 }
 
 // Per-view wall parameters. The wall is the plane z = -d in the locate space
@@ -5146,6 +5449,7 @@ void ModelRenderer::cleanupModel() {
 void ModelRenderer::cleanup() {
     if (!initialized_ && cmdPool_ == VK_NULL_HANDLE) return;
     if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
+    abortAdopt();  // a half-uploaded model goes with the device
 
     cleanupModel();
 

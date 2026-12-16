@@ -21,6 +21,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -373,6 +374,38 @@ struct ModelData {
 // Parse a glTF 2.0 file (.glb or .gltf). Returns false on parse failure or if
 // no drawable geometry was found.
 bool model_loader_load(const char* gltfPath, ModelData& out);
+
+// ── Controls for a load off the render thread (model_load_queue.h) ─────────
+// The thread that calls model_loader_load may install a ModelLoadControl for the
+// duration of the call (ModelLoadControlScope). The backends then stop early
+// where their parser lets them: each texture decode checks `cancel` first (a
+// glTF's images are decoded through our callback, so a cancel stops the load
+// before the bulk of its work), FBX polls it through ufbx's progress callback,
+// and model_loader_load returns false once it is set. `maxDecodedBytes`
+// (0 = no limit) caps the RGBA bytes all decoded textures may take together: a
+// texture whose decoded size would pass it fails the load before it is decoded,
+// so a small file that expands hugely cannot take the device's memory.
+// The control is per thread: loads on other threads never see it.
+struct ModelLoadControl {
+    const std::atomic<bool>* cancel = nullptr;
+    uint64_t maxDecodedBytes = 0;
+    uint64_t decodedBytes = 0;   // counted by the backends
+    bool overBudget = false;     // set when a texture was refused for the limit
+};
+class ModelLoadControlScope {
+public:
+    explicit ModelLoadControlScope(ModelLoadControl* c);
+    ~ModelLoadControlScope();
+    ModelLoadControlScope(const ModelLoadControlScope&) = delete;
+    ModelLoadControlScope& operator=(const ModelLoadControlScope&) = delete;
+private:
+    ModelLoadControl* prev_;
+};
+// True when this thread's load was cancelled or went over its texture budget.
+bool model_loader_should_stop();
+// Before decoding a w x h texture to RGBA8: false (and the load should fail)
+// when it would pass this thread's budget, or the load was cancelled.
+bool model_loader_charge_texture(int w, int h);
 
 // ── Path helpers (replace the GS scene-loader's .ply/.spz equivalents) ────
 bool model_validate_file(const std::string& path);

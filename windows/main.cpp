@@ -55,6 +55,7 @@
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"    // its Samples / Recent / folders
+#include "model_load_queue.h"  // models load in the background
 #include "model_thumbnail.h"   // a user's model gets its 3D thumbnail on first open
 #include <shobjidl.h>          // IFileOpenDialog (the browser's "Add folder...")
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM
@@ -507,6 +508,13 @@ static std::mutex g_sceneMutex;
 // Cancel from whichever thread loaded the model (under g_sceneMutex); Tick on the render
 // thread, under g_sceneMutex too.
 static mvbrowser::ThumbnailOnOpen g_thumbs;
+
+// Models load in the background (model_load_queue.h): the model on screen stays, and
+// usable, until the new one is ready. Every call holds g_sceneMutex; Pump runs on the
+// render thread between frames. g_loadingShown is what the chrome reads (no lock).
+static modelviewer::ModelLoadQueue g_loads;
+static std::atomic<bool> g_loadingShown{false};
+static bool DeterministicCaptureRequested();
 
 // The folder this executable is in (the bundled samples sit beside it).
 static std::string ThumbExeDir() {
@@ -1320,7 +1328,7 @@ static std::string McpDispatchToolCall(const std::string& toolName,
                      McpJsonEscape(path) + "\"}";
         } else {
             std::lock_guard<std::mutex> lock(g_sceneMutex);
-            if (!g_modelRenderer.loadModel(path.c_str())) {
+            if (!g_loads.LoadNow(g_modelRenderer, path)) {  // the agent waits for it
                 ok = false;
                 result = "{\"error\":\"failed to load (corrupt or unsupported): " +
                          McpJsonEscape(path) + "\"}";
@@ -1775,14 +1783,20 @@ static void TryAutoLoadBundledScene(const std::string& overridePath = std::strin
     }
     LOG_INFO("Auto-loading scene: %s", path.c_str());
     std::lock_guard<std::mutex> lock(g_sceneMutex);
-    if (g_modelRenderer.loadModel(path.c_str())) {
-        g_loadedFileName = model_basename(path);
-        LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
-        ApplyAutoFitForLoadedScene_locked();
-        NoteModelLoaded(path);
-    } else {
-        LOG_WARN("Auto-load failed for %s", path.c_str());
-    }
+    // In the background (the render thread swaps it in); a deterministic capture
+    // run loads it here, at once, as before.
+    auto landed = [path](bool ok) {  // under g_sceneMutex
+        if (ok) {
+            g_loadedFileName = model_basename(path);
+            LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
+            ApplyAutoFitForLoadedScene_locked();
+            NoteModelLoaded(path);
+        } else {
+            LOG_WARN("Auto-load failed for %s", path.c_str());
+        }
+    };
+    if (DeterministicCaptureRequested()) landed(g_loads.LoadNow(g_modelRenderer, path));
+    else g_loads.Load(g_modelRenderer, path, [landed](const modelviewer::ModelLoadOutcome& o) { landed(o.ok); });
 }
 
 // Hand a picked path off to the render thread for scene load. Validates the
@@ -2590,6 +2604,10 @@ static mvbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
             v.toast = ChromeUtf8(text);
             v.toast_alpha = alpha;
         }
+        if (g_loadingShown.load()) {  // a load taking a while: say so where the toasts go
+            v.toast = "Loading...";
+            v.toast_alpha = 1.0f;
+        }
     }
     return v;
 }
@@ -3287,29 +3305,42 @@ static void RenderThreadFunc(
             if (!path.empty()) {
                 LOG_INFO("Loading model: %s", path.c_str());
                 std::lock_guard<std::mutex> lock(g_sceneMutex);
-                if (g_modelRenderer.loadModel(path.c_str())) {
-                    g_loadedFileName = model_basename(path);
-                    LOG_INFO("Scene loaded: %s (%s)", g_loadedFileName.c_str(),
-                        model_filesize_str(path).c_str());
-                    ApplyAutoFitForLoadedScene_locked();
-                    ToastF("Loaded  %s", g_loadedFileName.c_str());
-                    if (!loadFromUrl) mvbrowser::note_opened(path);  // the browser's Recent
-                    NoteModelLoaded(path, !loadFromUrl);
-                } else {
-                    LOG_ERROR("Failed to load scene: %s", path.c_str());
-                    // A file the USER picked still gets the modal box it
-                    // always got. A file a URL supplied gets a toast: this
-                    // runs on the render thread, so the box stops the scene,
-                    // and under the undock contract it would sit on a topmost
-                    // shaped window that whoever sent the link cannot dismiss.
-                    ToastF("Load failed - %s", model_basename(path).c_str());
-                    if (!loadFromUrl && !LaunchQuiet()) {
-                        MessageBoxA(hwnd,
-                            "Failed to load scene file.\nThe file may be corrupt or unsupported.",
-                            "Load Error", MB_OK | MB_ICONERROR);
+                // Read in the background; `landed` runs in g_loads.Pump below, on this
+                // thread under g_sceneMutex, once the model is on screen (or failed).
+                auto landed = [path, loadFromUrl, hwnd](bool ok) {
+                    if (ok) {
+                        g_loadedFileName = model_basename(path);
+                        LOG_INFO("Scene loaded: %s (%s)", g_loadedFileName.c_str(),
+                            model_filesize_str(path).c_str());
+                        ApplyAutoFitForLoadedScene_locked();
+                        ToastF("Loaded  %s", g_loadedFileName.c_str());
+                        if (!loadFromUrl) mvbrowser::note_opened(path);  // the browser's Recent
+                        NoteModelLoaded(path, !loadFromUrl);
+                    } else {
+                        LOG_ERROR("Failed to load scene: %s", path.c_str());
+                        // A file the USER picked still gets the modal box it
+                        // always got. A file a URL supplied gets a toast: this
+                        // runs on the render thread, so the box stops the scene,
+                        // and under the undock contract it would sit on a topmost
+                        // shaped window that whoever sent the link cannot dismiss.
+                        ToastF("Load failed - %s", model_basename(path).c_str());
+                        if (!loadFromUrl && !LaunchQuiet()) {
+                            MessageBoxA(hwnd,
+                                "Failed to load scene file.\nThe file may be corrupt or unsupported.",
+                                "Load Error", MB_OK | MB_ICONERROR);
+                        }
                     }
-                }
+                };
+                if (DeterministicCaptureRequested()) landed(g_loads.LoadNow(g_modelRenderer, path));
+                else g_loads.Load(g_modelRenderer, path, [landed](const modelviewer::ModelLoadOutcome& o) { landed(o.ok); });
             }
+        }
+        // A model loading in the background uploads a piece, or is swapped in (and its
+        // `landed` runs). Here, before this frame's scene is read.
+        {
+            std::lock_guard<std::mutex> lock(g_sceneMutex);
+            g_loads.Pump(g_modelRenderer);
+            g_loadingShown.store(g_loads.ShowLoading());
         }
 
         // Rendering mode requests (Ctrl+Shift+3/mode-button=cycle, Ctrl+Shift+2/1 and 2-8=absolute) through the
@@ -5562,6 +5593,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     g_running.store(false);
     LOG_INFO("Main thread: waiting for render thread...");
     renderThread.join();
+    // A load still being read is not waited for (model_load_queue.h).
+    bool loaderEnded = true;
+    {
+        std::lock_guard<std::mutex> lock(g_sceneMutex);
+        loaderEnded = g_loads.Shutdown(200);
+    }
     mvbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_modelRenderer.setOverlayDraw(nullptr);
     LOG_INFO("Main thread: render thread joined");
@@ -5614,6 +5651,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     LOG_INFO("Application shutdown complete");
     ShutdownLogging();
+    if (!loaderEnded) modelviewer::QuitWithoutWaiting(0);
 
     return 0;
 }
