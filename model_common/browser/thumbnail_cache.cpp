@@ -178,6 +178,23 @@ ThumbnailWriter::Write(const std::string &key, std::vector<uint8_t> rgba, uint32
 }
 
 bool
+ThumbnailWriter::WriteLater(const std::string &key, MakePixels make)
+{
+	if (dir_.empty() || key.empty() || !make) return false;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (stop_ || jobs_.size() >= kMaxQueued) return false;
+		if (std::find(failed_.begin(), failed_.end(), key) != failed_.end()) return false;
+		Job job;
+		job.key = key;
+		job.make = std::move(make);
+		jobs_.push_back(std::move(job));
+	}
+	wake_.notify_all();
+	return true;
+}
+
+bool
 ThumbnailWriter::TakeWritten()
 {
 	std::lock_guard<std::mutex> lock(mutex_);
@@ -196,7 +213,14 @@ ThumbnailWriter::Run()
 		Job job = std::move(jobs_.front());
 		jobs_.pop_front();
 		lock.unlock();
-		const bool ok = WriteOne(job);
+		bool ok = true;
+		if (job.make) {
+			ok = job.make(job.rgba, job.width, job.height) && job.width > 0 && job.height > 0 &&
+			     job.rgba.size() >= (size_t)job.width * job.height * 4;
+			job.make = nullptr;
+			if (!ok) LOG_INFO("thumbnail: nothing captured for %s (left as the plain icon)", job.key.c_str());
+		}
+		if (ok) ok = WriteOne(job);
 		lock.lock();
 		if (ok) {
 			written_ = true;

@@ -43,12 +43,13 @@ struct ModelRenderer;
 
 namespace mvbrowser {
 
-// Render the loaded model's view pair: out = (2 x side) x side RGBA8, rows top-down, the
-// left view in the left half, ungraded and opaque. Render thread, OUTSIDE a
-// beginFrame()/endFrame() bracket (it submits and waits). False: nothing to show, or the
-// GPU work failed; the renderer is put back as it was either way.
-bool RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, std::vector<uint8_t> &out,
-                         uint32_t &width, uint32_t &height);
+// Render the loaded model's views and read them back: `cap` (thumbnail_shot.h) as the GPU
+// wrote it. ComposeThumbnailPair then makes the view pair, (2 x side) x side RGBA8, the left
+// view in the left half, ungraded and opaque: that crop and resample is CPU work for the
+// writer's thread, not this one. Render thread, OUTSIDE a beginFrame()/endFrame() bracket
+// (it submits and waits). False: nothing to show, or the GPU work failed; the renderer is
+// put back as it was either way.
+bool RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, ThumbnailCapture &cap);
 
 // Whether thumbnails on open are on: off with DXR_MODELVIEWER_THUMBS=0 (Android: the
 // debug.dxr.mv.thumbs property, read by the leg) and in deterministic / capture runs

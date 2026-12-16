@@ -31,11 +31,25 @@ struct SavedState {
 	float time = 0.0f;
 };
 
+// A host-visible memory type for the readback that the CPU reads through its caches when
+// the device has one: reading the copy out of uncached memory costs the render thread
+// several frames on a mobile GPU.
+VkMemoryPropertyFlags
+ReadbackMemoryFlags(VkPhysicalDevice phys)
+{
+	VkPhysicalDeviceMemoryProperties mp;
+	vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+	const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+	for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+		if ((mp.memoryTypes[i].propertyFlags & cached) == cached) return cached;
+	}
+	return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
 } // namespace
 
 bool
-RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, std::vector<uint8_t> &out, uint32_t &width,
-                    uint32_t &height)
+RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, ThumbnailCapture &cap)
 {
 	if (!renderer.hasModel() || shot.viewPx == 0 || shot.side == 0) return false;
 	VkDevice dev = renderer.device();
@@ -90,8 +104,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, std::vec
 	                                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 	const VkDeviceSize bytes = (VkDeviceSize)2 * R * 2 * R * 4;
 	ModelBuffer readback =
-	    modelCreateBuffer(dev, phys, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-	                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	    modelCreateBuffer(dev, phys, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, ReadbackMemoryFlags(phys));
 	VkCommandPool pool = VK_NULL_HANDLE;
 	VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
 	pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -173,23 +186,17 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, std::vec
 	if (saved.animated) renderer.poseAnimation(saved.clip, saved.time);
 
 	if (ok) {
+		// Only a copy out here; the crop and resample are ComposeThumbnailPair's, elsewhere.
 		void *mapped = nullptr;
-		ok = vkMapMemory(dev, readback.memory, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped != nullptr;
+		ok = vkMapMemory(dev, readback.memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS && mapped != nullptr;
 		if (ok) {
+			VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+			range.memory = readback.memory;
+			range.size = VK_WHOLE_SIZE;
+			vkInvalidateMappedMemoryRanges(dev, 1, &range);  // a no-op for coherent memory
 			const uint8_t *px = static_cast<const uint8_t *>(mapped);
-			const size_t stride = (size_t)2 * R * 4;
-			const uint8_t *colour[2] = {px, px + (size_t)R * 4};
-			const uint8_t *mask[2] = {px + (size_t)R * stride, px + (size_t)R * stride + (size_t)R * 4};
-			ThumbnailCrop crop;
-			ok = ThumbnailCropBox(mask[0], mask[1], R, R, stride, shot.margin, crop);
-			if (ok) {
-				width = 2 * shot.side;
-				height = shot.side;
-				out.assign((size_t)width * height * 4, 0);
-				for (int v = 0; v < 2; ++v) {
-					ThumbnailResample(colour[v], stride, crop, out.data(), width, (uint32_t)v * shot.side, shot.side);
-				}
-			}
+			cap.viewPx = R;
+			cap.rgba.assign(px, px + bytes);
 			vkUnmapMemory(dev, readback.memory);
 		}
 	}
@@ -262,16 +269,17 @@ ThumbnailOnOpen::Tick(ModelRenderer &renderer)
 	}
 	if (!renderer.hasModel()) return;
 	const auto t0 = std::chrono::steady_clock::now();
-	std::vector<uint8_t> rgba;
-	uint32_t w = 0, h = 0;
-	if (!RenderThumbnailPair(renderer, shot_, rgba, w, h)) {
+	auto cap = std::make_shared<ThumbnailCapture>();
+	if (!RenderThumbnailPair(renderer, shot_, *cap)) {
 		LOG_INFO("thumbnail: nothing captured for %s (left as the plain icon)", path_.c_str());
 		return;
 	}
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-	LOG_INFO("thumbnail: captured %s (%ux%u) in %.0f ms; writing %s", path_.c_str(), w, h, ms,
-	         ThumbnailCacheFile(dir_, key_).c_str());
-	writer_->Write(key_, std::move(rgba), w, h);
+	LOG_INFO("thumbnail: captured %s in %.0f ms; writing %s", path_.c_str(), ms, ThumbnailCacheFile(dir_, key_).c_str());
+	const ThumbnailShot shot = shot_;
+	writer_->WriteLater(key_, [cap, shot](std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h) {
+		return ComposeThumbnailPair(*cap, shot, rgba, w, h);
+	});
 }
 
 bool

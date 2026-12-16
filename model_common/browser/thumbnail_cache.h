@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -58,6 +59,11 @@ public:
 	// Queue `rgba` (width x height, 8-bit RGBA, rows top-down, the view pair side by side)
 	// for `key`. False when the key failed before in this run or the queue is full.
 	bool Write(const std::string &key, std::vector<uint8_t> rgba, uint32_t width, uint32_t height);
+	// The same, the pixels made by `make` on the writer's thread first (the crop and resample
+	// of a capture, which would stall the render thread). `make` false: nothing to show,
+	// logged, and the key is not tried again in this run.
+	using MakePixels = std::function<bool(std::vector<uint8_t> &rgba, uint32_t &width, uint32_t &height)>;
+	bool WriteLater(const std::string &key, MakePixels make);
 	// True once after a picture landed since the last call (the browser lists again).
 	bool TakeWritten();
 	// The key failed in this run (Write refuses it).
@@ -68,6 +74,7 @@ private:
 		std::string key;
 		std::vector<uint8_t> rgba;
 		uint32_t width = 0, height = 0;
+		MakePixels make;  // set: makes rgba/width/height first, on the writer's thread
 	};
 	void Run();
 	bool WriteOne(const Job &job);

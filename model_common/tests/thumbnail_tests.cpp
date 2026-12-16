@@ -263,6 +263,70 @@ static void TestCrop()
 	CHECK(dst[0] == 0);  // the other half untouched
 }
 
+static void TestCompose()
+{
+	// A capture of two 40 px views: the left view red, the right view blue, each covering a
+	// block in its silhouette row. The pair keeps left on the left, right on the right.
+	const uint32_t R = 40;
+	mvbrowser::ThumbnailCapture cap;
+	cap.viewPx = R;
+	cap.rgba.assign((size_t)2 * R * 2 * R * 4, 0);
+	const size_t stride = (size_t)2 * R * 4;
+	for (uint32_t y = 0; y < R; ++y) {
+		for (uint32_t x = 0; x < 2 * R; ++x) {
+			uint8_t *p = &cap.rgba[y * stride + x * 4];
+			p[x < R ? 0 : 2] = 200;
+			p[3] = 255;
+		}
+	}
+	for (uint32_t y = 10; y < 30; ++y) {
+		for (uint32_t x = 10; x < 30; ++x) {
+			cap.rgba[(R + y) * stride + x * 4 + 3] = 255;
+			cap.rgba[(R + y) * stride + (R + x) * 4 + 3] = 255;
+		}
+	}
+	mvbrowser::ThumbnailShot shot;
+	shot.side = 16;
+	std::vector<uint8_t> out;
+	uint32_t w = 0, h = 0;
+	CHECK(mvbrowser::ComposeThumbnailPair(cap, shot, out, w, h));
+	CHECK(w == 32 && h == 16 && out.size() == (size_t)32 * 16 * 4);
+	CHECK(out[(8 * 32 + 4) * 4] == 200 && out[(8 * 32 + 4) * 4 + 2] == 0);        // left half: red
+	CHECK(out[(8 * 32 + 20) * 4 + 2] == 200 && out[(8 * 32 + 20) * 4] == 0);      // right half: blue
+	// No silhouette, or a capture too small for its size: nothing.
+	mvbrowser::ThumbnailCapture empty = cap;
+	for (uint32_t y = R; y < 2 * R; ++y) {
+		for (uint32_t x = 0; x < 2 * R; ++x) empty.rgba[y * stride + x * 4 + 3] = 0;
+	}
+	CHECK(!mvbrowser::ComposeThumbnailPair(empty, shot, out, w, h));
+	mvbrowser::ThumbnailCapture small;
+	small.viewPx = R;
+	small.rgba.assign(16, 0);
+	CHECK(!mvbrowser::ComposeThumbnailPair(small, shot, out, w, h));
+}
+
+static void TestWriteLater(const fs::path &dir)
+{
+	const fs::path cache = dir / "later";
+	const std::string key = mvbrowser::ThumbnailKey("/later.glb", 1, 1);
+	const std::string none = mvbrowser::ThumbnailKey("/none.glb", 1, 1);
+	mvbrowser::ThumbnailWriter w(cache.string());
+	CHECK(w.WriteLater(key, [](std::vector<uint8_t> &rgba, uint32_t &width, uint32_t &height) {
+		width = 8;
+		height = 4;
+		rgba.assign(8 * 4 * 4, 90);
+		return true;
+	}));
+	for (int i = 0; i < 200 && !w.TakeWritten(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	CHECK(fs::exists(mvbrowser::ThumbnailCacheFile(cache.string(), key)));
+	// Nothing to show: no file, and no second try in this run.
+	CHECK(w.WriteLater(none, [](std::vector<uint8_t> &, uint32_t &, uint32_t &) { return false; }));
+	for (int i = 0; i < 200 && !w.Failed(none); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	CHECK(w.Failed(none));
+	CHECK(!fs::exists(mvbrowser::ThumbnailCacheFile(cache.string(), none)));
+	CHECK(!w.WriteLater(none, [](std::vector<uint8_t> &, uint32_t &, uint32_t &) { return true; }));
+}
+
 static void Project(const float v[16], const float p[16], const float x[3], float ndc[3])
 {
 	float e[4], c[4];
@@ -317,6 +381,8 @@ int main()
 	TestWriter(dir);
 	TestGrade();
 	TestCrop();
+	TestCompose();
+	TestWriteLater(dir);
 	TestViews();
 	fs::remove_all(dir);
 	if (g_failures != 0) {
