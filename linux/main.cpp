@@ -177,6 +177,7 @@
 #include "clip_policy.h"
 #include "content_bounds.h"
 #include "content_mask.h"
+#include "model_load_queue.h"   // models load in the background
 
 // ============================================================================
 // Logging
@@ -1738,6 +1739,13 @@ static void TryAutoLoadBundledEnvironment() {
 }
 
 static void NoteModelLoaded(const std::string &path, bool userFile = true);  // below g_thumbs
+// Models load in the background (model_load_queue.h): the model on screen stays, and
+// usable, until the new one is ready. Pumped between frames.
+static modelviewer::ModelLoadQueue g_loads;
+// What to do once a load landed (on the render thread, after the swap): `ok` false =
+// it failed and the old model stays.
+using LoadLanded = std::function<void(bool ok)>;
+static void StartModelLoad(const std::string &path, LoadLanded landed);
 
 static void TryAutoLoadBundledScene() {
     std::string dir = ExeDir();
@@ -1746,14 +1754,13 @@ static void TryAutoLoadBundledScene() {
     if (!FileExists(path)) { LOG_INFO("No bundled model at %s (skipping)", path.c_str()); return; }
     if (!model_validate_file(path)) return;
     LOG_INFO("Auto-loading bundled model: %s", path.c_str());
-    if (g_modelRenderer.loadModel(path.c_str())) {
+    StartModelLoad(path, [path](bool ok) {
+        if (!ok) { LOG_WARN("Auto-load failed for %s", path.c_str()); return; }
         g_loadedFileName = model_basename(path);
         LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
         ApplyAutoFitForLoadedScene();
         NoteModelLoaded(path);
-    } else {
-        LOG_WARN("Auto-load failed for %s", path.c_str());
-    }
+    });
 }
 
 // ============================================================================
@@ -1806,6 +1813,20 @@ static float ToastAlpha() {
     const double left = g_toastUntilSec - ChromeNowSec();
     if (g_toastText.empty() || left <= 0.0) return 0.0f;
     return left >= 0.25 ? 1.0f : (float)(left / 0.25);
+}
+
+// Load `path` without stopping the frame loop; `landed` runs once it is on screen (or
+// failed), in the order a load always had. Deterministic capture runs load at once.
+static void StartModelLoad(const std::string &path, LoadLanded landed) {
+    const char* det = getenv("DXR_MODELVIEWER_DETERMINISTIC");
+    if (det && det[0] && det[0] != '0') {
+        const bool ok = g_loads.LoadNow(g_modelRenderer, path);
+        if (landed) landed(ok);
+        return;
+    }
+    g_loads.Load(g_modelRenderer, path, [landed](const modelviewer::ModelLoadOutcome &o) {
+        if (landed) landed(o.ok);
+    });
 }
 
 // The chrome's share of a window event while the Library page is hidden; true =
@@ -1910,15 +1931,19 @@ static void PollFilePicker() {
     }
     if (!model_validate_file(g_pickerBuf)) { LOG_WARN("file picker: unsupported file '%s'", g_pickerBuf.c_str()); return; }
     LOG_INFO("Loading model: %s", g_pickerBuf.c_str());
-    if (g_modelRenderer.loadModel(g_pickerBuf.c_str())) {
-        g_loadedFileName = model_basename(g_pickerBuf);
+    const std::string picked = g_pickerBuf;
+    StartModelLoad(picked, [picked](bool ok) {
+        if (!ok) {
+            LOG_WARN("file picker: load failed for %s", picked.c_str());
+            ShowToast("Could not open " + model_basename(picked));
+            return;
+        }
+        g_loadedFileName = model_basename(picked);
         ApplyAutoFitForLoadedScene();
         LOG_INFO("Loaded %s", g_loadedFileName.c_str());
-        mvbrowser::note_opened(g_pickerBuf);  // the browser's Recent
-        NoteModelLoaded(g_pickerBuf);
-    } else {
-        LOG_WARN("file picker: load failed for %s", g_pickerBuf.c_str());
-    }
+        mvbrowser::note_opened(picked);  // the browser's Recent
+        NoteModelLoaded(picked);
+    });
 }
 
 // ============================================================================
@@ -2173,14 +2198,13 @@ static void PollSrcFetch() {
         name.swap(g_srcFetchName);
     }
     LOG_INFO("Loading model: %s", path.c_str());
-    if (g_modelRenderer.loadModel(path.c_str())) {
+    StartModelLoad(path, [path, name](bool ok) {
+        if (!ok) { LOG_ERROR("--src: load failed for %s", path.c_str()); return; }
         g_loadedFileName = name.empty() ? model_basename(path) : name;
         ApplyAutoFitForLoadedScene();
         LOG_INFO("Downloaded %s — loaded", g_loadedFileName.c_str());
         NoteModelLoaded(path, /*userFile=*/false);
-    } else {
-        LOG_ERROR("--src: load failed for %s", path.c_str());
-    }
+    });
 }
 
 // ============================================================================
@@ -2823,6 +2847,10 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
     }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
+    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
+        v.toast = "Loading...";
+        v.toast_alpha = 1.0f;
+    }
     return v;
 }
 
@@ -3098,23 +3126,31 @@ int main(int argc, char** argv) {
 
     // A model path on the command line replaces the bundled sample (Windows
     // parity: `model_viewer_handle_vk_win <path.glb>`).
+    bool cliLoadStarted = false;
     if (!cliModelPath.empty()) {
         if (!model_validate_file(cliModelPath)) {
             LOG_ERROR("Unsupported model file: %s", cliModelPath.c_str());
-        } else if (g_modelRenderer.loadModel(cliModelPath.c_str())) {
-            g_loadedFileName = model_basename(cliModelPath);
-            LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(),
-                     model_filesize_str(cliModelPath).c_str());
-            ApplyAutoFitForLoadedScene();
-            NoteModelLoaded(cliModelPath);
         } else {
-            LOG_ERROR("Failed to load %s", cliModelPath.c_str());
+            cliLoadStarted = true;
+            const std::string cli = cliModelPath;
+            StartModelLoad(cli, [cli](bool ok) {
+                if (!ok) {
+                    LOG_ERROR("Failed to load %s", cli.c_str());
+                    // The window would stay empty: fall back to the bundled sample.
+                    if (!g_modelRenderer.hasModel()) TryAutoLoadBundledScene();
+                    return;
+                }
+                g_loadedFileName = model_basename(cli);
+                LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(cli).c_str());
+                ApplyAutoFitForLoadedScene();
+                NoteModelLoaded(cli);
+            });
         }
     }
     if (!g_launchSrcUrl.empty()) {
         LOG_INFO("Bundled auto-load skipped: the launch named its own asset (--src URL)");
         StartSrcFetch(g_launchSrcUrl, g_launchFromProtocol, g_launchMaxBytes, g_launchNoCache);
-    } else if (!g_modelRenderer.hasModel()) {
+    } else if (!cliLoadStarted && !g_modelRenderer.hasModel()) {
         TryAutoLoadBundledScene();
     }
 
@@ -3204,15 +3240,20 @@ int main(int argc, char** argv) {
         {
             std::string pick;
             if (mvbrowser::take_pick(pick)) {
-                if (model_validate_file(pick) && g_modelRenderer.loadModel(pick.c_str())) {
+                auto landed = [pick](bool ok) {
+                    if (!ok) {
+                        LOG_WARN("browser: load failed for %s", pick.c_str());
+                        ShowToast("Could not open " + model_basename(pick));
+                        return;
+                    }
                     g_loadedFileName = model_basename(pick);
                     ApplyAutoFitForLoadedScene();
                     LOG_INFO("Loaded %s", g_loadedFileName.c_str());
                     mvbrowser::note_opened(pick);
                     NoteModelLoaded(pick);
-                } else {
-                    LOG_WARN("browser: load failed for %s", pick.c_str());
-                }
+                };
+                if (model_validate_file(pick)) StartModelLoad(pick, landed);
+                else landed(false);
             }
             if (mvbrowser::take_other_files()) StartFilePicker();
             if (mvbrowser::take_add_folder()) StartFilePicker(/*folder=*/true);
@@ -3981,11 +4022,15 @@ int main(int argc, char** argv) {
             if (endResult == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
             else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
-        // Between frames: a user's model that has settled gets its thumbnail.
+        // Between frames: a model loading in the background uploads a piece, or is
+        // swapped in; a user's model that has settled gets its thumbnail.
+        g_loads.Pump(g_modelRenderer);
         g_thumbs.Tick(g_modelRenderer);
         if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
     }
 
+    // A load still being read is not waited for (model_load_queue.h).
+    const bool loaderEnded = g_loads.Shutdown(200);
     mvbrowser::hud_destroy();       // its swapchain and Vulkan objects, while the session and device live
     g_modelRenderer.setOverlayDraw(nullptr);
     g_modelRenderer.cleanup();      // waits for the device: the hand buffers are idle after this
@@ -4002,5 +4047,6 @@ int main(int argc, char** argv) {
     g_cursor.enable(0);   // restores the OS cursor while the window still exists
     g_window.destroy();   // LAST: the runtime's VkSurfaceKHR borrowed this connection
     LOG_INFO("Clean exit");
+    if (!loaderEnded) modelviewer::QuitWithoutWaiting(0);
     return 0;
 }

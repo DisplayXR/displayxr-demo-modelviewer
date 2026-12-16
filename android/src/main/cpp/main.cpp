@@ -37,6 +37,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <jni.h>
 #include <mutex>
 #include <string>
@@ -53,6 +54,7 @@
 #include "model_thumbnail.h" // a user's model gets its 3D thumbnail on first open
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
+#include "model_load_queue.h"  // models load in the background (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 #include "model_safe_area.h"  // the fit runs clear of the viewer chrome (common/)
@@ -342,6 +344,10 @@ std::atomic<bool> g_scene_loaded{false};
 constexpr int kModelCount = mvbrowser::kSampleModelCount;
 std::atomic<int> g_model_index{0};    // which model is loaded
 std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
+// Models load in the background (model_load_queue.h): read and parsed on its worker,
+// uploaded and swapped in between frames by g_loads.Pump on android_main. The model on
+// screen stays, and usable, until then; Home during a long parse no longer waits for it.
+modelviewer::ModelLoadQueue g_loads;
 // Double-tap = reset the viewpoint to the initial framing (pitch 0, fit zoom,
 // turntable restarting from yaw 0). Lightweight — no model reload. Model
 // switching moves to the (future) on-tap button UI.
@@ -1339,22 +1345,10 @@ gs_init()
 	return true;
 }
 
-// Load a glTF from a filesystem path into the renderer + auto-frame. Safe to
-// call between frames on the android_main thread (same thread that renders) —
-// it waits for device idle before rebuilding the renderer's buffers.
-bool
-load_model_path(const char *path)
+// A model is on screen (g_loads swapped it in): its title, and the auto-frame.
+void
+frame_loaded_model(const char *path)
 {
-	if (!g_model_ready) {
-		return false;
-	}
-	if (g_vk_device != VK_NULL_HANDLE) {
-		vkDeviceWaitIdle(g_vk_device);  // no GPU work touching the old model
-	}
-	if (!g_model.loadModel(path)) {
-		LOGE("ModelRenderer::loadModel failed for %s", path);
-		return false;
-	}
 	LOGI("Loaded model: %s", path);
 	{
 		const char *slash = std::strrchr(path, '/');
@@ -1500,46 +1494,93 @@ load_model_path(const char *path)
 		     g_scene_push.load(std::memory_order_relaxed), g_rig_vh);
 	}
 	g_scene_loaded.store(true, std::memory_order_relaxed);
+}
+
+// Load a glTF from a filesystem path, in the background (g_loads). `landed` runs on
+// android_main between frames once it is on screen and framed (ok = true), or failed
+// (ok = false: the old model stays). `stage` runs on the worker first (an APK asset is
+// copied out there). False: nothing to load into yet.
+bool
+load_model_path(const std::string &path, std::function<void(bool ok)> landed,
+                modelviewer::ModelLoadQueue::Stage stage = modelviewer::ModelLoadQueue::Stage())
+{
+	if (!g_model_ready) {
+		return false;
+	}
+	g_loads.Load(
+	    g_model, path,
+	    [landed](const modelviewer::ModelLoadOutcome &o) {
+		    if (o.ok) {
+			    frame_loaded_model(o.path.c_str());
+		    } else {
+			    LOGE("ModelRenderer: could not load %s", o.requested.c_str());
+		    }
+		    if (landed) landed(o.ok);
+	    },
+	    std::move(stage));
 	return true;
 }
 
-// Copy kSampleModels[idx] out of the APK assets into app-private storage (the glTF
-// loader takes a filesystem path), then load it via load_model_path.
+// A new model frames at once: no glide or spin carried over from the old one.
+void
+reset_view_for_new_model()
+{
+	{
+		std::lock_guard<std::mutex> lk(g_orbit_mutex);
+		g_orbit.stop();
+		g_orbit_reset_to_turntable = false;
+		tb_clear();
+	}
+	g_user_rotated.store(false, std::memory_order_relaxed);
+	g_spin_yaw.store(0.0f, std::memory_order_relaxed);
+	g_spin_ramp = 1.0f;
+	g_spin_hold_until = 0.0;
+}
+
+// Load kSampleModels[idx]: the worker copies it out of the APK assets into app-private
+// storage (the glTF loader takes a filesystem path; AAssetManager may be used from any
+// thread), then reads it. `reset_view`: a switch, which frames the new model afresh.
 bool
-load_model_index(struct android_app *app, int idx)
+load_model_index(struct android_app *app, int idx, bool reset_view = false)
 {
 	if (idx < 0 || idx >= kModelCount) {
 		idx = 0;
 	}
 	const char *name = mvbrowser::kSampleModels[idx].file;
 	AAssetManager *mgr = app->activity->assetManager;
-	AAsset *asset = AAssetManager_open(mgr, name, AASSET_MODE_BUFFER);
-	if (asset == nullptr) {
-		LOGE("%s not found in assets", name);
-		return false;
-	}
-	const void *buf = AAsset_getBuffer(asset);
-	const off_t len = AAsset_getLength(asset);
-	std::string path = std::string(app->activity->internalDataPath) + "/" + name;
-	bool ok = false;
-	if (buf != nullptr && len > 0) {
-		FILE *f = std::fopen(path.c_str(), "wb");
-		if (f != nullptr) {
-			ok = std::fwrite(buf, 1, (size_t)len, f) == (size_t)len;
-			std::fclose(f);
+	const std::string path = std::string(app->activity->internalDataPath) + "/" + name;
+	auto stage = [mgr, name](std::string &out, const std::atomic<bool> &cancel) {
+		if (cancel.load()) return false;
+		AAsset *asset = AAssetManager_open(mgr, name, AASSET_MODE_STREAMING);
+		if (asset == nullptr) {
+			LOGE("%s not found in assets", name);
+			return false;
 		}
-	}
-	AAsset_close(asset);
-	if (!ok) {
-		LOGE("failed to stage %s to %s", name, path.c_str());
-		return false;
-	}
-	if (!load_model_path(path.c_str())) {
-		return false;
-	}
-	g_thumbs.Cancel();  // a bundled sample keeps its committed thumbnail
-	g_model_index.store(idx, std::memory_order_relaxed);
-	return true;
+		bool ok = false;
+		FILE *f = std::fopen(out.c_str(), "wb");
+		if (f != nullptr) {
+			ok = true;
+			char buf[1 << 16];
+			int n = 0;
+			while (ok && (n = AAsset_read(asset, buf, sizeof(buf))) > 0) {
+				ok = std::fwrite(buf, 1, (size_t)n, f) == (size_t)n && !cancel.load();
+			}
+			ok = ok && n == 0;
+			ok = (std::fclose(f) == 0) && ok;
+		}
+		AAsset_close(asset);
+		if (!ok && !cancel.load()) LOGE("failed to stage %s to %s", name, out.c_str());
+		return ok;
+	};
+	return load_model_path(
+	    path,
+	    [idx, reset_view](bool ok) {
+		    if (!ok) return;
+		    if (reset_view) reset_view_for_new_model();
+		    g_thumbs.Cancel();  // a bundled sample keeps its committed thumbnail
+		    g_model_index.store(idx, std::memory_order_relaxed);
+	    },
+	    stage);
 }
 
 void
@@ -1642,6 +1683,10 @@ build_viewer_state(float hud_w, float hud_h)
 	v.title = g_model_title;
 	v.library = mvbrowser::available();
 	v.touch = true;
+	if (g_loads.ShowLoading()) {  // a load taking a while: say so where the toasts go
+		v.toast = "Loading...";
+		v.toast_alpha = 1.0f;
+	}
 	bool any3d = false, requestable3d = false;
 	for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
 		if (!m.hardwareDisplay3D) continue;
@@ -2218,6 +2263,9 @@ render_frame()
 void
 destroy_all()
 {
+	// A load still being read is dropped, not waited for (model_load_queue.h): the
+	// worker owns only its own copy, and it frees that when the parse lets it stop.
+	g_loads.Shutdown(100);
 	if (g_vk_device != VK_NULL_HANDLE) {
 		vkDeviceWaitIdle(g_vk_device);
 	}
@@ -2828,21 +2876,15 @@ android_main(struct android_app *app)
 					key = g_picked_key;
 				}
 				if (!path.empty()) {
-					{
-						std::lock_guard<std::mutex> lk(g_orbit_mutex);
-						g_orbit.stop();  // a new model frames at once
-						g_orbit_reset_to_turntable = false;
-						tb_clear();
-					}
-					g_user_rotated.store(false, std::memory_order_relaxed);
-					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
-					g_spin_ramp = 1.0f;
-					g_spin_hold_until = 0.0;
-					if (load_model_path(path.c_str())) {
+					const bool started = load_model_path(path, [path, key](bool ok) {
+						if (!ok) {
+							g_thumbs.Cancel();
+							return;
+						}
+						reset_view_for_new_model();  // a new model frames at once
 						g_thumbs.Opened(path, key);  // its thumbnail, once it has settled
-					} else {
-						g_thumbs.Cancel();
-					}
+					});
+					if (!started) g_thumbs.Cancel();
 				}
 			}
 			// Double-tap: glide back to the initial framing (pitch 0, fit zoom,
@@ -2931,9 +2973,8 @@ android_main(struct android_app *app)
 					                 std::memory_order_relaxed);
 				}
 			}
-			// Service a pending model switch (future button UI) on this thread,
-			// where the Vulkan device is valid. load_model_index waits for GPU
-			// idle.
+			// Service a pending model switch on this thread: load_model_index starts a
+			// background load (g_loads), swapped in by the Pump below.
 			// The in-app browser: a picked sample loads through the same request as
 			// any switch; "Other files..." opens today's system picker; the flat
 			// mode is borrowed while it shows.
@@ -2966,19 +3007,12 @@ android_main(struct android_app *app)
 			}
 			const int req = g_load_request.exchange(-1, std::memory_order_relaxed);
 			if (req >= 0) {
-				// Reset orientation/zoom so the new model auto-frames cleanly.
-				{
-					std::lock_guard<std::mutex> lk(g_orbit_mutex);
-					g_orbit.stop();
-					g_orbit_reset_to_turntable = false;
-					tb_clear();
-				}
-				g_user_rotated.store(false, std::memory_order_relaxed);
-				g_spin_yaw.store(0.0f, std::memory_order_relaxed);
-				g_spin_ramp = 1.0f;
-				g_spin_hold_until = 0.0;
-				load_model_index(app, req);
+				// Orientation/zoom reset once it lands, so the new model auto-frames cleanly.
+				load_model_index(app, req, /*reset_view=*/true);
 			}
+			// A model loading in the background uploads a piece, or is swapped in (its
+			// `landed` runs here). Also while the session is not running: the device lives.
+			if (g_model_ready) g_loads.Pump(g_model);
 			// Drive frames from READY (not SYNCHRONIZED+): a CTS-compliant
 			// runtime only advances READY->SYNCHRONIZED on the first
 			// xrBeginFrame, so gating on SYNCHRONIZED+ deadlocks at READY ->

@@ -179,6 +179,10 @@ bool model_load_fbx(const char* path, ModelData& out) {
     // parent×local hierarchy walk reproduces ufbx's node_to_world (the renderer's
     // animation path composes local TRS that way).
     opts.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES;
+    // A background load's cancel (model_loader.h): ufbx polls this while it parses.
+    opts.progress_cb.fn = [](void*, const ufbx_progress*) -> ufbx_progress_result {
+        return model_loader_should_stop() ? UFBX_PROGRESS_CANCEL : UFBX_PROGRESS_CONTINUE;
+    };
 
     ufbx_error err;
     ufbx_scene* scene = ufbx_load_file(path, &opts, &err);
