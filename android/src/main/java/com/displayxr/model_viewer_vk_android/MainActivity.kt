@@ -13,8 +13,8 @@
 //   3. Wake the DisplayXR runtime out of Android's "stopped" state before
 //      xrCreateInstance and, if it can't be reached, prompt the user.
 //   4. The Library's places (LibraryStore.kt): the user's folders ("Add folder...",
-//      Storage Access Framework trees), rescanned each time the Library opens, and the
-//      copies of the documents it opens.
+//      Storage Access Framework trees), rescanned each time the Library opens, Recent, and
+//      the copies of the documents it opens (including "Other files...").
 //
 // Vendor-neutral + out-of-process (ADR-025): no CNSDK, no CAMERA — the OOP
 // runtime service owns eye tracking. Binds to whichever runtime flavor is
@@ -107,12 +107,21 @@ class MainActivity : NativeActivity() {
     // SanitizeDisplayName (library_cache.h).
     private external fun nativeSanitizeDisplayName(name: ByteArray): ByteArray
 
+    // PlanCopyEviction (library_cache.h): which copies' folders to remove.
+    private external fun nativePlanCopyEviction(
+        paths: Array<String>, bytes: LongArray, lastUsed: LongArray, incoming: Long, free: Long, keep: String,
+    ): IntArray
+
     private val library by lazy {
         LibraryStore(this) { name ->
             try {
                 String(nativeSanitizeDisplayName(name.toByteArray(Charsets.UTF_8)), Charsets.UTF_8)
             } catch (_: Throwable) {
                 "model"
+            }
+        }.also { store ->
+            store.planEviction = { paths, bytes, used, incoming, free, keep ->
+                nativePlanCopyEviction(paths, bytes, used, incoming, free, keep)
             }
         }
     }
@@ -405,18 +414,34 @@ class MainActivity : NativeActivity() {
     private fun openLibraryDocument(entry: String) {
         libraryWorker.execute {
             val doc = library.findDoc(entry)
-            val file = doc?.let { library.ensureCopy(it) }
-            if (doc == null || file == null) {
-                runOnUiThread {
-                    Toast.makeText(this, "Could not open this model", Toast.LENGTH_SHORT).show()
-                }
+            if (doc == null) {
+                showCouldNotOpen()
                 return@execute
             }
-            android.util.Log.i("model_viewer", "library: opening ${file.path}")
-            nativeOpenModelDocument(
-                file.path.toByteArray(Charsets.UTF_8), doc.uri.toByteArray(Charsets.UTF_8), doc.size, doc.mtime,
-            )
+            openDocument(doc, false)
         }
+    }
+
+    // On the Library's worker: copy (if need be), open, and put it at the top of Recent.
+    private fun openDocument(doc: LibraryStore.Doc, persisted: Boolean) {
+        val file = library.ensureCopy(doc)
+        if (file == null) {
+            showCouldNotOpen()
+            pushLibrary(library.snapshot())  // a document that cannot be read leaves Recent
+            return
+        }
+        android.util.Log.i("model_viewer", "library: opening ${file.path}")
+        library.openCopy = file
+        nativeOpenModelDocument(
+            file.path.toByteArray(Charsets.UTF_8), doc.uri.toByteArray(Charsets.UTF_8), doc.size, doc.mtime,
+        )
+        library.noteOpened(doc, persisted)
+        library.evict()
+        pushLibrary(library.snapshot())
+    }
+
+    private fun showCouldNotOpen() {
+        runOnUiThread { Toast.makeText(this, "Could not open this model", Toast.LENGTH_SHORT).show() }
     }
 
     private fun launchModelPicker() {
@@ -459,26 +484,12 @@ class MainActivity : NativeActivity() {
         }
         if (requestCode != REQUEST_PICK_MODEL || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        // Copy to app-private storage off the UI thread (the glTF loader needs
-        // a filesystem path; SAF only hands out a content URI).
-        Thread {
-            try {
-                val raw = (uri.lastPathSegment ?: "picked.glb").substringAfterLast('/').substringAfterLast(':')
-                val ext = if (raw.endsWith(".gltf", true)) ".gltf" else ".glb"
-                // Keep the document's own name: the chrome shows it as the title.
-                val stem = raw.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "picked" }
-                val name = if (stem.endsWith(ext, true)) stem else stem + ext
-                val dir = java.io.File(filesDir, "picked").apply { deleteRecursively(); mkdirs() }
-                val dst = java.io.File(dir, name)
-                contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
-                } ?: return@Thread
-                android.util.Log.i("model_viewer", "picked model staged to ${dst.absolutePath}")
-                nativeOpenModelPath(dst.absolutePath)
-            } catch (t: Throwable) {
-                android.util.Log.e("model_viewer", "picked model staging failed", t)
-            }
-        }.start()
+        // Into the Library's cache and Recent (LibraryStore.kt), off the UI thread: the glTF
+        // loader needs a file path, SAF hands out a content uri.
+        libraryWorker.execute {
+            val (doc, persisted) = library.pickedDocument(uri)
+            openDocument(doc, persisted)
+        }
     }
 
     // Brief on-screen legend of the touch controls (gesture-driven, no on-screen

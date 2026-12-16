@@ -6,7 +6,7 @@ and one copy of it serves all four legs:
 
 | Leg | Look | Sources | Open (Ctrl+O / Load) |
 |---|---|---|---|
-| Android | touch (`Look::Touch`) | Samples (APK assets) | always the browser |
+| Android | touch (`Look::Touch`) | Samples (APK assets), Recent, the user's folders (a drawer behind the Menu button) | always the browser |
 | Windows, macOS, Linux | mouse and keyboard (`Look::Desktop`) | Samples (beside the executable), Recent, the user's folders | the browser when **standalone**; under a workspace controller, the workspace's file dialog (`XR_DXR_workspace_file_dialog`) as before |
 
 While it shows, the page is a full-window `XR_DXR` window-space layer over the model
@@ -138,9 +138,22 @@ them.
 - `sample_models.h`: the bundled samples, in order, with their captions (Android's
   double-tap cycle uses the same list).
 - `model_provider.{h,cpp}`: a `dxr::browser::ContentProvider` over a catalog of models,
-  read through a `ModelIo` (Android: `AssetModelIo` in
-  `android/src/main/cpp/browser/asset_model_io.{h,cpp}`; desktop: `FileModelIo`). It
-  reads each glTF's header for the animated badge, on a worker thread on desktop.
+  read through a `ModelIo` (Android: `AndroidModelIo` in
+  `android/src/main/cpp/browser/android_places.{h,cpp}`, over `AssetModelIo` and the
+  cache's copies; desktop: `FileModelIo`). It reads each glTF's header for the animated
+  badge, on a worker thread.
+- Android's places: `android/src/main/cpp/browser/android_places.{h,cpp}` lists Samples,
+  Recent and the user's folders from a JSON snapshot the activity hands over;
+  `LibraryStore.kt` keeps the folders ("Add folder...": Storage Access Framework trees,
+  read permission persisted, 16 at most, rescanned on a worker thread each time the
+  Library opens, 4 levels and 1000 models deep like the desktop; one that cannot be read
+  shows as unavailable and can be removed) and Recent (24, newest first, from the folders
+  and "Other files...") in `filesDir/library.json`. Opening a user's model copies it (and
+  a `.gltf`'s own files) into `cacheDir/library/<id>/` and opens the copy; the copies stay
+  under 2 GB and never leave less than 1 GB free (`PlanCopyEviction`, oldest first, never
+  the open model's). A model whose copy was removed is copied again when it is opened, if
+  it can still be read; otherwise it leaves Recent. Its thumbnail key is the document's
+  uri, size and modified time.
 - `desktop_places.{h,cpp}`: the desktop sources: Samples (beside the executable, with
   `thumbs/<stem>_2x1.png`), Recent (the last 24 opened files) and up to 16 user folders
   (scanned to depth 4), kept in `browser.txt` in the per-user state directory

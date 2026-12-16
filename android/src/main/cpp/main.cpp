@@ -2650,6 +2650,49 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeShowFolder(
 	mvbrowser::show_folder((int)index);
 }
 
+// Which of the activity's copies to remove (PlanCopyEviction, library_cache.h): the copies'
+// folders with their sizes and when they were last used, the bytes about to be written, the
+// free bytes now, and the open model's copy (never chosen). Returns indices into `paths`.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativePlanCopyEviction(
+    JNIEnv *env, jobject /*thiz*/, jobjectArray jpaths, jlongArray jbytes, jlongArray jlastUsed, jlong incoming,
+    jlong freeBytes, jstring jkeep)
+{
+	std::vector<mvbrowser::CachedCopy> copies;
+	const jsize n = jpaths != nullptr ? env->GetArrayLength(jpaths) : 0;
+	if (n > 0 && env->GetArrayLength(jbytes) == n && env->GetArrayLength(jlastUsed) == n) {
+		std::vector<jlong> bytes((size_t)n), used((size_t)n);
+		env->GetLongArrayRegion(jbytes, 0, n, bytes.data());
+		env->GetLongArrayRegion(jlastUsed, 0, n, used.data());
+		for (jsize i = 0; i < n; ++i) {
+			mvbrowser::CachedCopy c;
+			if (auto js = (jstring)env->GetObjectArrayElement(jpaths, i)) {
+				const char *chars = env->GetStringUTFChars(js, nullptr);  // the copies' folders: ASCII
+				if (chars != nullptr) c.path = chars;
+				if (chars != nullptr) env->ReleaseStringUTFChars(js, chars);
+				env->DeleteLocalRef(js);
+			}
+			c.bytes = (int64_t)bytes[(size_t)i];
+			c.lastUsed = (int64_t)used[(size_t)i];
+			copies.push_back(std::move(c));
+		}
+	}
+	std::string keep;
+	if (jkeep != nullptr) {
+		const char *chars = env->GetStringUTFChars(jkeep, nullptr);
+		if (chars != nullptr) keep = chars;
+		if (chars != nullptr) env->ReleaseStringUTFChars(jkeep, chars);
+	}
+	const std::vector<size_t> out = mvbrowser::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)freeBytes,
+	                                                            mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes, keep);
+	jintArray result = env->NewIntArray((jsize)out.size());
+	if (result != nullptr && !out.empty()) {
+		std::vector<jint> v(out.begin(), out.end());
+		env->SetIntArrayRegion(result, 0, (jsize)v.size(), v.data());
+	}
+	return result;
+}
+
 // A document's display name made safe as one file name in the cache (library_cache.h), so
 // the activity and the native code sanitise alike. UTF-8 in, UTF-8 out.
 extern "C" JNIEXPORT jbyteArray JNICALL
