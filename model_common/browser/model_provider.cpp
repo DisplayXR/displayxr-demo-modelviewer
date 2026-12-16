@@ -73,6 +73,9 @@ ModelItemId(const ModelEntry &entry)
 	};
 	mix(entry.key);
 	mix(entry.uri);
+	// The thumbnail too: one that appeared since (made when the model opened) is a new
+	// item to the view, so its picture is asked for instead of the glyph it kept.
+	mix(entry.thumb);
 	const int64_t id = (int64_t)(h & 0x7fffffffffffffffull);
 	return id == 0 ? 1 : id;
 }

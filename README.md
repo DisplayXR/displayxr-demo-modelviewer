@@ -520,7 +520,7 @@ phone, and **F1** / **?** on desktop open the shortcut list.
 | `-` / `=` | Decrease / increase depth + IPD together (10 %–100 %) |
 | `M` | Auto-orbit: slow turntable rotation when idle |
 | `Ctrl+Shift+3` | Toggle 2D / 3D (`Ctrl+Shift+2` = 2D, `Ctrl+Shift+1` = 3D). The DisplayXR-wide 2D/3D keys: the physical top-row digit keys on every layout, Control (never Cmd) on macOS. Bare `V` / `0` / `1` no longer switch; for one release a bare `V` shows "2D/3D is now Ctrl+Shift+3" |
-| `Ctrl+O` or top-bar **Open** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment. Standalone, this opens the in-app model browser (Samples, Recent, your folders; **Other files…** for the system dialog, `Esc` to go back); under a workspace controller, the workspace's file dialog. `DXR_MODELVIEWER_BROWSER=0` skips the browser |
+| `Ctrl+O` or top-bar **Open** | Load a different model (glTF / STL / OBJ / FBX / USD) — or an `.hdr` environment. Standalone, this opens the in-app model browser (Samples, Recent, your folders; **Other files…** for the system dialog, `Esc` to go back); under a workspace controller, the workspace's file dialog. `DXR_MODELVIEWER_BROWSER=0` skips the browser. A model you open gets its own 3D thumbnail there, made once from its opening view (`DXR_MODELVIEWER_THUMBS=0` turns that off) |
 | Drag-and-drop (Windows, macOS) | Load a supported model, or an `.hdr` environment, dropped onto the window |
 | `[` / `]` | Exposure down / up, in quarter stops |
 | `G` | Cycle the tone curve (PBR Neutral → ACES → none) |

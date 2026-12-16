@@ -3349,6 +3349,15 @@ void ModelRenderer::setActiveAnimation(int index) {
     animAnchorValid_ = false;              // re-snap the rig bind to the new clip
 }
 
+void ModelRenderer::poseAnimation(int clip, float time) {
+    if (animations_.empty()) return;
+    const bool wasPaused = paused_;
+    setActiveAnimation(clip);
+    paused_ = false;
+    updateAnimation(time);
+    paused_ = wasPaused;
+}
+
 void ModelRenderer::cycleAnimation() {
     if (animations_.size() < 2) return;
     setActiveAnimation(activeAnim_ + 1);
@@ -4473,7 +4482,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Overlay (translucent hand mesh): last draw of the pass, after every
     // model primitive. Skipped under the facing probe, which measures the
     // model's own pixels.
-    if (overlayDraw_ && !facingProbe_) overlayDraw_(cmd, viewMatrix, projMatrix, !swapchainIsSrgb_);
+    if (overlayDraw_ && overlayEnabled_ && !facingProbe_) overlayDraw_(cmd, viewMatrix, projMatrix, !swapchainIsSrgb_);
 
     vkCmdEndRenderPass(cmd);
     // colorImage_ is now in TRANSFER_SRC_OPTIMAL (render-pass finalLayout).

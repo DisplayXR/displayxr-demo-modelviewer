@@ -9,3 +9,9 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
+
+// stb_image_write likewise: the thumbnail cache encodes its PNGs with it
+// (model_common/browser/thumbnail_cache.cpp). On desktop displayxr::common (or, on
+// Linux, tinyusdz) carries the implementation. tinygltf ships the header.
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"

@@ -55,6 +55,7 @@
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"    // its Samples / Recent / folders
+#include "model_thumbnail.h"   // a user's model gets its 3D thumbnail on first open
 #include <shobjidl.h>          // IFileOpenDialog (the browser's "Add folder...")
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM
 // ── The undock launch contract (displayxr-common v2.9.0) ──────────────────
@@ -500,6 +501,31 @@ static RECT g_toastBand = {0, 0, 0, 0};
 static bool g_toastBandLive = false;
 static std::string g_loadedFileName;
 static std::mutex g_sceneMutex;
+
+// The thumbnail a user's model gets the first time it opens (model_thumbnail.h): the
+// browser lists it in Recent and in the user's folders, in 2D and in the 3D grid. Opened /
+// Cancel from whichever thread loaded the model (under g_sceneMutex); Tick on the render
+// thread, under g_sceneMutex too.
+static mvbrowser::ThumbnailOnOpen g_thumbs;
+
+// The folder this executable is in (the bundled samples sit beside it).
+static std::string ThumbExeDir() {
+    char exePath[MAX_PATH] = {0};
+    if (!GetModuleFileNameA(nullptr, exePath, MAX_PATH)) return std::string();
+    char* slash = strrchr(exePath, '\\');
+    if (!slash) slash = strrchr(exePath, '/');
+    if (!slash) return std::string();
+    *slash = '\0';
+    return exePath;
+}
+
+// A model loaded from `path`: a user's file gets its thumbnail once it has settled; a
+// bundled sample (or a URL download, a temporary file) does not, and drops a capture
+// still pending.
+static void NoteModelLoaded(const std::string& path, bool userFile = true) {
+    if (!userFile || mvbrowser::DesktopPlaces::IsSample(path, ThumbExeDir())) g_thumbs.Cancel();
+    else g_thumbs.Opened(path);
+}
 // True when the loaded model has animation clips — gates the animation button
 // layer + its click hit-test (read on the UI thread, set on load).
 static std::atomic<bool> g_hasAnimations{false};
@@ -1305,6 +1331,7 @@ static std::string McpDispatchToolCall(const std::string& toolName,
                 // Re-frames the camera and registers/unregisters the agent
                 // animation tools for the new model.
                 ApplyAutoFitForLoadedScene_locked();
+                NoteModelLoaded(path);
                 snprintf(buf, sizeof(buf),
                          "{\"file\":\"%s\",\"primitives\":%u,\"animation_count\":%d}",
                          McpJsonEscape(g_loadedFileName).c_str(),
@@ -1752,6 +1779,7 @@ static void TryAutoLoadBundledScene(const std::string& overridePath = std::strin
         g_loadedFileName = model_basename(path);
         LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
         ApplyAutoFitForLoadedScene_locked();
+        NoteModelLoaded(path);
     } else {
         LOG_WARN("Auto-load failed for %s", path.c_str());
     }
@@ -3266,6 +3294,7 @@ static void RenderThreadFunc(
                     ApplyAutoFitForLoadedScene_locked();
                     ToastF("Loaded  %s", g_loadedFileName.c_str());
                     if (!loadFromUrl) mvbrowser::note_opened(path);  // the browser's Recent
+                    NoteModelLoaded(path, !loadFromUrl);
                 } else {
                     LOG_ERROR("Failed to load scene: %s", path.c_str());
                     // A file the USER picked still gets the modal box it
@@ -4818,6 +4847,12 @@ static void RenderThreadFunc(
                     }
                 }
             }
+            // Between frames: a user's model that has settled gets its thumbnail.
+            {
+                std::lock_guard<std::mutex> lk(g_sceneMutex);
+                g_thumbs.Tick(g_modelRenderer);
+            }
+            if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
         } else {
             Sleep(100);
         }
@@ -5259,6 +5294,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             }
             // Environment first: setEnvironment rebakes the IBL cubes.
             TryAutoLoadBundledEnvironment();
+            // Thumbnails on first open, in the browser's state folder (on even with the
+            // browser off, so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0
+            // turns them off; deterministic captures never make one.
+            g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
             if (suppressAutoLoad) {
                 LOG_INFO("--src is a URL — skipping the bundled auto-load; the download "
                          "below supplies the scene");

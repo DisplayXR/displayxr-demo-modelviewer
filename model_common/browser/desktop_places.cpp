@@ -3,6 +3,7 @@
 #include "desktop_places.h"
 
 #include "sample_models.h"
+#include "thumbnail_cache.h"
 
 #include "Log.h"
 
@@ -126,13 +127,6 @@ bool LessNoCase(const std::string &a, const std::string &b)
 	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
 		return std::tolower((unsigned char)x) < std::tolower((unsigned char)y);
 	});
-}
-
-std::string Hex64(uint64_t v)
-{
-	char buf[17];
-	std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)v);
-	return buf;
 }
 
 } // namespace
@@ -278,21 +272,44 @@ DesktopPlaces::Folders() const
 	return folders_;
 }
 
+bool
+DesktopPlaces::IsSample(const std::string &path, const std::string &samplesDir)
+{
+	if (path.empty() || samplesDir.empty()) return false;
+	std::error_code ec;
+	const fs::path p = fs::absolute(fs::path(path), ec).lexically_normal();
+	if (ec) return false;
+	const fs::path dir = fs::absolute(fs::path(samplesDir), ec).lexically_normal();
+	if (ec) return false;
+	fs::path parent = p.parent_path(), want = dir;
+	// "dir/" and "dir" name the same folder.
+	if (want.filename().empty()) want = want.parent_path();
+	if (parent != want) return false;
+	const std::string name = FileName(path);
+	for (const SampleModel &m : kSampleModels) {
+		if (name == m.file) return true;
+	}
+	return false;
+}
+
+std::string
+DesktopPlaces::ThumbnailDirFor(const std::string &stateDir)
+{
+	const std::string dir = stateDir.empty() ? StateDir() : stateDir;
+	return dir.empty() ? std::string() : Join(dir, "thumbs");
+}
+
+std::string
+DesktopPlaces::ThumbnailDir() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return stateDir_.empty() ? std::string() : Join(stateDir_, "thumbs");
+}
+
 std::string
 DesktopPlaces::ThumbnailCachePath(const std::string &modelPath) const
 {
-	std::string dir;
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		dir = stateDir_;
-	}
-	if (dir.empty()) return std::string();
-	uint64_t h = 1469598103934665603ull;
-	for (unsigned char c : modelPath) {
-		h ^= c;
-		h *= 1099511628211ull;
-	}
-	return Join(Join(dir, "thumbs"), Hex64(h) + ".png");
+	return ThumbnailCacheFile(ThumbnailDir(), ThumbnailKeyForFile(modelPath));
 }
 
 void
@@ -309,12 +326,9 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 	entries.clear();
 	sources.clear();
 
-	// A thumbnail cached for a model (ThumbnailCachePath): a view pair first, then one picture.
+	// The view pair cached for a user's model (ThumbnailCachePath), made when it first opened.
 	auto thumbFor = [this](const std::string &path) {
 		const std::string cached = ThumbnailCachePath(path);
-		if (cached.size() < 4) return std::string();
-		const std::string pair = cached.substr(0, cached.size() - 4) + "_2x1.png";
-		if (IsFile(pair)) return pair;
 		return IsFile(cached) ? cached : std::string();
 	};
 

@@ -127,7 +127,7 @@ private:
 	std::thread worker_;
 };
 
-// A stable item id for an entry (FNV-1a over its key and uri), never 0.
+// A stable item id for an entry (FNV-1a over its key, uri and thumbnail), never 0.
 int64_t ModelItemId(const ModelEntry &entry);
 
 } // namespace mvbrowser

@@ -97,6 +97,7 @@
 // the browser's provider types use as an enumerator.
 #include "browser_hud.h"
 #include "desktop_places.h"
+#include "model_thumbnail.h"     // a user's model gets its 3D thumbnail on first open
 // dxr::ResolveModeKey — Ctrl+Shift+3 / 2 / 1, the DisplayXR-wide 2D/3D keys. Also
 // BEFORE the window header: its dxr::ModeKeyAction has a `None` enumerator, so
 // the code below never spells it (Xlib's `None` macro is live there).
@@ -1747,6 +1748,7 @@ static void TryAutoLoadBundledScene() {
         g_loadedFileName = model_basename(path);
         LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
         ApplyAutoFitForLoadedScene();
+        NoteModelLoaded(path);
     } else {
         LOG_WARN("Auto-load failed for %s", path.c_str());
     }
@@ -1772,6 +1774,16 @@ static bool g_pickerFolder = false;  // the open dialog picks a folder for the b
 // in EndFrame); while it shows, the panel is asked for its 2D mode and handed
 // back its previous one on close, and the window's mouse and keys go to it.
 static mvbrowser::DesktopPlaces g_places;
+// The thumbnail a user's model gets the first time it opens (model_thumbnail.h): the
+// browser lists it in Recent and in the user's folders, in 2D and in the 3D grid.
+static mvbrowser::ThumbnailOnOpen g_thumbs;
+// A model loaded from `path`: a user's file gets its thumbnail once it has settled; a
+// bundled sample (or a --src download, a temporary file) does not, and drops a capture
+// still pending.
+static void NoteModelLoaded(const std::string &path, bool userFile = true) {
+    if (!userFile || mvbrowser::DesktopPlaces::IsSample(path, ExeDir())) g_thumbs.Cancel();
+    else g_thumbs.Opened(path);
+}
 
 // ── The viewer chrome (displayxr::ui via browser_hud.h) ────────────────────
 // The top bar, the dock, More, the shortcuts sheet, the info panel and the toast:
@@ -1901,6 +1913,7 @@ static void PollFilePicker() {
         ApplyAutoFitForLoadedScene();
         LOG_INFO("Loaded %s", g_loadedFileName.c_str());
         mvbrowser::note_opened(g_pickerBuf);  // the browser's Recent
+        NoteModelLoaded(g_pickerBuf);
     } else {
         LOG_WARN("file picker: load failed for %s", g_pickerBuf.c_str());
     }
@@ -2162,6 +2175,7 @@ static void PollSrcFetch() {
         g_loadedFileName = name.empty() ? model_basename(path) : name;
         ApplyAutoFitForLoadedScene();
         LOG_INFO("Downloaded %s — loaded", g_loadedFileName.c_str());
+        NoteModelLoaded(path, /*userFile=*/false);
     } else {
         LOG_ERROR("--src: load failed for %s", path.c_str());
     }
@@ -3075,6 +3089,11 @@ int main(int argc, char** argv) {
     // Environment first: setEnvironment rebakes the IBL cubes, so doing it
     // before the model means frame one is already lit correctly.
     TryAutoLoadBundledEnvironment();
+    // Thumbnails on first open, in the browser's state folder (on even with the browser off,
+    // so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0 turns them off;
+    // deterministic captures never make one.
+    g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
+
     // A model path on the command line replaces the bundled sample (Windows
     // parity: `model_viewer_handle_vk_win <path.glb>`).
     if (!cliModelPath.empty()) {
@@ -3085,6 +3104,7 @@ int main(int argc, char** argv) {
             LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(),
                      model_filesize_str(cliModelPath).c_str());
             ApplyAutoFitForLoadedScene();
+            NoteModelLoaded(cliModelPath);
         } else {
             LOG_ERROR("Failed to load %s", cliModelPath.c_str());
         }
@@ -3187,6 +3207,7 @@ int main(int argc, char** argv) {
                     ApplyAutoFitForLoadedScene();
                     LOG_INFO("Loaded %s", g_loadedFileName.c_str());
                     mvbrowser::note_opened(pick);
+                    NoteModelLoaded(pick);
                 } else {
                     LOG_WARN("browser: load failed for %s", pick.c_str());
                 }
@@ -3958,6 +3979,9 @@ int main(int argc, char** argv) {
             if (endResult == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
             else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
+        // Between frames: a user's model that has settled gets its thumbnail.
+        g_thumbs.Tick(g_modelRenderer);
+        if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
     }
 
     mvbrowser::hud_destroy();       // its swapchain and Vulkan objects, while the session and device live

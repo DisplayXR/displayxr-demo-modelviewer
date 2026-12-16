@@ -88,6 +88,7 @@
 #include "clickthrough.h"       // alpha-coverage readback -> ignoresMouseEvents (Ctrl/Cmd+T)
 #include "browser_hud.h"        // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"     // its Samples / Recent / folders
+#include "model_thumbnail.h"     // a user's model gets its 3D thumbnail on first open
 #include <algorithm>
 #include <cstdarg>
 
@@ -630,6 +631,10 @@ static void ShowToast(const char *fmt, ...);   // below: the chrome draws it
 // and handed back its previous one on close, the AppKit chrome is hidden, and the
 // MetalView's mouse and keys go to it instead of the orbit.
 static mvbrowser::DesktopPlaces g_places;
+// The thumbnail a user's model gets the first time it opens (model_thumbnail.h): the
+// browser lists it in Recent and in the user's folders, in 2D and in the 3D grid.
+static mvbrowser::ThumbnailOnOpen g_thumbs;
+static void NoteModelLoaded(const std::string &path);  // below ExeDir()
 
 // Window point (bottom-up, the view's) -> HUD pixels (top-down).
 static bool BrowserPointFromView(NSView *view, NSPoint inWindow, float &x, float &y) {
@@ -698,6 +703,7 @@ static void OpenLoadDialog() {
                             model_filesize_str(pathStr).c_str());
                         ApplyAutoFitForLoadedScene();
                         mvbrowser::note_opened(pathStr);  // the browser's Recent
+                        NoteModelLoaded(pathStr);
                     } else {
                         LOG_ERROR("Failed to load model: %s", path);
                         NSAlert *alert = [[NSAlert alloc] init];
@@ -2310,6 +2316,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
             // Re-frames the camera, refreshes the clip button, and registers/
             // unregisters the agent animation tools for the new model.
             ApplyAutoFitForLoadedScene();
+            NoteModelLoaded(path);
             snprintf(buf, sizeof(buf),
                      "{\"file\":\"%s\",\"primitives\":%u,\"animation_count\":%d}",
                      JsonEscape(g_loadedFileName).c_str(),
@@ -2680,6 +2687,13 @@ static std::string ExeDir() {
     return std::string(dirname(resolved));
 }
 
+// A model loaded from `path`: a user's file gets its thumbnail once it has settled; a
+// bundled sample keeps its committed one (and drops a capture still pending).
+static void NoteModelLoaded(const std::string &path) {
+    if (mvbrowser::DesktopPlaces::IsSample(path, ExeDir())) g_thumbs.Cancel();
+    else g_thumbs.Opened(path);
+}
+
 static bool FileExists(const std::string& p) {
     struct stat st;
     return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
@@ -2974,6 +2988,7 @@ static void TryAutoLoadBundledScene() {
         g_loadedFileName = model_basename(path);
         LOG_INFO("Loaded %s (%s)", g_loadedFileName.c_str(), model_filesize_str(path).c_str());
         ApplyAutoFitForLoadedScene();
+        NoteModelLoaded(path);
     } else {
         LOG_WARN("Auto-load failed for %s", path.c_str());
     }
@@ -3342,6 +3357,11 @@ int main(int argc, char** argv) {
 
     TryAutoLoadBundledEnvironment();
 
+    // Thumbnails on first open, in the browser's state folder (on even with the browser off,
+    // so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0 turns them off;
+    // deterministic captures never make one.
+    g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
+
     // Try loading the bundled sample.glb model (copied next to the exe by CMake).
     TryAutoLoadBundledScene();
 
@@ -3505,6 +3525,7 @@ int main(int argc, char** argv) {
                     g_loadedFileName = model_basename(p);
                     ApplyAutoFitForLoadedScene();
                     mvbrowser::note_opened(p);  // the browser's Recent
+                    NoteModelLoaded(p);
                 }
             }
         }
@@ -4401,6 +4422,9 @@ int main(int argc, char** argv) {
                     if (endResult == XR_ERROR_LAYER_INVALID) mvbrowser::disable();
                     else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
                 }
+                // Between frames: a user's model that has settled gets its thumbnail.
+                g_thumbs.Tick(g_modelRenderer);
+                if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
             }
         } else {
             usleep(100000);
