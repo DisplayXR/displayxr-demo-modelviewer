@@ -514,6 +514,9 @@ class MainActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         pushRotation()
+        // Back from the background with the Library up: its folders may have changed while
+        // the app was away, so the next poll scans them as if the Library had just opened.
+        libraryShown = false
     }
 
     override fun onDestroy() {
