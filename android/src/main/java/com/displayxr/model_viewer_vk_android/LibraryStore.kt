@@ -163,8 +163,18 @@ class LibraryStore(
         val was = recent.firstOrNull { it.doc.uri == d.uri }
         recent.removeAll { it.doc.uri == d.uri }
         recent.add(0, Recent(d, persisted || was?.persisted == true))
-        while (recent.size > MAX_RECENT) recent.removeAt(recent.size - 1)
+        val dropped = ArrayList<Recent>()
+        while (recent.size > MAX_RECENT) dropped.add(recent.removeAt(recent.size - 1))
         save()
+        releaseDropped(dropped)
+    }
+
+    // Recent entries that left: give back their own permission, and their folder's when no
+    // folder or other entry uses it any more (a removed folder's permission stays while
+    // Recent lists its documents). Holds the lock.
+    private fun releaseDropped(dropped: List<Recent>) {
+        for (r in dropped) if (r.persisted) releaseDocument(r.doc.uri)
+        for (t in dropped.map { it.doc.treeUri }.filter { it.isNotEmpty() }.toSet()) releaseIfUnused(t)
     }
 
     // Whether a Recent entry can still be read: through its folder, or its own permission.
@@ -181,10 +191,8 @@ class LibraryStore(
         if (gone.isEmpty()) return
         recent.removeAll(gone.toSet())
         save()
-        for (r in gone) {
-            Log.i(TAG, "library: ${r.doc.name} left Recent (its copy is gone and it cannot be read)")
-            if (r.persisted) releaseDocument(r.doc.uri)
-        }
+        for (r in gone) Log.i(TAG, "library: ${r.doc.name} left Recent (its copy is gone and it cannot be read)")
+        releaseDropped(gone)
     }
 
     private fun releaseDocument(uri: String) {
