@@ -23,8 +23,7 @@ namespace {
 // Item::sources bits, as the desktop's: Samples, Recent, then one per folder.
 constexpr int kBitSamples = 0;
 constexpr int kBitRecent = 1;
-constexpr int kBitFirstFolder = 2;
-constexpr size_t kMaxFolders = 16;  // the desktop's limit (source bits 2..17)
+constexpr int kBitFirstFolder = 2;  // kMaxFolders (library_cache.h): bits 2..17
 
 bool IsFile(const std::string &path)
 {
@@ -174,6 +173,7 @@ AndroidPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		const int bit = kBitFirstFolder + (int)f;
 		dxr::browser::Source s;
 		s.name = folders[f].name;
+		if (!folders[f].available) s.name += " (unavailable)";  // permission lost, or the folder is gone
 		s.bit = bit;
 		s.byOrder = true;
 		s.tag = kSourceFolder + (int)f + (folders[f].available ? 0 : kSourceUnavailable);

@@ -91,8 +91,8 @@ std::atomic<bool> g_reduced_motion{false};    // chrome_reduced_motion()
 std::atomic<bool> g_thumbs_changed{false};    // thumbnails_changed() / places_changed(), for the render thread
 std::atomic<int> g_remove_folder{-1};          // a folder to forget, for a leg with no DesktopPlaces (Android)
 std::atomic<int> g_select_folder{-1};          // show_folder(): the folder to show once listed
-std::atomic<bool> g_drawer_open{false};        // touch: the sources' drawer is open (Back closes it)
-std::atomic<bool> g_drawer_close{false};
+std::atomic<bool> g_places_open{false};        // touch: the places sheet is open (Back closes it)
+std::atomic<bool> g_places_close{false};
 
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
@@ -448,8 +448,8 @@ request_back()
 	if (!g_showing.load(std::memory_order_relaxed) && !g_show_request.load(std::memory_order_relaxed)) {
 		return false;
 	}
-	if (g_drawer_open.load(std::memory_order_relaxed)) {
-		g_drawer_close.store(true, std::memory_order_relaxed);  // Back closes the drawer first
+	if (g_places_open.load(std::memory_order_relaxed)) {
+		g_places_close.store(true, std::memory_order_relaxed);  // Back closes the places sheet first
 		return true;
 	}
 	g_show_request.store(false, std::memory_order_relaxed);
@@ -881,7 +881,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	if (g_hide_request.exchange(false, std::memory_order_relaxed)) {
 		g_showing.store(false, std::memory_order_relaxed);
-		g_drawer_open.store(false, std::memory_order_relaxed);
+		g_places_open.store(false, std::memory_order_relaxed);
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
@@ -923,7 +923,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 
 	// A show of a hidden page lists through Reset. A show of a page already up (show_folder()
 	// after "Add folder...") does not: it must list again like any other change, or the
-	// folder it asks for is never selected and the drawer misses it.
+	// folder it asks for is never selected and the places sheet misses it.
 	const bool reset = show && !g_showing.load(std::memory_order_relaxed);
 	if (reset) {
 		hud->browser.Reset();
@@ -934,7 +934,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	if (page) {
 		const int folder = g_select_folder.exchange(-1, std::memory_order_relaxed);
 		if (folder >= 0) hud->browser.SelectTagWhenListed(kSourceFolder + folder);
-		if (g_drawer_close.exchange(false, std::memory_order_relaxed)) hud->browser.CloseDrawer();
+		if (g_places_close.exchange(false, std::memory_order_relaxed)) hud->browser.ClosePlaces();
 	}
 	// A thumbnail landed, or the places changed: an open page lists again (a show lists
 	// anyway, via Reset).
@@ -966,7 +966,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		hud->browser.SetGrid3D(have3D, have3D && g_grid3d.load(std::memory_order_relaxed), hud->gridDrawn);
 		hud->gridDrawn = false;
 		action = hud->browser.Build((float)hud->w, (float)hud->h, now_s());
-		g_drawer_open.store(hud->browser.DrawerOpen(), std::memory_order_relaxed);
+		g_places_open.store(hud->browser.PlacesOpen(), std::memory_order_relaxed);
 		hud->built = true;
 		// The chrome is off while the page shows: no sheet left open, no hit rects.
 		dxr::ui::ChromeFrame off;
