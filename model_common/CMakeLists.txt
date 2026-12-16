@@ -261,9 +261,12 @@ target_link_libraries(model_browser PUBLIC
     displayxr::ui        # "dxr_ui/<file>.h" + Dear ImGui: the HUD, the viewer chrome (displayxr-common, ui kit)
 )
 target_link_libraries(model_browser PRIVATE
-    tinygltf             # json.hpp (gltf_info.cpp)
+    tinygltf             # json.hpp (gltf_info.cpp), stb_image_write.h (thumbnail_cache.cpp)
     displayxr::rules     # stb_image.h (model_provider.cpp)
 )
+# model_thumbnail.cpp renders through the model renderer, and frames with common/model_orbit.h.
+target_link_libraries(model_browser PUBLIC model_renderer)
+target_include_directories(model_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 if(MSVC)
     target_compile_options(model_browser PRIVATE /utf-8)
 endif()
@@ -317,6 +320,22 @@ if(MODELVIEWER_BUILD_TESTS)
     target_include_directories(model_fit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     target_link_libraries(model_fit_tests PRIVATE displayxr::rules)
     add_test(NAME model_fit_tests COMMAND model_fit_tests)
+
+    # The browser's caches (browser/library_cache.h): the one key function, the 500-file
+    # limit, name sanitising, the Android copies' eviction; the thumbnail writer
+    # (browser/thumbnail_cache.h); and the capture's pure maths
+    # (browser/thumbnail_shot.h). No Vulkan, no renderer. stb_image_write.h from tinygltf.
+    add_executable(thumbnail_tests
+        tests/thumbnail_tests.cpp
+        browser/library_cache.cpp
+        browser/thumbnail_cache.cpp
+        browser/thumbnail_shot.cpp
+    )
+    target_include_directories(thumbnail_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/browser
+        ${CMAKE_CURRENT_SOURCE_DIR}/browser/from_mediaplayer)   # Log.h
+    target_link_libraries(thumbnail_tests PRIVATE tinygltf)     # stb_image_write.h
+    add_test(NAME thumbnail_tests COMMAND thumbnail_tests)
 
     # The look-around room the framing leaves inside the chrome's safe rect
     # (common/model_safe_area.h). Header-only, pure maths.

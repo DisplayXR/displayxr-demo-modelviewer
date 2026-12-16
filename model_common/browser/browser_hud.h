@@ -115,6 +115,9 @@ bool take_add_folder();
 void add_folder(const std::string &path);
 // Desktop: a model was opened (any way): it goes to the top of Recent.
 void note_opened(const std::string &path);
+// Any thread: a thumbnail landed in the cache (model_thumbnail.h). An open Library lists
+// again, so it shows at once; a closed one lists on its next show anyway.
+void thumbnails_changed();
 
 // Render thread, between xrBeginFrame and xrEndFrame, BEFORE the projection is rendered
 // (render_grid_3d draws what this call laid out): when showing, draw this frame and fill

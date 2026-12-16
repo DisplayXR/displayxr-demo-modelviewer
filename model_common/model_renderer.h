@@ -402,6 +402,23 @@ struct ModelRenderer {
     using OverlayDrawFn = std::function<void(VkCommandBuffer cmd, const float viewMatrix[16],
                                              const float projMatrix[16], bool encodeSrgb)>;
     void setOverlayDraw(OverlayDrawFn fn) { overlayDraw_ = std::move(fn); }
+    // ── Offscreen captures (browser/model_thumbnail.h) ───────────────────────
+    // What a caller needs to render the loaded model into an image of its own
+    // with renderEye() between frames, then put the viewer back as it was.
+    VkDevice device() const { return device_; }
+    VkPhysicalDevice physicalDevice() const { return physDevice_; }
+    VkQueue queue() const { return queue_; }
+    uint32_t queueFamily() const { return queueFamily_; }
+    //! The internal targets' size: an image at least this big renders without
+    //! recreating them (renderEye sizes them to the image it is given).
+    void targetExtent(uint32_t& w, uint32_t& h) const { w = width_; h = height_; }
+    //! Draw the overlay hook (hands) or not; a capture shows the model alone.
+    void setOverlayEnabled(bool on) { overlayEnabled_ = on; }
+    //! The playhead, and a pose at any clip and time: sets the clip, poses it
+    //! at `time` and keeps the paused state. A capture poses clip 0 at 0 s
+    //! (the opening pose), renders, and poses the saved state back.
+    float animationTime() const { return animTime_; }
+    void poseAnimation(int clip, float time);
     VkRenderPass renderPass() const { return renderPass_; }
     VkSampleCountFlagBits sampleCountFlag() const { return samples_; }
     static constexpr uint32_t overlayColorAttachmentCount() { return 2; }
@@ -411,6 +428,7 @@ struct ModelRenderer {
 
 private:
     OverlayDrawFn overlayDraw_;
+    bool overlayEnabled_ = true;
     float sceneXf_[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     float sceneInv_[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     bool  sceneXfSet_ = false;

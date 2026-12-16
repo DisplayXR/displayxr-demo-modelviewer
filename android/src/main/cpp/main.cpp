@@ -48,6 +48,7 @@
 #include "mode_switch.h"     // displayxr-common: dxr::ModeSwitch, the smooth 2D<->3D ramp
 #include "asset_model_io.h"  // the browser's APK-asset reader + Samples catalog
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
+#include "model_thumbnail.h" // a user's model gets its 3D thumbnail on first open
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
@@ -205,7 +206,11 @@ std::string g_model_title;         // the loaded model's file name (load_model_p
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
 std::mutex g_picked_path_mutex;
 std::string g_picked_path;
+std::string g_picked_key;  // its thumbnail key (ThumbnailKey of the document), empty = from the file
 std::atomic<bool> g_picked_pending{false};
+// The thumbnail a user's model gets the first time it opens (model_thumbnail.h), in
+// filesDir/thumbs. `setprop debug.dxr.mv.thumbs 0` turns it off. android_main thread only.
+mvbrowser::ThumbnailOnOpen g_thumbs;
 // Live window pixel size (from the rig raw channel) for tap → fraction mapping.
 std::atomic<uint32_t> g_win_px_w{0};
 std::atomic<uint32_t> g_win_px_h{0};
@@ -1524,6 +1529,7 @@ load_model_index(struct android_app *app, int idx)
 	if (!load_model_path(path.c_str())) {
 		return false;
 	}
+	g_thumbs.Cancel();  // a bundled sample keeps its committed thumbnail
 	g_model_index.store(idx, std::memory_order_relaxed);
 	return true;
 }
@@ -2207,6 +2213,7 @@ destroy_all()
 	if (g_vk_device != VK_NULL_HANDLE) {
 		vkDeviceWaitIdle(g_vk_device);
 	}
+	g_thumbs.Cancel();  // the model goes with the renderer
 	if (g_model_ready) {
 		g_model.cleanup();
 		g_model_ready = false;
@@ -2293,6 +2300,14 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				bi.catalog = mvbrowser::AssetSampleCatalog();
 				bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
 				char prop[PROP_VALUE_MAX] = {0};
+				{
+					// Thumbnails on first open; `setprop debug.dxr.mv.thumbs 0` turns them off.
+					const bool thumbsOff = __system_property_get("debug.dxr.mv.thumbs", prop) > 0 &&
+					                       (prop[0] == '0' || prop[0] == 'o' || prop[0] == 'O');
+					g_thumbs.Init(bi.state_dir.empty() ? std::string() : bi.state_dir + "/thumbs",
+					              !thumbsOff && mvbrowser::ThumbnailsEnabledByEnv());
+					prop[0] = 0;
+				}
 				if (__system_property_get("debug.dxr.mv.browser", prop) > 0 && prop[0] == '0') {
 					LOGI("browser: disabled by debug.dxr.mv.browser=0");
 				} else {
@@ -2530,6 +2545,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelPath(
 		{
 			std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 			g_picked_path = chars;
+			g_picked_key.clear();
 		}
 		env->ReleaseStringUTFChars(jpath, chars);
 		g_picked_pending.store(true, std::memory_order_relaxed);
@@ -2655,10 +2671,11 @@ android_main(struct android_app *app)
 			}
 			// A model picked via SAF (Kotlin copies it to app storage first).
 			if (g_picked_pending.exchange(false, std::memory_order_relaxed)) {
-				std::string path;
+				std::string path, key;
 				{
 					std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 					path = g_picked_path;
+					key = g_picked_key;
 				}
 				if (!path.empty()) {
 					{
@@ -2671,7 +2688,11 @@ android_main(struct android_app *app)
 					g_spin_yaw.store(0.0f, std::memory_order_relaxed);
 					g_spin_ramp = 1.0f;
 					g_spin_hold_until = 0.0;
-					load_model_path(path.c_str());
+					if (load_model_path(path.c_str())) {
+						g_thumbs.Opened(path, key);  // its thumbnail, once it has settled
+					} else {
+						g_thumbs.Cancel();
+					}
 				}
 			}
 			// Double-tap: glide back to the initial framing (pitch 0, fit zoom,
@@ -2824,6 +2845,9 @@ android_main(struct android_app *app)
 			}
 			if (app->window != nullptr && g_session_running) {
 				render_frame();
+				// Between frames: a user's model that has settled gets its thumbnail.
+				if (g_model_ready) g_thumbs.Tick(g_model);
+				if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
 			}
 		}
 	}

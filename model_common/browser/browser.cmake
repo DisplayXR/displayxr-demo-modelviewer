@@ -13,7 +13,9 @@
 #                            displayxr::ui, Vulkan, the OpenXR headers, json.hpp,
 #                            stb_image.h and the generated grid_3d.{vert,frag}.h shader
 #                            headers (model_common/shaders.cmake), which each caller
-#                            already has)
+#                            already has; model_thumbnail.cpp also needs model_renderer.h,
+#                            common/model_orbit.h and stb_image_write.h, whose
+#                            implementation each leg's stb TU provides)
 # The caller links displayxr::ui (displayxr-common's common/ui: Dear ImGui, the ImGui
 # HUD layer, icons, text, style and the viewer chrome) -- the pieces this browser used to
 # carry as copies of the media player's. Input comes through browser_hud's own entry
@@ -31,7 +33,11 @@ set(MV_BROWSER_SOURCES
     ${MV_BROWSER_DIR}/gltf_info.cpp
     ${MV_BROWSER_DIR}/grid_3d_renderer.cpp   # needs grid_3d.{vert,frag}.h (shaders.cmake)
     ${MV_BROWSER_DIR}/model_browser.cpp
-    ${MV_BROWSER_DIR}/model_provider.cpp)
+    ${MV_BROWSER_DIR}/model_provider.cpp
+    ${MV_BROWSER_DIR}/model_thumbnail.cpp   # the view pair of a model on its first open (needs model_renderer)
+    ${MV_BROWSER_DIR}/library_cache.cpp     # the thumbnail key, the caches' limits, display-name sanitising
+    ${MV_BROWSER_DIR}/thumbnail_cache.cpp   # the thumbnail writer (needs stb_image_write)
+    ${MV_BROWSER_DIR}/thumbnail_shot.cpp)   # its pure maths: the fixed rig, the crop, the resample
 
 set(MV_BROWSER_INCLUDE_DIRS
     ${MV_BROWSER_DIR}                                  # browser_hud.h, model_browser.h, ...

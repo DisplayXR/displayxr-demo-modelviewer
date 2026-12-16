@@ -88,6 +88,7 @@ std::atomic<bool> g_chrome_help{false};       // chrome_toggle_help(), for the r
 std::atomic<bool> g_chrome_live{false};       // the last frame drew the chrome
 std::atomic<bool> g_chrome_reset{false};      // chrome_note_reset(): a "View reset" chip
 std::atomic<bool> g_reduced_motion{false};    // chrome_reduced_motion()
+std::atomic<bool> g_thumbs_changed{false};    // thumbnails_changed(), for the render thread
 
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
@@ -547,6 +548,12 @@ note_opened(const std::string &path)
 }
 
 void
+thumbnails_changed()
+{
+	g_thumbs_changed.store(true, std::memory_order_relaxed);
+}
+
+void
 disable()
 {
 	LOG_WARN("browser: the runtime rejected the HUD layer; the browser is off this session");
@@ -889,6 +896,8 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		g_showing.store(true, std::memory_order_relaxed);
 	}
 	if (page) take_folders(*hud);  // after Reset, so the folder it selects survives the show
+	// A thumbnail landed: an open page lists again (a show lists anyway, via Reset).
+	if (g_thumbs_changed.exchange(false, std::memory_order_relaxed) && page && !show) hud->provider->Refresh();
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;

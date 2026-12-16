@@ -15,9 +15,9 @@
 //   $XDG_CONFIG_HOME/displayxr/modelviewer/browser.txt             (Linux)
 // one entry per line, "recent<TAB>path" or "folder<TAB>path".
 //
-// Thumbnail-on-open (planned, shared with Android): when a model is first opened the
-// viewer will save a 512 px picture of it at ThumbnailCachePath(path). List() already
-// looks there, so the follow-up only has to write the file.
+// Thumbnails: a user's model gets a view pair the first time it opens (model_thumbnail.h),
+// saved in ThumbnailDir() under its key (thumbnail_cache.h: path + size + modified time),
+// and List() shows it from there.
 //
 // Thread-safe: List() runs on the provider's worker; the rest on any thread.
 #pragma once
@@ -56,11 +56,18 @@ public:
 	// The Catalog (model_provider.h): Samples, Recent, then each folder.
 	void List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::Source> &sources);
 
-	// Where a picture of `modelPath` is (or will be) cached: <stateDir>/thumbs/<hash>.png.
-	// List() also takes <hash>_2x1.png there, a view pair, first: the hook for a thumbnail
-	// made when a model is opened (nothing writes one yet), which would then show in the
-	// 3D grid too.
+	// Where the thumbnails of the user's models are cached: <stateDir>/thumbs ("" = none).
+	std::string ThumbnailDir() const;
+	// Where `modelPath`'s view pair is (or will be) cached: ThumbnailCacheFile(ThumbnailDir(),
+	// ThumbnailKeyForFile(modelPath)). Empty when the file cannot be read.
 	std::string ThumbnailCachePath(const std::string &modelPath) const;
+
+	// Whether `path` is one of the bundled samples beside the executable in `samplesDir`
+	// (they have committed thumbnails; a thumbnail on open is for the user's own files).
+	static bool IsSample(const std::string &path, const std::string &samplesDir);
+	// The folder where the thumbnails of the user's models are cached for a state folder
+	// (StateDir() when empty): <stateDir>/thumbs. Usable before Init.
+	static std::string ThumbnailDirFor(const std::string &stateDir = std::string());
 
 	// Whether the viewer opens `path` (by its extension: the desktop formats).
 	static bool Opens(const std::string &path);

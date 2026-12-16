@@ -30,7 +30,24 @@ projection, so a scrolling tile is never a frame behind its caption.
 The samples' thumbnails are view pairs, `thumbs/<stem>_2x1.png` (two 512 px views side by
 side), rendered by the viewer itself with `scripts/sample_thumbs/` (its 3D mode's two
 views, default lighting and backdrop wall); the 2D page
-shows the left view. A single-view thumbnail (a user model's, later) shows flat in 3D.
+shows the left view. A single-view thumbnail shows flat in 3D.
+
+A user's model gets the same kind of view pair the first time it opens
+(`model_thumbnail.{h,cpp}`, `ThumbnailOnOpen`): once it has loaded and settled (30 frames
+and a second), one offscreen pair of its OPENING view is rendered from a fixed, centred
+nominal viewer (the samples' rig: 1.2 m, 60 mm between the views, `ThumbnailShot`), at the
+opening pose of its first animation, on the normal opaque backdrop, without UI; cropped
+around the model like the samples, graded like them, and written off the render thread
+as `<key>_2x1.png` in the thumbnail cache (`thumbnail_cache.{h,cpp}`). The key is
+`ThumbnailKey(path_or_uri, size, mtime)`, one function for the writer and every reader,
+so a replaced file gets a new picture. Written to a temp name and renamed; the cache keeps
+500 files (oldest removed). A missing or failed picture is the plain icon, never an error,
+and a failed key is not tried again in that run. A file closed or changed before it
+settles gets none; bundled samples keep their committed ones. The Library shows the new
+picture at once if it is open, else the next time it shows. Off with
+`DXR_MODELVIEWER_THUMBS=0` (Android: `setprop debug.dxr.mv.thumbs 0`), and in
+deterministic runs. The capture is a free function of the renderer
+(`RenderThumbnailPair`), so it can render a model that is not on screen.
 `DXR_MODELVIEWER_BROWSER=0` turns it off on desktop (Open is then the system dialog);
 `=open` shows it at start.
 
@@ -128,9 +145,16 @@ them.
   `thumbs/<stem>_2x1.png`), Recent (the last 24 opened files) and up to 16 user folders
   (scanned to depth 4), kept in `browser.txt` in the per-user state directory
   (`%APPDATA%\DisplayXR\ModelViewer`, `~/Library/Application Support/DisplayXR/ModelViewer`,
-  `$XDG_CONFIG_HOME/displayxr/modelviewer`). `ThumbnailCachePath()` is the hook for
-  thumbnails captured when a model is opened (not built yet); a `<hash>_2x1.png` there is
-  taken first, as a view pair.
+  `$XDG_CONFIG_HOME/displayxr/modelviewer`). `ThumbnailCachePath()` names a model's
+  thumbnail in `<state dir>/thumbs` (`ThumbnailKey`); it is shown, as a view pair, when it
+  exists.
+- `library_cache.{h,cpp}` (the same file as the Gaussian Splat viewer's): `ThumbnailKey`,
+  the 500-file limit (`TrimThumbnailCache`), `SanitizeDisplayName`, and which of Android's
+  copies of opened documents go when space is short (`PlanCopyEviction`).
+  `thumbnail_cache.{h,cpp}`: a local file's key and cache file, and the writer thread.
+  `thumbnail_shot.{h,cpp}`: the capture's fixed rig, crop and resample (no Vulkan).
+  `model_thumbnail.{h,cpp}`: the capture through the renderer, and `ThumbnailOnOpen`. All
+  unit-tested in `tests/thumbnail_tests.cpp`.
 - `model_browser.{h,cpp}`: the view. Touch is a trimmed copy of the player's
   `MediaBrowser`; desktop of its `MediaBrowserDesktop` (header with Back and
   "Other files...", a sidebar of places with "Add folder...", tiles with captions, hover
@@ -145,5 +169,4 @@ Each leg's `main` wires the Open path, routes its window's mouse and keys to the
 while it shows, runs "Other files..." / "Add folder..." with its own dialogs, and records
 opened files in Recent.
 
-Left for later: thumbnails captured when a model is opened, and staging multi-file
-`.gltf` models.
+Left for later: thumbnails for models that were never opened.
