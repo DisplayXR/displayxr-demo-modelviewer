@@ -44,7 +44,7 @@ class LibraryStore(
 ) {
     companion object {
         // The Library's limits: library_cache.h's kMaxFolders, kMaxFolderDepth,
-        // kMaxFolderModels and kMaxRecent, the same on every platform.
+        // kMaxFolderFiles and kMaxRecent, the same on every platform.
         const val MAX_FOLDERS = 16
         const val MAX_DEPTH = 4
         const val MAX_FOLDER_MODELS = 1000

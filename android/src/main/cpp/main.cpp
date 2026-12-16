@@ -2599,7 +2599,7 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelDocume
 	{
 		std::lock_guard<std::mutex> lock(g_picked_path_mutex);
 		g_picked_path = path;
-		g_picked_key = !uri.empty() ? mvbrowser::ThumbnailKey(uri, (int64_t)size, (int64_t)mtimeMs) : std::string();
+		g_picked_key = !uri.empty() ? dxr::library::ThumbnailKey(uri, (int64_t)size, (int64_t)mtimeMs) : std::string();
 	}
 	g_picked_pending.store(true, std::memory_order_relaxed);
 }
@@ -2658,14 +2658,14 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativePlanCopyEvictio
     JNIEnv *env, jobject /*thiz*/, jobjectArray jpaths, jlongArray jbytes, jlongArray jlastUsed, jlong incoming,
     jlong freeBytes, jstring jkeep)
 {
-	std::vector<mvbrowser::CachedCopy> copies;
+	std::vector<dxr::library::CachedCopy> copies;
 	const jsize n = jpaths != nullptr ? env->GetArrayLength(jpaths) : 0;
 	if (n > 0 && env->GetArrayLength(jbytes) == n && env->GetArrayLength(jlastUsed) == n) {
 		std::vector<jlong> bytes((size_t)n), used((size_t)n);
 		env->GetLongArrayRegion(jbytes, 0, n, bytes.data());
 		env->GetLongArrayRegion(jlastUsed, 0, n, used.data());
 		for (jsize i = 0; i < n; ++i) {
-			mvbrowser::CachedCopy c;
+			dxr::library::CachedCopy c;
 			if (auto js = (jstring)env->GetObjectArrayElement(jpaths, i)) {
 				const char *chars = env->GetStringUTFChars(js, nullptr);  // the copies' folders: ASCII
 				if (chars != nullptr) c.path = chars;
@@ -2683,8 +2683,8 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativePlanCopyEvictio
 		if (chars != nullptr) keep = chars;
 		if (chars != nullptr) env->ReleaseStringUTFChars(jkeep, chars);
 	}
-	const std::vector<size_t> out = mvbrowser::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)freeBytes,
-	                                                            mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes, keep);
+	const std::vector<size_t> out = dxr::library::PlanCopyEviction(copies, (int64_t)incoming, (int64_t)freeBytes,
+	                                                            dxr::library::kMaxCopyBytes, dxr::library::kMinFreeBytes, keep);
 	jintArray result = env->NewIntArray((jsize)out.size());
 	if (result != nullptr && !out.empty()) {
 		std::vector<jint> v(out.begin(), out.end());
@@ -2699,7 +2699,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeSanitizeDisplayName(
     JNIEnv *env, jobject /*thiz*/, jbyteArray jname)
 {
-	return ToBytes(env, mvbrowser::SanitizeDisplayName(FromBytes(env, jname)));
+	return ToBytes(env, dxr::library::SanitizeDisplayName(FromBytes(env, jname)));
 }
 
 // ── In-app model browser JNI (browser/browser_hud.h); UI thread ─────────────

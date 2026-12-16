@@ -18,6 +18,8 @@
 
 namespace mvbrowser {
 
+using namespace dxr::library;  // library_cache.h
+
 namespace {
 
 // Item::sources bits, as the desktop's: Samples, Recent, then one per folder.

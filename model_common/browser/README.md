@@ -161,7 +161,8 @@ them.
   `$XDG_CONFIG_HOME/displayxr/modelviewer`). `ThumbnailCachePath()` names a model's
   thumbnail in `<state dir>/thumbs` (`ThumbnailKey`); it is shown, as a view pair, when it
   exists.
-- `library_cache.{h,cpp}` (the same file as the Gaussian Splat viewer's): `ThumbnailKey`,
+- `library_cache.{h,cpp}` (namespace `dxr::library`, byte for byte the same files as the
+  Gaussian Splat viewer's): `ThumbnailKey`,
   the 500-file limit (`TrimThumbnailCache`), `SanitizeDisplayName`, and which of Android's
   copies of opened documents go when space is short (`PlanCopyEviction`).
   `thumbnail_cache.{h,cpp}`: a local file's key and cache file, and the writer thread.
