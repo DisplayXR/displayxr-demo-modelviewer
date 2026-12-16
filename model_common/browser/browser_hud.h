@@ -118,6 +118,14 @@ void note_opened(const std::string &path);
 // Any thread: a thumbnail landed in the cache (model_thumbnail.h). An open Library lists
 // again, so it shows at once; a closed one lists on its next show anyway.
 void thumbnails_changed();
+// Any thread: the host's places changed (Android: a rescan of the user's folders, Recent):
+// an open Library lists again.
+void places_changed();
+// After "the cross on a folder" with no DesktopPlaces (Android): the folder's index, once.
+bool take_remove_folder(int &index);
+// Any thread (Android, after "Add folder..."): show the Library on folder `index` once the
+// next list has it.
+void show_folder(int index);
 
 // Render thread, between xrBeginFrame and xrEndFrame, BEFORE the projection is rendered
 // (render_grid_3d draws what this call laid out): when showing, draw this frame and fill

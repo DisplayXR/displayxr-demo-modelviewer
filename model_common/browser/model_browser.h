@@ -78,6 +78,9 @@ public:
 
 	// After Action::RemoveFolder: the index of the folder to forget (desktop_places.h).
 	int RemovedFolder() const { return removedFolder_; }
+	// Touch: the sources' drawer (the Menu button, when there is more than one source).
+	bool DrawerOpen() const { return drawer_; }
+	void CloseDrawer() { drawer_ = false; }
 	// Show the source whose Source::tag is `tag` once the next list arrives (a folder just added).
 	void SelectTagWhenListed(int tag) { selectTag_ = tag; }
 
@@ -95,11 +98,14 @@ public:
 	const dxr::browser::Grid3DFrame &Frame3D() const { return frame3D_; }
 
 private:
-	enum class Target { None, Grid, Back, OtherFiles, Show2D, Show3D };
+	enum class Target { None, Grid, Back, Menu, OtherFiles, Show2D, Show3D };
 
 	void TakeList();
 	void Query();
 	Action BuildTouch(float hudW, float hudH, double now);
+	// Touch: the sources as a drawer over a dimmed page, then "Add folder..."; a folder's
+	// row has a cross to forget it. Reads the pointer itself (the page under it gets none).
+	Action TouchDrawer(float hudW, float hudH, double now);
 	Action BuildDesktop(float hudW, float hudH, double now);
 	// Thumbnails for the visible tiles, then the tile at a, b: picture or glyph, badge.
 	void PumpThumbnails(size_t uploads);
@@ -134,6 +140,12 @@ private:
 	bool havePressTile_ = false;  // desktop: the tile a press started on
 	size_t pressTile_ = 0;
 	int removedFolder_ = -1;
+	bool drawer_ = false;          // touch: the sources' drawer is open
+	float drawerScroll_ = 0.0f;
+	float drawerDownY_ = 0.0f, drawerDownScroll_ = 0.0f;
+	bool drawerDragging_ = false;
+	int drawerPress_ = -1;          // the row a press started on (-1: none, -2: the scrim)
+	bool drawerPressClose_ = false; // ... on its cross
 	int selectTag_ = -1;
 	float sidebarScroll_ = 0.0f;
 	bool listed_ = false;  // a list has arrived since Reset()

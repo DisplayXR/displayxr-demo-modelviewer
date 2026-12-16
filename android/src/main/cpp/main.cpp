@@ -47,6 +47,8 @@
 #include "mode_table.h"      // displayxr-common: v27 table-changed event + v28 worst case (ADR-066)
 #include "mode_switch.h"     // displayxr-common: dxr::ModeSwitch, the smooth 2D<->3D ramp
 #include "asset_model_io.h"  // the browser's APK-asset reader + Samples catalog
+#include "android_places.h"  // the browser's Samples, Recent and the user's folders
+#include "library_cache.h"   // SanitizeDisplayName, PlanCopyEviction (the activity's copies)
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
 #include "model_thumbnail.h" // a user's model gets its 3D thumbnail on first open
 #include "sample_models.h"   // the bundled models, shared with desktop
@@ -211,6 +213,12 @@ std::atomic<bool> g_picked_pending{false};
 // The thumbnail a user's model gets the first time it opens (model_thumbnail.h), in
 // filesDir/thumbs. `setprop debug.dxr.mv.thumbs 0` turns it off. android_main thread only.
 mvbrowser::ThumbnailOnOpen g_thumbs;
+// The browser's places (android_places.h): the activity hands its folders and Recent here.
+mvbrowser::AndroidPlaces g_places;
+// A Library pick that is not a bundled sample (a document uri, or its copy's path): the
+// activity copies it if it must and opens it (nativeConsumeDocumentRequest).
+std::mutex g_doc_request_mutex;
+std::string g_doc_request;
 // Live window pixel size (from the rig raw channel) for tap → fraction mapping.
 std::atomic<uint32_t> g_win_px_w{0};
 std::atomic<uint32_t> g_win_px_h{0};
@@ -2296,8 +2304,16 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				const int32_t dpi = AConfiguration_getDensity(app->config);
 				bi.ui_scale = dpi > 0 ? (float)dpi / 240.0f : 0.0f;
 				g_chrome_px_per_dp.store(bi.ui_scale * 1.5f, std::memory_order_relaxed);  // the HUD's dp scale
-				bi.io = std::make_shared<mvbrowser::AssetModelIo>(app->activity->assetManager);
-				bi.catalog = mvbrowser::AssetSampleCatalog();
+				// Samples from the APK, Recent and the user's folders from the activity
+				// (android_places.h), listed on the provider's worker thread.
+				bi.io = std::make_shared<mvbrowser::AndroidModelIo>(app->activity->assetManager);
+				g_places.Init(app->activity->internalDataPath != nullptr
+				                  ? std::string(app->activity->internalDataPath) + "/thumbs"
+				                  : std::string());
+				bi.catalog = [](std::vector<mvbrowser::ModelEntry> &e, std::vector<dxr::browser::Source> &s) {
+					g_places.List(e, s);
+				};
+				bi.async = true;
 				bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
 				char prop[PROP_VALUE_MAX] = {0};
 				{
@@ -2552,6 +2568,97 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelPath(
 	}
 }
 
+// Strings that carry file names cross JNI as UTF-8 byte arrays: GetStringUTFChars and
+// NewStringUTF speak "modified" UTF-8, which differs for characters outside the BMP.
+static std::string FromBytes(JNIEnv *env, jbyteArray bytes)
+{
+	if (bytes == nullptr) return std::string();
+	const jsize n = env->GetArrayLength(bytes);
+	std::string out((size_t)n, '\0');
+	if (n > 0) env->GetByteArrayRegion(bytes, 0, n, (jbyte *)&out[0]);
+	return out;
+}
+
+static jbyteArray ToBytes(JNIEnv *env, const std::string &s)
+{
+	jbyteArray out = env->NewByteArray((jsize)s.size());
+	if (out != nullptr && !s.empty()) env->SetByteArrayRegion(out, 0, (jsize)s.size(), (const jbyte *)s.data());
+	return out;
+}
+
+// A user's document the activity copied into its cache (and, for a .gltf, the files it
+// refers to): `path` is the copy, `uri`, `size` and `mtimeMs` the document's, so its
+// thumbnail is keyed like the catalog's (ThumbnailKey(uri, size, mtime)). Any thread.
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOpenModelDocument(
+    JNIEnv *env, jobject /*thiz*/, jbyteArray jpath, jbyteArray juri, jlong size, jlong mtimeMs)
+{
+	const std::string path = FromBytes(env, jpath);
+	const std::string uri = FromBytes(env, juri);
+	if (path.empty()) return;
+	{
+		std::lock_guard<std::mutex> lock(g_picked_path_mutex);
+		g_picked_path = path;
+		g_picked_key = !uri.empty() ? mvbrowser::ThumbnailKey(uri, (int64_t)size, (int64_t)mtimeMs) : std::string();
+	}
+	g_picked_pending.store(true, std::memory_order_relaxed);
+}
+
+// The activity's places, as one JSON snapshot (android_places.h). Any thread (its scan thread).
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeSetLibrary(
+    JNIEnv *env, jobject /*thiz*/, jbyteArray jjson)
+{
+	if (g_places.SetSnapshot(FromBytes(env, jjson))) mvbrowser::places_changed();
+}
+
+// Polled (UI thread): a Library pick for the activity to open, once; null = none.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeDocumentRequest(
+    JNIEnv *env, jobject /*thiz*/)
+{
+	std::string uri;
+	{
+		std::lock_guard<std::mutex> lock(g_doc_request_mutex);
+		uri.swap(g_doc_request);
+	}
+	return uri.empty() ? nullptr : ToBytes(env, uri);
+}
+
+// Polled (UI thread): "Add folder..." was tapped, once.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeAddFolder(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return mvbrowser::take_add_folder() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Polled (UI thread): the index of a folder whose cross was tapped, once; -1 = none.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeRemoveFolder(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	int index = -1;
+	return mvbrowser::take_remove_folder(index) ? (jint)index : (jint)-1;
+}
+
+// After "Add folder...": show the Library on folder `index` once the next list has it.
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeShowFolder(
+    JNIEnv * /*env*/, jobject /*thiz*/, jint index)
+{
+	mvbrowser::show_folder((int)index);
+}
+
+// A document's display name made safe as one file name in the cache (library_cache.h), so
+// the activity and the native code sanitise alike. UTF-8 in, UTF-8 out.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeSanitizeDisplayName(
+    JNIEnv *env, jobject /*thiz*/, jbyteArray jname)
+{
+	return ToBytes(env, mvbrowser::SanitizeDisplayName(FromBytes(env, jname)));
+}
+
 // ── In-app model browser JNI (browser/browser_hud.h); UI thread ─────────────
 
 // True while the browser shows: touches go to it, not to the orbit.
@@ -2790,9 +2897,18 @@ android_main(struct android_app *app)
 			{
 				std::string pick;
 				if (mvbrowser::take_pick(pick)) {
-					// The pick is an APK asset name: back to its index in the samples.
+					// An APK asset name: back to its index in the samples. Anything else is the
+					// user's (a document, or its copy): the activity opens it.
+					bool sample = false;
 					for (int i = 0; i < kModelCount; ++i) {
-						if (pick == mvbrowser::kSampleModels[i].file) g_load_request.store(i, std::memory_order_relaxed);
+						if (pick == mvbrowser::kSampleModels[i].file) {
+							g_load_request.store(i, std::memory_order_relaxed);
+							sample = true;
+						}
+					}
+					if (!sample) {
+						std::lock_guard<std::mutex> lock(g_doc_request_mutex);
+						g_doc_request = pick;
 					}
 				}
 				if (mvbrowser::take_other_files()) g_open_picker_request.store(true, std::memory_order_relaxed);

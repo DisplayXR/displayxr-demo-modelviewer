@@ -88,7 +88,11 @@ std::atomic<bool> g_chrome_help{false};       // chrome_toggle_help(), for the r
 std::atomic<bool> g_chrome_live{false};       // the last frame drew the chrome
 std::atomic<bool> g_chrome_reset{false};      // chrome_note_reset(): a "View reset" chip
 std::atomic<bool> g_reduced_motion{false};    // chrome_reduced_motion()
-std::atomic<bool> g_thumbs_changed{false};    // thumbnails_changed(), for the render thread
+std::atomic<bool> g_thumbs_changed{false};    // thumbnails_changed() / places_changed(), for the render thread
+std::atomic<int> g_remove_folder{-1};          // a folder to forget, for a leg with no DesktopPlaces (Android)
+std::atomic<int> g_select_folder{-1};          // show_folder(): the folder to show once listed
+std::atomic<bool> g_drawer_open{false};        // touch: the sources' drawer is open (Back closes it)
+std::atomic<bool> g_drawer_close{false};
 
 std::mutex g_mutex;  // the pick, and the desktop input queue
 std::string g_pick;
@@ -444,6 +448,10 @@ request_back()
 	if (!g_showing.load(std::memory_order_relaxed) && !g_show_request.load(std::memory_order_relaxed)) {
 		return false;
 	}
+	if (g_drawer_open.load(std::memory_order_relaxed)) {
+		g_drawer_close.store(true, std::memory_order_relaxed);  // Back closes the drawer first
+		return true;
+	}
 	g_show_request.store(false, std::memory_order_relaxed);
 	g_hide_request.store(true, std::memory_order_relaxed);
 	return true;
@@ -551,6 +559,28 @@ void
 thumbnails_changed()
 {
 	g_thumbs_changed.store(true, std::memory_order_relaxed);
+}
+
+void
+places_changed()
+{
+	g_thumbs_changed.store(true, std::memory_order_relaxed);
+}
+
+bool
+take_remove_folder(int &index)
+{
+	index = g_remove_folder.exchange(-1, std::memory_order_relaxed);
+	return index >= 0;
+}
+
+void
+show_folder(int index)
+{
+	if (index < 0) return;
+	g_select_folder.store(index, std::memory_order_relaxed);
+	g_thumbs_changed.store(true, std::memory_order_relaxed);
+	request_show();
 }
 
 void
@@ -851,6 +881,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	if (g_hide_request.exchange(false, std::memory_order_relaxed)) {
 		g_showing.store(false, std::memory_order_relaxed);
+		g_drawer_open.store(false, std::memory_order_relaxed);
 	}
 	const bool show = g_show_request.exchange(false, std::memory_order_relaxed);
 	const bool page = g_showing.load(std::memory_order_relaxed) || show;
@@ -896,7 +927,13 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		g_showing.store(true, std::memory_order_relaxed);
 	}
 	if (page) take_folders(*hud);  // after Reset, so the folder it selects survives the show
-	// A thumbnail landed: an open page lists again (a show lists anyway, via Reset).
+	if (page) {
+		const int folder = g_select_folder.exchange(-1, std::memory_order_relaxed);
+		if (folder >= 0) hud->browser.SelectTagWhenListed(kSourceFolder + folder);
+		if (g_drawer_close.exchange(false, std::memory_order_relaxed)) hud->browser.CloseDrawer();
+	}
+	// A thumbnail landed, or the places changed: an open page lists again (a show lists
+	// anyway, via Reset).
 	if (g_thumbs_changed.exchange(false, std::memory_order_relaxed) && page && !show) hud->provider->Refresh();
 
 	const uint32_t f = hud->frame;
@@ -925,6 +962,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		hud->browser.SetGrid3D(have3D, have3D && g_grid3d.load(std::memory_order_relaxed), hud->gridDrawn);
 		hud->gridDrawn = false;
 		action = hud->browser.Build((float)hud->w, (float)hud->h, now_s());
+		g_drawer_open.store(hud->browser.DrawerOpen(), std::memory_order_relaxed);
 		hud->built = true;
 		// The chrome is off while the page shows: no sheet left open, no hit rects.
 		dxr::ui::ChromeFrame off;
@@ -996,6 +1034,9 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		if (hud->init.places != nullptr && hud->browser.RemovedFolder() >= 0) {
 			hud->init.places->RemoveFolder((size_t)hud->browser.RemovedFolder());
 			hud->provider->Refresh();
+		} else if (hud->browser.RemovedFolder() >= 0) {
+			// Android: the activity forgets it (take_remove_folder), then calls places_changed().
+			g_remove_folder.store(hud->browser.RemovedFolder(), std::memory_order_relaxed);
 		}
 		break;
 	case ModelBrowser::Action::Close: g_hide_request.store(true, std::memory_order_relaxed); break;

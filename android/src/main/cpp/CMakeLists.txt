@@ -76,11 +76,13 @@ add_subdirectory(${displayxr_common_rules_SOURCE_DIR}/common/ui
 # The runtime's overlay covers the window, so the NativeActivity input queue never
 # sees a touch: touches reach the browser through browser_hud's push_touch (JNI).
 # browser.cmake lists the shared sources (Dear ImGui comes with displayxr::ui);
-# only the logcat shim and the APK-asset reader live here, in browser/.
+# only the logcat shim, the APK-asset reader and the places the activity hands over live
+# here, in browser/.
 include(${MODEL_COMMON}/browser/browser.cmake)
 list(APPEND MV_BROWSER_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/browser/log_android.cpp      # mp::Log -> logcat
-    ${CMAKE_CURRENT_SOURCE_DIR}/browser/asset_model_io.cpp)  # ModelIo over the APK's assets
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/asset_model_io.cpp   # ModelIo over the APK's assets
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/android_places.cpp)  # Samples, Recent, the user's folders (from the activity)
 
 # ── PBR/IBL shaders → SPIR-V header arrays ────────────────────────────────
 # Compiled from the SHARED model_common/shaders. var name = <name>_<stage>_data,

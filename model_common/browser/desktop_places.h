@@ -34,6 +34,9 @@ namespace mvbrowser {
 constexpr int kSourceSamples = 1;
 constexpr int kSourceRecent = 2;
 constexpr int kSourceFolder = 100;  // + the folder's index in Folders()
+// Or'ed into a folder's tag when it cannot be read now (Android: its permission was lost,
+// or the folder is gone): listed, empty, "Unavailable", and removable.
+constexpr int kSourceUnavailable = 1 << 16;
 
 class DesktopPlaces {
 public:
