@@ -921,7 +921,11 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	if (!hud->ready) return false;
 
-	if (show && !g_showing.load(std::memory_order_relaxed)) {
+	// A show of a hidden page lists through Reset. A show of a page already up (show_folder()
+	// after "Add folder...") does not: it must list again like any other change, or the
+	// folder it asks for is never selected and the drawer misses it.
+	const bool reset = show && !g_showing.load(std::memory_order_relaxed);
+	if (reset) {
 		hud->browser.Reset();
 		hud->gridDrawn = false;  // the page starts opaque; see-through once the grid is drawn
 		g_showing.store(true, std::memory_order_relaxed);
@@ -934,7 +938,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 	}
 	// A thumbnail landed, or the places changed: an open page lists again (a show lists
 	// anyway, via Reset).
-	if (g_thumbs_changed.exchange(false, std::memory_order_relaxed) && page && !show) hud->provider->Refresh();
+	if (g_thumbs_changed.exchange(false, std::memory_order_relaxed) && page && !reset) hud->provider->Refresh();
 
 	const uint32_t f = hud->frame;
 	hud->frame = (hud->frame + 1) % kFramesInFlight;
