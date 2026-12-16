@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "desktop_places.h"
 
+#include "library_cache.h"
 #include "sample_models.h"
 #include "thumbnail_cache.h"
 
@@ -32,10 +33,8 @@ namespace mvbrowser {
 
 namespace {
 
-constexpr size_t kMaxRecent = 24;
-constexpr size_t kMaxFolders = 16;      // source bits 2..17
-constexpr int kMaxFolderDepth = 4;      // levels below the folder
-constexpr size_t kMaxFolderModels = 1000;
+// kMaxRecent, kMaxFolders (source bits 2..17), kMaxFolderDepth, kMaxFolderModels: the
+// Library's limits, shared with Android (library_cache.h).
 
 constexpr int kBitSamples = 0;
 constexpr int kBitRecent = 1;

@@ -188,9 +188,9 @@ ModelBrowser::Reset()
 	wasDown_ = false;
 	havePressTile_ = false;
 	listed_ = false;
-	drawer_ = false;
-	drawerPress_ = -1;
-	drawerScroll_ = 0.0f;
+	placesOpen_ = false;
+	pressedRow_ = -1;
+	pressedRemove_ = false;
 	if (provider_ == nullptr) return;
 	provider_->Refresh();
 	TakeList();
@@ -367,8 +367,6 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 {
 	ImDrawList *dl = ImGui::GetBackgroundDrawList();
 	const ImGuiIO &io = ImGui::GetIO();
-	// Under the open drawer the page is opaque (the scrim dims the pictures on it).
-	const bool seeThrough = seeThrough_ && !drawer_;
 
 	// ── Layout, HUD pixels ──
 	const float margin = std::round(Dp(16.0f));
@@ -378,11 +376,6 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	const float button = std::round(Dp(48.0f));
 	const ImVec2 backA(margin, top + (barH - button) * 0.5f);
 	const ImVec2 backB(backA.x + button, backA.y + button);
-	// More than one source (Android: Samples, Recent, the user's folders): a Menu button
-	// after Back opens them as a drawer, with "Add folder...".
-	const bool places = library_.Sources().size() > 1;
-	const ImVec2 menuA(backB.x + std::round(Dp(4.0f)), backA.y);
-	const ImVec2 menuB(places ? menuA.x + button : backB.x, backB.y);
 
 	// The top bar, left to right: Back, the source's name, "2D | 3D", "Other files...".
 	// At full size a phone held upright (about 360 dp) has no room for all of it, so the
@@ -390,10 +383,13 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	// (a round 48 dp button), then the switch's segments narrow, then the title is cut
 	// (FitText). Nothing is ever drawn over anything else.
 	const char *kOther = "Other files...";
-	const char *title = library_.Sources().empty()            ? "Samples"
-	                    : source_ < library_.Sources().size() ? library_.Sources()[source_].name.c_str()
-	                                                          : library_.Sources()[0].name.c_str();
-	const float titleX = menuB.x + std::round(Dp(12.0f));
+	const std::vector<dxr::browser::Source> &sources = library_.Sources();
+	const char *title = sources.empty() ? "Samples" : sources[std::min(source_, sources.size() - 1)].name.c_str();
+	// More than one place (Samples, Recent, the folders): the title opens the places sheet,
+	// and shows a chevron to say so.
+	const bool places = sources.size() > 1;
+	const float chevronW = places ? std::round(Dp(28.0f)) : 0.0f;
+	const float titleX = backB.x + std::round(Dp(12.0f));
 	float otherTextW = 0.0f, titleW = 0.0f, switchTextW = 0.0f;
 	{
 		FontScope f(TextStyle::Row);
@@ -412,7 +408,7 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	float segW = std::max(segMin, std::round(Dp(56.0f)));
 	bool otherCompact = false;
 	auto rightW = [&](float pillW) { return pillW + (toggleShown_ ? gap + 2.0f * segW : 0.0f); };
-	auto titleRoom = [&](float pillW) { return hudW - margin - rightW(pillW) - gap - titleX; };
+	auto titleRoom = [&](float pillW) { return hudW - margin - rightW(pillW) - gap - titleX - chevronW; };
 	if (titleRoom(fullPillW) < titleW) {
 		otherCompact = true;
 		if (titleRoom(button) < titleW) segW = std::max(segMin, std::round(Dp(44.0f)));
@@ -436,6 +432,34 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	const float gridBottom = hudH - dxr::ui::g_systemBarBottom;
 	const float viewH = std::max(0.0f, gridBottom - gridTop);
 
+	// The title's hit area (it opens the places sheet), and the sheet: one row per place,
+	// then "Add folder...", under the top bar at the left. A folder's row has a button to
+	// remove it from the list. Rows shrink (to 44 dp) before the sheet would run off the page.
+	float titleTextW = 0.0f;
+	{
+		FontScope f(TextStyle::Title);
+		titleTextW = std::min(titleMaxW, ImGui::CalcTextSize(title).x);
+	}
+	const ImVec2 titleA(titleX - std::round(Dp(8.0f)), top);
+	const ImVec2 titleB(titleX + titleTextW + chevronW, top + barH);
+	const size_t sheetRows = sources.size() + 1;
+	const float sheetW = std::min(hudW - 2.0f * margin, std::round(Dp(360.0f)));
+	const float sheetPad = std::round(Dp(8.0f));
+	float rowH = std::round(Dp(56.0f));
+	const float sheetRoom = std::max(0.0f, viewH - margin - 2.0f * sheetPad);
+	if (rowH * (float)sheetRows > sheetRoom) rowH = std::max(std::round(Dp(44.0f)), std::floor(sheetRoom / (float)sheetRows));
+	const ImVec2 sheetA(margin, gridTop);
+	const ImVec2 sheetB(margin + sheetW, gridTop + 2.0f * sheetPad + rowH * (float)sheetRows);
+	const float removeW = std::round(Dp(48.0f));
+	auto sheetRowAt = [&](float x, float y, bool &onRemove) {
+		onRemove = false;
+		if (x < sheetA.x || x >= sheetB.x || y < sheetA.y + sheetPad || y >= sheetB.y - sheetPad) return -1;
+		const int row = (int)((y - sheetA.y - sheetPad) / rowH);
+		if (row < 0 || row >= (int)sheetRows) return -1;
+		onRemove = row < (int)sources.size() && sources[row].tag >= kSourceFolder && x >= sheetB.x - removeW;
+		return row;
+	};
+
 	// The grid: the player's column rule, then capped so five models make big tiles.
 	const float dp = Dp(1.0f);
 	const float widthDp = (hudW - 2.0f * margin) / dp;
@@ -452,19 +476,44 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	grid_.Build({shown_.size()}, false, columns, tile, gutter, 0.0f, tile + captionH);
 
 	// ── Pointer (ImGuiLayer::PushPointer feeds io; one finger) ──
-	// While the drawer is open it takes the pointer (TouchDrawer, after the page is drawn).
 	Action action = Action::None;
-	const bool drawerWas = drawer_;
 	const bool down = io.MouseDown[0];
 	const bool valid = ImGui::IsMousePosValid(&io.MousePos);
 	const float mx = io.MousePos.x, my = io.MousePos.y;
-	if (drawerWas) {
-		// The page under the drawer gets nothing.
+	if (placesOpen_ && !places) placesOpen_ = false;
+	if (placesOpen_) {
+		// The sheet takes every touch: a row picks, a press elsewhere closes it.
+		if (down && !wasDown_ && valid) {
+			bool onRemove = false;
+			pressedRow_ = sheetRowAt(mx, my, onRemove);
+			pressedRemove_ = onRemove;
+			pressed_ = pressedRow_ >= 0 ? Target::Sheet : Target::None;
+		} else if (!down && wasDown_) {
+			bool onRemove = false;
+			const int row = valid ? sheetRowAt(mx, my, onRemove) : pressedRow_;
+			if (pressed_ == Target::Sheet && row == pressedRow_ && (!valid || onRemove == pressedRemove_)) {
+				if (row == (int)sources.size()) {
+					action = Action::AddFolder;
+				} else if (pressedRemove_) {
+					removedFolder_ = (sources[row].tag & ~kSourceUnavailable) - kSourceFolder;
+					action = Action::RemoveFolder;
+				} else if ((size_t)row != source_) {
+					source_ = (size_t)row;
+					Query();
+					grid_.Reset();
+				}
+				placesOpen_ = false;
+			} else if (pressed_ != Target::Sheet) {
+				placesOpen_ = false;  // a press outside the sheet
+			}
+			pressed_ = Target::None;
+			pressedRow_ = -1;
+		}
 	} else if (down && !wasDown_ && valid) {
 		if (Inside(mx, my, backA, backB)) {
 			pressed_ = Target::Back;
-		} else if (places && Inside(mx, my, menuA, menuB)) {
-			pressed_ = Target::Menu;
+		} else if (places && Inside(mx, my, titleA, titleB)) {
+			pressed_ = Target::Title;
 		} else if (Inside(mx, my, otherA, otherB)) {
 			pressed_ = Target::OtherFiles;
 		} else if (switchSegment(mx, my) >= 0) {
@@ -486,10 +535,8 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 			}
 		} else if (pressed_ == Target::Back && (!valid || Inside(mx, my, backA, backB))) {
 			action = Action::Close;
-		} else if (pressed_ == Target::Menu && (!valid || Inside(mx, my, menuA, menuB))) {
-			drawer_ = true;
-			drawerPress_ = -1;
-			drawerScroll_ = 0.0f;
+		} else if (pressed_ == Target::Title && (!valid || Inside(mx, my, titleA, titleB))) {
+			placesOpen_ = true;
 		} else if (pressed_ == Target::OtherFiles && (!valid || Inside(mx, my, otherA, otherB))) {
 			action = Action::OtherFiles;
 		} else if (pressed_ == Target::Show2D || pressed_ == Target::Show3D) {
@@ -500,12 +547,12 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 		}
 		pressed_ = Target::None;
 	}
-	if (!drawerWas) wasDown_ = down;
+	wasDown_ = down;
 	grid_.Update(now);
 
 	// ── Draw ──
 	// In 3D, once the projection layer shows the grid, the band is left see-through.
-	if (!seeThrough) dl->AddRectFilled(ImVec2(0, 0), ImVec2(hudW, hudH), kPage);
+	if (!seeThrough_) dl->AddRectFilled(ImVec2(0, 0), ImVec2(hudW, hudH), kPage);
 	BeginFrame3D(hudW, hudH, 0.0f, gridTop, hudW, gridBottom, std::round(Dp(kFade3D)));
 
 	// Grid first, clipped to its band, so it scrolls under the bars.
@@ -519,7 +566,7 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 		const ImVec2 b(a.x + tile, a.y + tile);
 		const dxr::browser::Item &item = library_.Items()[shown_[t.position]];
 		const bool paired = AddPairTile(item, a.x, a.y, b.x, b.y);
-		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, false, !(paired && seeThrough));
+		DrawTilePicture(dl, item, a.x, a.y, b.x, b.y, rounding, false, !(paired && seeThrough_));
 		if (t.pressed) dl->AddRectFilled(a, b, kPressed, rounding);
 		FontScope f(TextStyle::Row);
 		const std::string caption = dxr::ui::FitText(item.Caption(), tile);
@@ -533,16 +580,19 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(hudW, gridTop), kPage);
 	if (pressed_ == Target::Back) dl->AddRectFilled(backA, backB, kPillPressed, button * 0.5f);
 	dxr::ui::DrawGlyph(dl, Glyph::Back, ImVec2((backA.x + backB.x) * 0.5f, (backA.y + backB.y) * 0.5f), button, kText);
-	if (places) {
-		if (pressed_ == Target::Menu) dl->AddRectFilled(menuA, menuB, kPillPressed, button * 0.5f);
-		dxr::ui::DrawGlyph(dl, Glyph::Menu, ImVec2((menuA.x + menuB.x) * 0.5f, (menuA.y + menuB.y) * 0.5f), button,
-		                  kText);
+	if (pressed_ == Target::Title || placesOpen_) {
+		dl->AddRectFilled(ImVec2(titleA.x, titleA.y + (barH - button) * 0.5f),
+		                  ImVec2(titleB.x, titleA.y + (barH + button) * 0.5f), kPill, std::round(Dp(8.0f)));
 	}
 	{
 		FontScope f(TextStyle::Title);
 		const std::string fitted = dxr::ui::FitText(title, titleMaxW);
 		const float h = ImGui::GetFontSize();
 		dl->AddText(ImVec2(titleX, std::round(top + (barH - h) * 0.5f)), kText, fitted.c_str());
+	}
+	if (places) {
+		dxr::ui::DrawGlyph(dl, Glyph::ChevronDown, ImVec2(titleX + titleTextW + chevronW * 0.5f, top + barH * 0.5f),
+		                  Dp(24.0f), kTextDim);
 	}
 	dl->AddRectFilled(otherA, otherB, pressed_ == Target::OtherFiles ? kPillPressed : kPill, pillH * 0.5f);
 	if (otherCompact) {
@@ -564,135 +614,53 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 
 	// Under the system bar: the page, not the grid.
 	dl->AddRectFilled(ImVec2(0.0f, gridBottom), ImVec2(hudW, hudH), kPage);
-	if (drawerWas) {
-		const Action a = TouchDrawer(hudW, hudH, now);
-		if (a != Action::None) action = a;
-	}
-	return action;
-}
 
-ModelBrowser::Action
-ModelBrowser::TouchDrawer(float hudW, float hudH, double now)
-{
-	(void)now;
-	ImDrawList *dl = ImGui::GetForegroundDrawList();
-	const ImGuiIO &io = ImGui::GetIO();
-	const std::vector<dxr::browser::Source> &sources = library_.Sources();
-
-	// ── Layout: a panel on the left, the page dimmed beside it ──
-	const float panelW = std::min(std::round(hudW * 0.8f), std::round(Dp(360.0f)));
-	const float top = dxr::ui::g_systemBarTop;
-	const float bottom = hudH - dxr::ui::g_systemBarBottom;
-	const float pad = std::round(Dp(12.0f));
-	const float rowH = std::round(Dp(56.0f));
-	const float icon = std::round(Dp(24.0f));
-	const float closeW = std::round(Dp(48.0f));
-	const size_t rows = sources.size() + 1;  // + Add folder...
-	const float contentH = pad * 2.0f + (float)rows * rowH;
-	const float limit = std::max(0.0f, contentH - (bottom - top));
-	drawerScroll_ = std::clamp(drawerScroll_, 0.0f, limit);
-	auto rowAt = [&](float x, float y) {
-		if (x < 0.0f || x >= panelW || y < top || y >= bottom) return -1;
-		const float r = (y - top - pad + drawerScroll_) / rowH;
-		return r < 0.0f || r >= (float)rows ? -1 : (int)r;
-	};
-	auto isFolder = [&](int r) { return r >= 0 && r < (int)sources.size() && sources[r].tag >= kSourceFolder; };
-	auto onClose = [&](int r, float x) { return isFolder(r) && x >= panelW - pad - closeW; };
-
-	// ── Pointer: a tap picks a row (or a folder's cross); a drag scrolls; the scrim closes ──
-	Action action = Action::None;
-	const bool down = io.MouseDown[0];
-	const bool valid = ImGui::IsMousePosValid(&io.MousePos);
-	const float mx = io.MousePos.x, my = io.MousePos.y;
-	const float slop = Dp(8.0f);
-	if (down && !wasDown_ && valid) {
-		drawerDragging_ = false;
-		drawerDownY_ = my;
-		drawerDownScroll_ = drawerScroll_;
-		drawerPress_ = mx >= panelW ? -2 : rowAt(mx, my);
-		drawerPressClose_ = onClose(drawerPress_, mx);
-	} else if (down && valid && drawerPress_ != -2) {
-		if (!drawerDragging_ && std::fabs(my - drawerDownY_) > slop) drawerDragging_ = true;
-		if (drawerDragging_) drawerScroll_ = std::clamp(drawerDownScroll_ - (my - drawerDownY_), 0.0f, limit);
-	} else if (!down && wasDown_) {
-		const int r = valid ? (mx >= panelW ? -2 : rowAt(mx, my)) : drawerPress_;
-		if (drawerPress_ == -2 && r == -2) {
-			drawer_ = false;
-		} else if (!drawerDragging_ && r >= 0 && r == drawerPress_) {
-			if (r == (int)sources.size()) {
-				action = Action::AddFolder;
-				drawer_ = false;
-			} else if (drawerPressClose_ && (!valid || onClose(r, mx))) {
-				removedFolder_ = (sources[r].tag & ~kSourceUnavailable) - kSourceFolder;
-				action = Action::RemoveFolder;
-			} else {
-				if ((size_t)r != source_) {
-					source_ = (size_t)r;
-					Query();
-					grid_.Reset();
-				}
-				drawer_ = false;
-			}
-		}
-		drawerPress_ = -1;
-		drawerDragging_ = false;
-	}
-	wasDown_ = down;
-
-	// ── Draw ──
-	dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(hudW, hudH), IM_COL32(0, 0, 0, 140));  // the scrim
-	dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(panelW, hudH), kPanel);
-	dl->PushClipRect(ImVec2(0.0f, top), ImVec2(panelW, bottom), true);
-	float y = top + pad - std::round(drawerScroll_);
-	for (size_t k = 0; k < rows; ++k, y += rowH) {
-		const ImVec2 a(pad, y), b(panelW - pad, y + rowH);
-		if (b.y < top || a.y > bottom) continue;
-		const bool add = k == sources.size();
-		const int tag = add ? 0 : sources[k].tag;
-		const bool folder = !add && tag >= kSourceFolder;
-		const bool unavailable = folder && (tag & kSourceUnavailable) != 0;
-		const bool on = !add && k == source_;
-		const bool held = drawerPress_ == (int)k && !drawerDragging_;
+	// The places sheet, over everything.
+	if (placesOpen_) {
 		const float rounding = std::round(Dp(12.0f));
-		if (on) {
-			dl->AddRectFilled(a, b, kAccentWeak, rounding);
-		} else if (held && !drawerPressClose_) {
-			dl->AddRectFilled(a, b, kPressFill, rounding);
+		dl->AddRectFilled(sheetA, sheetB, kSurface, rounding);
+		dl->AddRect(sheetA, sheetB, kLine, rounding);
+		const float icon = std::round(Dp(24.0f));
+		for (size_t k = 0; k < sheetRows; ++k) {
+			const bool add = k == sources.size();
+			const ImVec2 a(sheetA.x + sheetPad, sheetA.y + sheetPad + rowH * (float)k);
+			const ImVec2 b(sheetB.x - sheetPad, a.y + rowH);
+			const int tag = add ? 0 : sources[k].tag;
+			const bool folder = !add && tag >= kSourceFolder;
+			const bool on = !add && k == source_;
+			if (on) dl->AddRectFilled(a, b, kAccentWeak, std::round(Dp(8.0f)));
+			if (pressed_ == Target::Sheet && pressedRow_ == (int)k && !pressedRemove_)
+				dl->AddRectFilled(a, b, kPressFill, std::round(Dp(8.0f)));
+			const Glyph glyph = add ? Glyph::Folder
+			                    : tag == kSourceRecent ? Glyph::Recent
+			                    : folder               ? Glyph::Pin
+			                                           : Glyph::AllMedia;
+			const float cy = a.y + rowH * 0.5f;
+			dxr::ui::DrawGlyph(dl, glyph, ImVec2(a.x + Dp(12.0f) + icon * 0.5f, cy), icon * 1.4f, on ? kAccent : kTextDim, on);
+			const float textX = a.x + Dp(12.0f) + icon + Dp(16.0f);
+			float right = b.x - Dp(12.0f);
+			FontScope f(TextStyle::Row);
+			const float h = ImGui::GetFontSize();
+			if (folder) {
+				// Remove it from the list (the folder itself is not touched).
+				const ImVec2 ra(b.x - removeW, a.y + (rowH - removeW) * 0.5f);
+				const ImVec2 rb(b.x, ra.y + removeW);
+				if (pressed_ == Target::Sheet && pressedRow_ == (int)k && pressedRemove_)
+					dl->AddRectFilled(ra, rb, kPressFill, removeW * 0.5f);
+				dxr::ui::DrawGlyph(dl, Glyph::Close, ImVec2((ra.x + rb.x) * 0.5f, cy), Dp(20.0f), kTextDim);
+				right = ra.x - Dp(4.0f);
+			} else if (!add) {
+				char count[16];
+				std::snprintf(count, sizeof(count), "%d", sources[k].count);
+				right -= ImGui::CalcTextSize(count).x;
+				dl->AddText(ImVec2(std::round(right), std::round(cy - h * 0.5f)), kTextFaint, count);
+				right -= Dp(12.0f);
+			}
+			const std::string label = add ? std::string("Add folder...") : sources[k].name;
+			dl->AddText(ImVec2(std::round(textX), std::round(cy - h * 0.5f)), on ? kText : kTextDim,
+			            dxr::ui::FitText(label, std::max(0.0f, right - textX)).c_str());
 		}
-		const Glyph glyph = add ? Glyph::Folder
-		                    : tag == kSourceRecent ? Glyph::Recent
-		                    : folder               ? Glyph::Pin
-		                                           : Glyph::AllMedia;
-		const ImU32 fg = unavailable ? kTextFaint : on ? kAccent : kText;
-		dxr::ui::DrawGlyph(dl, glyph, ImVec2(a.x + Dp(12.0f) + icon * 0.5f, a.y + rowH * 0.5f), icon * 1.6f, fg, on);
-		const float textX = a.x + Dp(12.0f) + icon + Dp(16.0f);
-		float right = b.x - Dp(8.0f);
-		FontScope f(TextStyle::Row);
-		const float textY = std::round(a.y + (rowH - ImGui::GetFontSize()) * 0.5f);
-		if (folder) {
-			// The cross that forgets the folder: always shown (no hover on touch).
-			const ImVec2 ca(b.x - closeW, a.y + (rowH - closeW) * 0.5f), cb(b.x, ca.y + closeW);
-			if (held && drawerPressClose_) dl->AddRectFilled(ca, cb, kPressFill, closeW * 0.5f);
-			dxr::ui::DrawGlyph(dl, Glyph::Close, ImVec2((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f), closeW * 0.6f,
-			                  kTextDim);
-			right = ca.x - Dp(4.0f);
-		}
-		if (unavailable) {
-			const char *note = "Unavailable";
-			right -= ImGui::CalcTextSize(note).x;
-			dl->AddText(ImVec2(right, textY), kTextFaint, note);
-			right -= Dp(8.0f);
-		} else if (!add) {
-			char count[16];
-			std::snprintf(count, sizeof(count), "%d", sources[k].count);
-			right -= ImGui::CalcTextSize(count).x;
-			dl->AddText(ImVec2(right, textY), kTextFaint, count);
-			right -= Dp(8.0f);
-		}
-		const std::string label = add ? std::string("Add folder...") : sources[k].name;
-		dl->AddText(ImVec2(textX, textY), fg, dxr::ui::FitText(label, std::max(0.0f, right - textX)).c_str());
 	}
-	dl->PopClipRect();
 	return action;
 }
 

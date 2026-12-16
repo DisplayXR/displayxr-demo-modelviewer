@@ -6,7 +6,7 @@ and one copy of it serves all four legs:
 
 | Leg | Look | Sources | Open (Ctrl+O / Load) |
 |---|---|---|---|
-| Android | touch (`Look::Touch`) | Samples (APK assets), Recent, the user's folders (a drawer behind the Menu button) | always the browser |
+| Android | touch (`Look::Touch`) | Samples (APK assets), Recent, the user's folders (a sheet under the title) | always the browser |
 | Windows, macOS, Linux | mouse and keyboard (`Look::Desktop`) | Samples (beside the executable), Recent, the user's folders | the browser when **standalone**; under a workspace controller, the workspace's file dialog (`XR_DXR_workspace_file_dialog`) as before |
 
 While it shows, the page is a full-window `XR_DXR` window-space layer over the model
