@@ -75,6 +75,9 @@ class LibraryStore(
     private class Recent(val doc: Doc, val persisted: Boolean)
 
     private val lock = Any()
+    // Documents whose provider said they no longer exist (a copy failed with "not found"):
+    // a permission of their own does not keep them in Recent.
+    private val missing = HashSet<String>()
     private val folders = ArrayList<Folder>()
     private var scanned: List<Scanned> = emptyList()
     private val recent = ArrayList<Recent>()  // newest first
@@ -160,6 +163,7 @@ class LibraryStore(
 
     // A document was opened: the top of Recent.
     fun noteOpened(d: Doc, persisted: Boolean) = synchronized(lock) {
+        missing.remove(d.uri)
         val was = recent.firstOrNull { it.doc.uri == d.uri }
         recent.removeAll { it.doc.uri == d.uri }
         recent.add(0, Recent(d, persisted || was?.persisted == true))
@@ -179,8 +183,9 @@ class LibraryStore(
 
     // Whether a Recent entry can still be read: through its folder, or its own permission.
     private fun readable(r: Recent): Boolean =
-        (r.doc.treeUri.isNotEmpty() && folders.any { it.treeUri == r.doc.treeUri } && hasPermission(r.doc.treeUri)) ||
-            (r.persisted && hasPermission(r.doc.uri))
+        r.doc.uri !in missing &&
+            ((r.doc.treeUri.isNotEmpty() && folders.any { it.treeUri == r.doc.treeUri } && hasPermission(r.doc.treeUri)) ||
+                (r.persisted && hasPermission(r.doc.uri)))
 
     // Recent entries whose copy is gone and that cannot be read any more go. Holds the lock.
     private fun dropUnreachableRecent() {
@@ -546,6 +551,7 @@ class LibraryStore(
         true
     } catch (t: Throwable) {
         Log.w(TAG, "library: copy of $src failed", t)
+        if (t is java.io.FileNotFoundException) synchronized(lock) { missing.add(src.toString()) }
         false
     }
 
