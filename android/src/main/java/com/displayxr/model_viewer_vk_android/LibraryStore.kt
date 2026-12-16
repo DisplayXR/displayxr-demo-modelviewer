@@ -9,10 +9,17 @@
 //    levels deep and MAX_FOLDER_MODELS models at most (the desktop's limits), each time the
 //    Library opens, on a worker thread. A folder whose permission was lost, or that is gone,
 //    is listed as unavailable (never a crash) and can be removed.
+//  - Recent: every model opened from a folder or with "Other files...", newest first,
+//    MAX_RECENT at most.
 //  - Opening a document copies it into the app's cache (cacheDir/library/<id>/), and for a
 //    .gltf the files it refers to as well (buffers, images: relative uris inside the glTF's
 //    own folder). File names are sanitised by the native SanitizeDisplayName, and no path
 //    can leave the copy's folder. The copy is what the native loader opens.
+//  - The copies are limited (PlanCopyEviction, library_cache.h): 2 GB in all, and never
+//    leaving the device with less than 1 GB free; the least recently used go first, never
+//    the open model's. A removed copy is made again on the next open when the document can
+//    still be read (its folder is still added, or a persisted permission on the document);
+//    otherwise its Recent entry goes too.
 //
 // State lives in filesDir/library.json and survives restarts. Everything here runs off the
 // UI and render threads (the activity calls it from worker threads); `lock` guards it.
@@ -39,6 +46,7 @@ class LibraryStore(
         const val MAX_FOLDERS = 16
         const val MAX_DEPTH = 4
         const val MAX_FOLDER_MODELS = 1000
+        const val MAX_RECENT = 24
         private const val STATE_FILE = "library.json"
         private const val TAG = "model_viewer"
         private const val COMPLETE = ".complete"  // a copy's folder holds every file it needs
@@ -60,15 +68,27 @@ class LibraryStore(
 
     private class Scanned(val folder: Folder, val available: Boolean, val docs: List<Doc>)
 
+    // A Recent entry: the document, and whether its own read permission was persisted
+    // ("Other files..."; a folder's document reads through the folder's permission).
+    private class Recent(val doc: Doc, val persisted: Boolean)
+
     private val lock = Any()
     private val folders = ArrayList<Folder>()
     private var scanned: List<Scanned> = emptyList()
+    private val recent = ArrayList<Recent>()  // newest first
     val copyRoot = File(ctx.cacheDir, "library")
+
+    // The open model's copy (never evicted), and the PlanCopyEviction call (native, JNI).
+    @Volatile var openCopy: File? = null
+    var planEviction: ((paths: Array<String>, bytes: LongArray, lastUsed: LongArray, incoming: Long,
+                        free: Long, keep: String) -> IntArray)? = null
 
     // ── State ───────────────────────────────────────────────────────────────
 
     fun load() = synchronized(lock) {
         folders.clear()
+        // The single copy the viewer used to keep (filesDir/picked) is not used any more.
+        File(ctx.filesDir, "picked").deleteRecursively()
         try {
             val f = File(ctx.filesDir, STATE_FILE)
             if (!f.isFile) return@synchronized
@@ -107,9 +127,103 @@ class LibraryStore(
         }
     }
 
-    // Recent (a later step) adds its own state here.
-    private fun loadMore(@Suppress("UNUSED_PARAMETER") j: JSONObject) {}
-    private fun saveMore(@Suppress("UNUSED_PARAMETER") j: JSONObject) {}
+    private fun loadMore(j: JSONObject) {
+        recent.clear()
+        val ra = j.optJSONArray("recent") ?: JSONArray()
+        for (i in 0 until ra.length()) {
+            val o = ra.optJSONObject(i) ?: continue
+            val d = Doc(
+                o.optString("uri"), o.optString("tree"), o.optString("rel"), o.optString("name", "model"),
+                o.optLong("size"), o.optLong("mtime"),
+            )
+            if (d.uri.isNotEmpty() && recent.size < MAX_RECENT && recent.none { it.doc.uri == d.uri }) {
+                recent.add(Recent(d, o.optBoolean("persisted")))
+            }
+        }
+    }
+
+    private fun saveMore(j: JSONObject) {
+        val ra = JSONArray()
+        for (r in recent) {
+            ra.put(
+                JSONObject().put("uri", r.doc.uri).put("tree", r.doc.treeUri).put("rel", r.doc.relPath)
+                    .put("name", r.doc.name).put("size", r.doc.size).put("mtime", r.doc.mtime)
+                    .put("persisted", r.persisted),
+            )
+        }
+        j.put("recent", ra)
+    }
+
+    // ── Recent ──────────────────────────────────────────────────────────────
+
+    // A document was opened: the top of Recent.
+    fun noteOpened(d: Doc, persisted: Boolean) = synchronized(lock) {
+        val was = recent.firstOrNull { it.doc.uri == d.uri }
+        recent.removeAll { it.doc.uri == d.uri }
+        recent.add(0, Recent(d, persisted || was?.persisted == true))
+        while (recent.size > MAX_RECENT) recent.removeAt(recent.size - 1)
+        save()
+    }
+
+    // Whether a Recent entry can still be read: through its folder, or its own permission.
+    private fun readable(r: Recent): Boolean =
+        (r.doc.treeUri.isNotEmpty() && folders.any { it.treeUri == r.doc.treeUri } && hasPermission(r.doc.treeUri)) ||
+            (r.persisted && hasPermission(r.doc.uri))
+
+    // Recent entries whose copy is gone and that cannot be read any more go. Holds the lock.
+    private fun dropUnreachableRecent() {
+        val gone = recent.filter { r ->
+            val copy = copyFileFor(r.doc)
+            !(copy != null && copy.isFile && isComplete(copy.parentFile)) && !readable(r)
+        }
+        if (gone.isEmpty()) return
+        recent.removeAll(gone.toSet())
+        save()
+        for (r in gone) {
+            Log.i(TAG, "library: ${r.doc.name} left Recent (its copy is gone and it cannot be read)")
+            if (r.persisted) releaseDocument(r.doc.uri)
+        }
+    }
+
+    private fun releaseDocument(uri: String) {
+        try {
+            ctx.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // A document from "Other files...": what Recent and the thumbnail key need of it, with
+    // its read permission persisted when the provider allows it.
+    fun pickedDocument(uri: Uri): Pair<Doc, Boolean> {
+        var persisted = false
+        try {
+            ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            persisted = true
+        } catch (_: Throwable) {
+            // Not offered by this provider: Recent keeps the copy while it lasts.
+        }
+        var name = ""
+        var size = 0L
+        var mtime = 0L
+        try {
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }
+                        ?.let { name = c.getString(it) ?: "" }
+                    c.getColumnIndex(android.provider.OpenableColumns.SIZE).takeIf { it >= 0 }
+                        ?.let { if (!c.isNull(it)) size = c.getLong(it) }
+                    c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED).takeIf { it >= 0 }
+                        ?.let { if (!c.isNull(it)) mtime = c.getLong(it) }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (name.isEmpty()) {
+            name = (uri.lastPathSegment ?: "model.glb").substringAfterLast('/').substringAfterLast(':')
+        }
+        if (!isModel(name)) name += ".glb"  // the loader tells .gltf from .glb by the name
+        return Pair(Doc(uri.toString(), "", "", name, size, mtime), persisted)
+    }
 
     // ── Folders ─────────────────────────────────────────────────────────────
 
@@ -158,9 +272,9 @@ class LibraryStore(
         }
     }
 
-    // Recent (a later step) may keep using a removed folder's documents.
+    // Recent keeps using a removed folder's permission while it lists its documents.
     private fun usesPermission(treeUri: String): Boolean = synchronized(lock) {
-        folders.any { it.treeUri == treeUri }
+        folders.any { it.treeUri == treeUri } || recent.any { it.doc.treeUri == treeUri }
     }
 
     private fun hasPermission(uri: String): Boolean =
@@ -246,6 +360,7 @@ class LibraryStore(
 
     // The snapshot of the last scan, plus Recent.
     fun snapshot(): String = synchronized(lock) {
+        dropUnreachableRecent()
         val j = JSONObject()
         val fa = JSONArray()
         // A folder added since the last scan shows (empty) until the next one.
@@ -269,11 +384,17 @@ class LibraryStore(
             .put("copy", if (copy != null && isComplete(copy.parentFile)) copy.path else "")
     }
 
-    // Recent (a later step).
-    private fun recentJson(): JSONArray = JSONArray()
+    private fun recentJson(): JSONArray {
+        val a = JSONArray()
+        for (r in recent) a.put(docJson(r.doc))
+        return a
+    }
 
     // The document a Library pick names: its uri, or the path of its copy.
     fun findDoc(entry: String): Doc? = synchronized(lock) {
+        for (r in recent) {
+            if (r.doc.uri == entry || copyFileFor(r.doc)?.path == entry) return r.doc
+        }
         for (s in scanned) {
             for (d in s.docs) {
                 if (d.uri == entry || copyFileFor(d)?.path == entry) return d
@@ -317,6 +438,7 @@ class LibraryStore(
             return main
         }
         dir.deleteRecursively()
+        evict(d.size)  // room first
         if (!dir.mkdirs()) return null
         if (!copyDocument(Uri.parse(d.uri), main)) {
             dir.deleteRecursively()
@@ -325,6 +447,30 @@ class LibraryStore(
         if (d.name.endsWith(".gltf", true)) copyGltfFiles(d, main, dir)
         File(dir, COMPLETE).writeText("")
         return main
+    }
+
+    // Keep the copies within their limits, `incoming` bytes about to be written: the least
+    // recently used go first, never the open model's (PlanCopyEviction). Then Recent entries
+    // that lost their copy and cannot be read any more go too.
+    fun evict(incoming: Long = 0L) {
+        val plan = planEviction ?: return
+        val dirs = copyRoot.listFiles()?.filter { it.isDirectory } ?: return
+        if (dirs.isEmpty()) return
+        val keep = openCopy?.parentFile?.path ?: ""
+        val free = try { android.os.StatFs(ctx.cacheDir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
+        val paths = dirs.map { it.path }.toTypedArray()
+        val bytes = LongArray(dirs.size) { i -> dirs[i].walkBottomUp().filter { it.isFile }.sumOf { it.length() } }
+        val used = LongArray(dirs.size) { i -> dirs[i].lastModified() }
+        val out = try { plan(paths, bytes, used, incoming, free, keep) } catch (t: Throwable) {
+            Log.w(TAG, "library: eviction not planned", t)
+            return
+        }
+        for (i in out) {
+            if (i < 0 || i >= dirs.size || dirs[i].path == keep) continue
+            Log.i(TAG, "library: removing the copy ${dirs[i].name} (${bytes[i]} bytes)")
+            dirs[i].deleteRecursively()
+        }
+        if (out.isNotEmpty()) synchronized(lock) { dropUnreachableRecent() }
     }
 
     private fun copyDocument(src: Uri, dst: File): Boolean = try {
