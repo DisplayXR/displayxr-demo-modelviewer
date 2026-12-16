@@ -18,6 +18,8 @@ namespace fs = std::filesystem;
 
 namespace mvbrowser {
 
+using namespace dxr::library;  // library_cache.h
+
 namespace {
 
 constexpr size_t kMaxQueued = 4;

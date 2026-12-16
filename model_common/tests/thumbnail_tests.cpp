@@ -59,7 +59,7 @@ static void Touch(const fs::path &p, int ageSeconds)
 
 static void TestKey()
 {
-	using mvbrowser::ThumbnailKey;
+	using dxr::library::ThumbnailKey;
 	const std::string k = ThumbnailKey("/models/a.glb", 1234, 1700000000);
 	CHECK(k.size() == 16);
 	CHECK(k == ThumbnailKey("/models/a.glb", 1234, 1700000000));  // stable
@@ -107,7 +107,7 @@ static void TestPrune(const fs::path &dir)
 	}
 	Touch(cache / "dead_2x1.png.tmp", 5);  // a temp a crash left
 	Touch(cache / "notes.txt", 99999);     // not a picture: never counted, never removed
-	const size_t removed = mvbrowser::TrimThumbnailCache(cache.string(), 500);
+	const size_t removed = dxr::library::TrimThumbnailCache(cache.string(), 500);
 	CHECK(removed == 6);  // the 5 oldest pictures + the temp
 	size_t pngs = 0;
 	for (const auto &e : fs::directory_iterator(cache)) pngs += e.path().extension() == ".png";
@@ -121,22 +121,22 @@ static void TestPrune(const fs::path &dir)
 	CHECK(fs::exists(cache / "0504_2x1.png"));
 	CHECK(fs::exists(cache / "notes.txt"));
 	CHECK(!fs::exists(cache / "dead_2x1.png.tmp"));
-	CHECK(mvbrowser::TrimThumbnailCache(cache.string(), 500) == 0);  // already within the limit
-	CHECK(mvbrowser::TrimThumbnailCache((dir / "nope").string(), 500) == 0);
+	CHECK(dxr::library::TrimThumbnailCache(cache.string(), 500) == 0);  // already within the limit
+	CHECK(dxr::library::TrimThumbnailCache((dir / "nope").string(), 500) == 0);
 }
 
 static void TestSanitize()
 {
-	using mvbrowser::SanitizeDisplayName;
+	using dxr::library::SanitizeDisplayName;
 	CHECK(SanitizeDisplayName("helmet.glb") == "helmet.glb");
 	// No separators survive, so a name never leaves the cache folder.
 	const std::string up = SanitizeDisplayName("../../etc/passwd");
 	CHECK(up.find('/') == std::string::npos && up[0] != '.');
 	const std::string win = SanitizeDisplayName("..\\..\\win.ini");
 	CHECK(win.find('\\') == std::string::npos && win[0] != '.');
-	CHECK(SanitizeDisplayName("..") == "model");
-	CHECK(SanitizeDisplayName(".") == "model");
-	CHECK(SanitizeDisplayName("") == "model");
+	CHECK(SanitizeDisplayName("..") == "file");
+	CHECK(SanitizeDisplayName(".") == "file");
+	CHECK(SanitizeDisplayName("") == "file");
 	CHECK(SanitizeDisplayName(".hidden.glb") == "hidden.glb");
 	CHECK(SanitizeDisplayName("a:b*c?.glb") == "a_b_c_.glb");
 	CHECK(SanitizeDisplayName("caf\xc3\xa9.glb") == "caf\xc3\xa9.glb");  // UTF-8 kept whole
@@ -156,24 +156,24 @@ static void TestSanitize()
 
 static void TestEviction()
 {
-	using mvbrowser::CachedCopy;
-	using mvbrowser::PlanCopyEviction;
+	using dxr::library::CachedCopy;
+	using dxr::library::PlanCopyEviction;
 	const int64_t GB = 1024ll * 1024 * 1024;
 	std::vector<CachedCopy> copies = {
 	    {"/c/a.glb", 600ll << 20, 3}, {"/c/b.glb", 900ll << 20, 1}, {"/c/open.glb", 500ll << 20, 0}};
 	// Within both limits: nothing goes.
-	CHECK(PlanCopyEviction(copies, 10, 10 * GB, mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes, "/c/open.glb")
+	CHECK(PlanCopyEviction(copies, 10, 10 * GB, dxr::library::kMaxCopyBytes, dxr::library::kMinFreeBytes, "/c/open.glb")
 	          .empty());
 	// Over 2 GB with a 400 MB copy coming: the oldest goes first, never the open one.
 	std::vector<size_t> out =
-	    PlanCopyEviction(copies, 400ll << 20, 10 * GB, mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes, "/c/open.glb");
+	    PlanCopyEviction(copies, 400ll << 20, 10 * GB, dxr::library::kMaxCopyBytes, dxr::library::kMinFreeBytes, "/c/open.glb");
 	CHECK(out.size() == 1 && out[0] == 1);
 	// Short of free space: copies go until 1 GB stays free.
-	out = PlanCopyEviction(copies, 100ll << 20, GB + (50ll << 20), mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes,
+	out = PlanCopyEviction(copies, 100ll << 20, GB + (50ll << 20), dxr::library::kMaxCopyBytes, dxr::library::kMinFreeBytes,
 	                       "/c/open.glb");
 	CHECK(out.size() == 1 && out[0] == 1);
 	// Not enough even with every other copy gone: all of them, still never the open one.
-	out = PlanCopyEviction(copies, 3 * GB, 10 * GB, mvbrowser::kMaxCopyBytes, mvbrowser::kMinFreeBytes, "/c/open.glb");
+	out = PlanCopyEviction(copies, 3 * GB, 10 * GB, dxr::library::kMaxCopyBytes, dxr::library::kMinFreeBytes, "/c/open.glb");
 	CHECK(out.size() == 2);
 	for (size_t i : out) CHECK(copies[i].path != "/c/open.glb");
 }
@@ -181,7 +181,7 @@ static void TestEviction()
 static void TestWriter(const fs::path &dir)
 {
 	const fs::path cache = dir / "writer";
-	const std::string key = mvbrowser::ThumbnailKey("/m.glb", 1, 1);
+	const std::string key = dxr::library::ThumbnailKey("/m.glb", 1, 1);
 	{
 		mvbrowser::ThumbnailWriter w(cache.string());
 		std::vector<uint8_t> rgba(8 * 4 * 4, 128);
@@ -308,8 +308,8 @@ static void TestCompose()
 static void TestWriteLater(const fs::path &dir)
 {
 	const fs::path cache = dir / "later";
-	const std::string key = mvbrowser::ThumbnailKey("/later.glb", 1, 1);
-	const std::string none = mvbrowser::ThumbnailKey("/none.glb", 1, 1);
+	const std::string key = dxr::library::ThumbnailKey("/later.glb", 1, 1);
+	const std::string none = dxr::library::ThumbnailKey("/none.glb", 1, 1);
 	mvbrowser::ThumbnailWriter w(cache.string());
 	CHECK(w.WriteLater(key, [](std::vector<uint8_t> &rgba, uint32_t &width, uint32_t &height) {
 		width = 8;
