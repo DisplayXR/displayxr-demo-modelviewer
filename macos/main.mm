@@ -76,6 +76,7 @@
 #include "hand_gestures.h"      // pinch gestures -> rig deltas (pure math, unit-tested)
 #include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
+#include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "launch_args.h"        // dxr::ParseLaunchArgs — the shared launch contract (--transparent, path, --vh)
 // XR_DXR_depth_budget (ADR-040) — the Windows leg's #116 port, as on Linux.
@@ -151,7 +152,7 @@ struct AppInputState {
     float transitionDuration = 0.45f;
 
     // Auto-orbit (turntable) mode
-    bool animateEnabled = true;  // Always on; auto-orbit kicks in after 10 s idle.
+    bool animateEnabled = true;  // Auto-rotate; set per model at load (common/model_auto_rotate.h).
     double lastInputTimeSec = 0.0;
     bool animationActive = false;
     bool animateToggleRequested = false;     // set by UI button
@@ -481,6 +482,7 @@ struct AppXrSession;
 static void UpdateTopBarButtonTitles(AppXrSession& xr);
 static void ApplyAutoFitForLoadedScene();
 static void UpdateMcpAnimationTools();
+static bool DeterministicCaptureRequested();
 
 // ============================================================================
 // Input timestamp helper
@@ -592,17 +594,16 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
     if (input.keyQ) { input.cameraPosX -= upX*d;  input.cameraPosY -= upY*d;  input.cameraPosZ -= upZ*d; }
 
     // Auto-orbit: if enabled and user has been idle > 10s, slowly yaw the display.
-    // Held while a clip plays — the asset already carries its own motion, and
-    // orbiting on top of it double-animates the scene and fights whatever
-    // framing the clip was authored for. Holding the idle clock at "now" (rather
-    // than just skipping the yaw) restarts the 10 s countdown when playback
-    // pauses, so the turntable doesn't snap on the instant the user hits K.
-    // Also held while the background is TRANSPARENT in a standalone session
+    // A model with animation clips opens with it OFF (common/model_auto_rotate.h)
+    // -- the clip is the motion -- so a playing clip no longer holds it here: if
+    // the user turns auto-rotate on for an animated model, it turns.
+    // Held while the background is TRANSPARENT in a standalone session
     // (the Windows leg's AutoOrbitSuppressed): the model is a floating object
     // on the desktop, and one that spins by itself reads as a glitch. Under a
     // workspace controller the app is a framed tile, so it keeps orbiting.
-    if ((g_modelRenderer.hasAnimations() && !g_modelRenderer.isPaused()) ||
-        (g_transparentBg && g_standaloneSession)) {
+    // Holding the idle clock at "now" restarts the 10 s countdown when the hold
+    // clears, so the turntable doesn't snap on.
+    if (g_transparentBg && g_standaloneSession) {
         input.animationActive = false;
         input.lastInputTimeSec = NowSec();
     } else {
@@ -2734,6 +2735,13 @@ static bool FileExists(const std::string& p) {
 static void ApplyAutoFitForLoadedScene() {
     UpdateAnimButton();        // show/hide + label the clip button for the new model
     UpdateMcpAnimationTools(); // (un)register the agent animation tools (#22)
+    // Auto-rotate for the new model (common/model_auto_rotate.h): off for a model
+    // with animation clips, on for a static one; M / the dock toggle it after.
+    // Set before the scene-camera / START_POSE holds below, which may pin it off.
+    g_input.animateEnabled =
+        modelviewer::AutoRotateAtLoad(g_modelRenderer.hasAnimations(), DeterministicCaptureRequested());
+    LOG_INFO("Auto-rotate: %s at load (%s model)", g_input.animateEnabled ? "on" : "off",
+             g_modelRenderer.hasAnimations() ? "animated" : "static");
     float center[3], extent[3];
     // Scene AABB (getRobustSceneBounds returns the full box despite its name):
     // the box centre/extent (FULL sizes) the centring rule below starts from.
@@ -4475,17 +4483,14 @@ int main(int argc, char** argv) {
                     }
 
                     int depthPct = (int)(g_input.viewParams.ipdFactor * 100.0f + 0.5f);
-                    // "held" rather than "idle countdown" while a clip plays —
+                    // "held" rather than "idle countdown" while transparent —
                     // the countdown is being reset every frame, so it will never
                     // reach the turntable and saying otherwise is a lie.
-                    const bool clipHeld =
-                        g_modelRenderer.hasAnimations() && !g_modelRenderer.isPaused();
                     const bool transpHeld = g_transparentBg && g_standaloneSession;
                     const char *orbitLabel = g_input.animateEnabled
-                        ? (clipHeld ? "ON (held: clip playing)"
-                                    : transpHeld ? "ON (held: transparent)"
-                                    : (g_input.animationActive ? "ON (running)"
-                                                               : "ON (idle countdown)"))
+                        ? (transpHeld ? "ON (held: transparent)"
+                                      : (g_input.animationActive ? "ON (running)"
+                                                                 : "ON (idle countdown)"))
                         : "OFF";
                     uint32_t activeViewCount = (xr.renderingModeCount > 0 && g_input.currentRenderingMode < xr.renderingModeCount)
                         ? xr.renderingModeViewCounts[g_input.currentRenderingMode] : 2u;

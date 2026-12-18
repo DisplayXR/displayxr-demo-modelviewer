@@ -58,6 +58,7 @@
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
 #include "model_load_queue.h"  // models load in the background (common/)
+#include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 #include "model_safe_area.h"  // the fit runs clear of the viewer chrome (common/)
@@ -207,7 +208,8 @@ chrome_safe_area(uint32_t w, uint32_t h)
 	mvbrowser::chrome_content_area((float)w, (float)h, dp, insets, true, mvbrowser::available() && dp > 0.0f, frac);
 	return modelviewer::SafeAreaFrom(frac);
 }
-bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances
+bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances; set per model
+                                   // at load (common/model_auto_rotate.h), the dock toggles it after
 bool g_info_panel = false;         // More > Info
 std::string g_model_title;         // the loaded model's file name (load_model_path)
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
@@ -1422,6 +1424,12 @@ void
 frame_loaded_model(const char *path)
 {
 	LOGI("Loaded model: %s", path);
+	// Auto-rotate for the new model (common/model_auto_rotate.h): off for a model
+	// with animation clips (the clip is the motion), on for a static one. The
+	// dock's Auto-rotate toggles it after; a view reset keeps that choice.
+	g_auto_rotate = modelviewer::AutoRotateAtLoad(g_model.hasAnimations(), false);
+	LOGI("auto-rotate %s at load (%s model)", g_auto_rotate ? "on" : "off",
+	     g_model.hasAnimations() ? "animated" : "static");
 	{
 		const char *slash = std::strrchr(path, '/');
 		g_model_title = slash != nullptr ? slash + 1 : path;

@@ -46,6 +46,7 @@
 #include "hand_gestures.h"     // pinch gestures -> orbit deltas (pure math, unit-tested)
 #include "orbit_motion.h"      // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"     // translucent hand mesh via ModelRenderer's overlay hook
+#include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off
 #include "model_orbit.h"       // turntable: orbit state -> model transform, rig stays fixed
 #include "zone_default.h"      // dxr::FullWindowZone — zones-by-default (#63 / INV-5.6)
 #include "auto_fit.h"          // dxr::AutoFitVHeight / FitTransition — shared width-aware framing
@@ -542,6 +543,13 @@ static void NoteModelLoaded(const std::string& path, bool userFile = true) {
 // True when the loaded model has animation clips — gates the animation button
 // layer + its click hit-test (read on the UI thread, set on load).
 static std::atomic<bool> g_hasAnimations{false};
+// Auto-rotate as chosen for the CURRENT model: the load rule's default
+// (common/model_auto_rotate.h: off for a model with clips, on for a static one),
+// then whatever M / the dock's Auto-rotate set. A view reset restores this --
+// the shared UpdateCameraMovement clears animateEnabled on Space -- so the
+// user's toggle holds for the model until another model loads.
+static std::atomic<bool> g_autoRotateChoice{true};
+static bool DeterministicCaptureRequested();   // below
 
 // Animation-button window-space layer resources: created in main() (when the
 // HUD swapchain — i.e. window-space layers — is available), used by the render
@@ -1002,6 +1010,15 @@ static void ApplyAutoFitForLoadedScene_locked() {
     g_fitValid.store(ok);
 
     std::lock_guard<std::mutex> lock(g_inputMutex);
+    // Auto-rotate for the new model (common/model_auto_rotate.h). The reset this
+    // load requests below re-asserts the same choice.
+    {
+        const bool animated = g_modelRenderer.hasAnimations();
+        const bool on = modelviewer::AutoRotateAtLoad(animated, DeterministicCaptureRequested());
+        g_autoRotateChoice.store(on);
+        g_inputState.animateEnabled = on;
+        LOG_INFO("Auto-rotate: %s at load (%s model)", on ? "on" : "off", animated ? "animated" : "static");
+    }
     g_inputState.cameraPosX = ok ? g_fitCenter[0] : 0.0f;
     g_inputState.cameraPosY = ok ? g_fitCenter[1] : 0.0f;
     g_inputState.cameraPosZ = ok ? g_fitCenter[2] : 0.0f;
@@ -1723,21 +1740,20 @@ static bool IsStandaloneSession(const XrSessionManager* xr) {
 }
 
 // Idle auto-orbit gate. The turntable exists to show off a *static* asset
-// sitting in its own opaque window; there are two states where it works against
+// sitting in its own opaque window; there is one state where it works against
 // the content instead:
 //   • Standalone transparent background (Ctrl+T) — the model is punched through
 //     onto the user's desktop as a floating object, and a floating object that
 //     spins by itself reads as a glitch, not as an idle screensaver. Under the
 //     workspace shell there is no punch-through illusion to break (the app is a
 //     framed tile in a composed scene), so a static asset keeps orbiting there.
-//   • A clip is playing — the asset already carries its own motion. Orbiting on
-//     top of it double-animates the scene and fights whatever framing the clip
-//     was authored for. This one holds everywhere, workspace included.
+// (A playing clip used to hold it here too. Since 2026-12-18 a model with clips
+// opens with auto-rotate OFF instead (common/model_auto_rotate.h), so the user
+// can turn it on for an animated model and it then turns.)
 // This is a live gate, NOT a state change: 'M' still owns animateEnabled, and
 // the turntable resumes (after a fresh 10 s idle countdown — the caller holds
 // lastInputTimeSec at "now" while held) as soon as the condition clears.
 static bool AutoOrbitSuppressed(const XrSessionManager* xr) {
-    if (g_hasAnimations.load() && !g_modelRenderer.isPaused()) return true;
     if (g_transparentBg.load() && IsStandaloneSession(xr)) return true;
     return false;
 }
@@ -3239,6 +3255,7 @@ static void RenderThreadFunc(
             if (animateToggle) {
                 g_inputState.animateEnabled = !g_inputState.animateEnabled;
                 inputSnapshot.animateEnabled = g_inputState.animateEnabled;
+                g_autoRotateChoice.store(g_inputState.animateEnabled);  // holds for this model
             }
             windowW = g_windowWidth;
             windowH = g_windowHeight;
@@ -3547,14 +3564,16 @@ static void RenderThreadFunc(
             }
             if (resetRequested) {
                 g_inputState.viewParams = inputSnapshot.viewParams;
-                // Auto-orbit always on; reset only clears the in-flight
-                // transition. The shared UpdateCameraMovement may set
-                // animateEnabled=false on Space — re-assert true here. Except
-                // under DXR_MODELVIEWER_DETERMINISTIC: loading a scene requests a
-                // reset (TryAutoLoadBundledScene), so an unconditional true here
-                // restarted the orbit on every launch and no two captures framed
-                // the model the same way.
-                if (!g_idleGlide) g_inputState.animateEnabled = !DeterministicCaptureRequested();
+                // Reset only clears the in-flight transition. The shared
+                // UpdateCameraMovement sets animateEnabled=false on Space —
+                // restore the current model's auto-rotate choice here (the load
+                // rule's default, or the user's M / dock toggle since). That
+                // choice is already off under DXR_MODELVIEWER_DETERMINISTIC:
+                // loading a scene requests a reset (TryAutoLoadBundledScene), so
+                // an unconditional true here restarted the orbit on every launch
+                // and no two captures framed the model the same way.
+                if (!g_idleGlide)
+                    g_inputState.animateEnabled = g_autoRotateChoice.load() && !DeterministicCaptureRequested();
                 g_inputState.transitioning = false;
             }
         }
@@ -5533,7 +5552,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // off. This runs AFTER the renderer-init block that honours
     // DXR_MODELVIEWER_DETERMINISTIC, so an unconditional true here silently undid
     // the pin and every capture came out at a different rotation.
-    g_inputState.animateEnabled = !DeterministicCaptureRequested();
+    // Auto-rotate follows the loaded model (g_autoRotateChoice, set at load by
+    // the common/model_auto_rotate.h rule: off for an animated model).
+    g_inputState.animateEnabled = g_autoRotateChoice.load() && !DeterministicCaptureRequested();
     {
         using namespace std::chrono;
         g_inputState.lastInputTimeSec = (double)duration_cast<microseconds>(
