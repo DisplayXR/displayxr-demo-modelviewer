@@ -52,6 +52,11 @@ class LibraryStore(
         private const val STATE_FILE = "library.json"
         private const val TAG = "model_viewer"
         private const val COMPLETE = ".complete"  // a copy's folder holds every file it needs
+        // copyForThumbnail's answers (main.cpp's ThumbnailSourceSlot::done_status).
+        const val THUMB_COPIED = 0
+        const val THUMB_UNREADABLE = 1
+        const val THUMB_NOT_NOW = 2
+        private const val THUMB_MIN_FREE = 512L shl 20  // what a picture's copy leaves free at least
 
         fun isModel(name: String) = name.endsWith(".glb", true) || name.endsWith(".gltf", true)
     }
@@ -482,6 +487,66 @@ class LibraryStore(
         val d = dir.canonicalFile
         val c = f.canonicalFile
         c.path.startsWith(d.path + File.separator)
+    } catch (_: Throwable) {
+        false
+    }
+
+    // ── The Library's pictures without opening (thumbnail_backfill.h) ──────
+
+    // A document's temporary copy for the native side to read once, in a folder of its own
+    // (never among the copies above: it does not count against them, nor push any of them
+    // out). One at a time; the native side removes it after the try, and each new one
+    // clears whatever is left.
+    val thumbnailSourceRoot = File(ctx.cacheDir, "thumbnail_source")
+
+    fun clearThumbnailSource() {
+        thumbnailSourceRoot.deleteRecursively()
+    }
+
+    // The copy of `entry` (a document uri), or why there is none: COPIED, UNREADABLE (not
+    // there, or not a file on this device), NOT_NOW (no room, or `wanted` turned false).
+    fun copyForThumbnail(entry: String, wanted: () -> Boolean): Pair<File?, Int> {
+        clearThumbnailSource()
+        val d = findDoc(entry) ?: return Pair(null, THUMB_UNREADABLE)
+        if (isVirtual(d.uri)) return Pair(null, THUMB_UNREADABLE)  // made on demand, maybe from the cloud
+        val free = try { android.os.StatFs(ctx.cacheDir.path).availableBytes } catch (_: Throwable) { 0L }
+        if (d.size <= 0 || free < 2 * d.size + THUMB_MIN_FREE) return Pair(null, THUMB_NOT_NOW)
+        val dir = File(thumbnailSourceRoot, "m")
+        val main = File(dir, sanitize(d.name)).takeIf { inside(dir, it) } ?: return Pair(null, THUMB_UNREADABLE)
+        if (!dir.mkdirs()) return Pair(null, THUMB_NOT_NOW)
+        val copied = try {
+            ctx.contentResolver.openInputStream(Uri.parse(d.uri))?.use { input ->
+                main.outputStream().use { output ->
+                    val buf = ByteArray(1 shl 20)
+                    var stopped = false
+                    while (true) {
+                        if (!wanted()) {
+                            stopped = true
+                            break
+                        }
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                    }
+                    !stopped
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "library: copy of ${d.name} for its picture failed", t)
+            null
+        }
+        if (copied != true) {
+            clearThumbnailSource()
+            return Pair(null, if (copied == false) THUMB_NOT_NOW else THUMB_UNREADABLE)
+        }
+        if (d.name.endsWith(".gltf", true)) copyGltfFiles(d, main, dir)
+        return Pair(main, THUMB_COPIED)
+    }
+
+    private fun isVirtual(uri: String): Boolean = try {
+        ctx.contentResolver.query(Uri.parse(uri), arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
+            ?.use { c -> c.moveToFirst() && !c.isNull(0) && (c.getInt(0) and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0 }
+            ?: false
     } catch (_: Throwable) {
         false
     }

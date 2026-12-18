@@ -128,6 +128,19 @@ class MainActivity : NativeActivity() {
 
     // One worker for the Library's scans, copies and state: in order, never the UI thread.
     private val libraryWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // The copies the Library's pictures need (thumbnail_backfill.h), on a thread of their own
+    // so a pick never waits behind one.
+    private val thumbnailWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var thumbnailCopying = false  // UI thread
+    private var powerCheckedAt = 0L
+    private var thumbnailsPaused = false
+
+    // The Library's pictures without opening: a document to copy for it (thumbnail_source in
+    // main.cpp), whether that is still wanted, the copy, and the power state.
+    private external fun nativeConsumeThumbnailSource(): ByteArray?
+    private external fun nativeThumbnailSourceWanted(id: Long): Boolean
+    private external fun nativeThumbnailSourceDone(id: Long, path: ByteArray?, status: Int): Boolean
+    private external fun nativeSetThumbnailsPaused(paused: Boolean)
     private var libraryShown = false
 
     // ── In-app model browser (native, browser/browser_hud.h) ────────────────
@@ -316,6 +329,7 @@ class MainActivity : NativeActivity() {
         watchForOpenRequest()
         libraryWorker.execute {
             library.load()
+            library.clearThumbnailSource()  // a picture's copy left by the last run
             pushLibrary(library.snapshot())
         }
         watchInsets()
@@ -384,6 +398,54 @@ class MainActivity : NativeActivity() {
         }
         val doc = try { nativeConsumeDocumentRequest() } catch (_: Throwable) { null }
         if (doc != null) openLibraryDocument(String(doc, Charsets.UTF_8))
+        pushPowerState()
+        if (!thumbnailCopying) {
+            val req = try { nativeConsumeThumbnailSource() } catch (_: Throwable) { null }
+            if (req != null) copyForThumbnail(String(req, Charsets.UTF_8))
+        }
+    }
+
+    // A document the Library wants for its picture: "<id>\n<uri>". Copied off the UI thread,
+    // and only while it is still wanted.
+    private fun copyForThumbnail(req: String) {
+        val id = req.substringBefore('\n').toLongOrNull() ?: return
+        val uri = req.substringAfter('\n', "")
+        thumbnailCopying = true
+        thumbnailWorker.execute {
+            val wanted = { try { nativeThumbnailSourceWanted(id) } catch (_: Throwable) { false } }
+            val (file, status) = try {
+                library.copyForThumbnail(uri, wanted)
+            } catch (t: Throwable) {
+                android.util.Log.w("model_viewer", "library: copy for a picture failed", t)
+                Pair(null, LibraryStore.THUMB_UNREADABLE)
+            }
+            val taken = try {
+                nativeThumbnailSourceDone(id, file?.path?.toByteArray(Charsets.UTF_8), status)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!taken) library.clearThumbnailSource()
+            runOnUiThread { thumbnailCopying = false }
+        }
+    }
+
+    // Low battery (and not charging) or power saving: the Library makes no pictures. Checked
+    // every few seconds.
+    private fun pushPowerState() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - powerCheckedAt < 5000) return
+        powerCheckedAt = now
+        val paused = try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            pm.isPowerSaveMode || (!bm.isCharging && level in 0..19)
+        } catch (_: Throwable) {
+            false
+        }
+        if (paused == thumbnailsPaused) return
+        thumbnailsPaused = paused
+        try { nativeSetThumbnailsPaused(paused) } catch (_: Throwable) {}
     }
 
     private fun rescanLibrary() {
@@ -521,6 +583,7 @@ class MainActivity : NativeActivity() {
 
     override fun onDestroy() {
         libraryWorker.shutdown()
+        thumbnailWorker.shutdownNow()
         try {
             (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
                 .unregisterDisplayListener(displayListener)
