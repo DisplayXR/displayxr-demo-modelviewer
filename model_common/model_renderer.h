@@ -621,8 +621,9 @@ private:
     // the image (all mips, view), then rows [row0, row0 + rows) of mip 0 into one or
     // two images (the sRGB and the linear role share the bytes), then the mip chain.
     ModelImage createTextureImage(uint32_t w, uint32_t h, bool srgb);
+    // `staging`: as modelUploadBufferRange's (null = one per call).
     bool uploadTextureRows(ModelImage* const* imgs, int count, const struct ModelTexture& tex,
-                           uint32_t row0, uint32_t rows);
+                           uint32_t row0, uint32_t rows, const ModelBuffer* staging = nullptr);
     bool finishTexture(ModelImage& img);
 // Set 1 is one combined-image-sampler per material texture slot: the five core
     // glTF maps plus the texture-driven variants of the KHR_materials_* factors.
