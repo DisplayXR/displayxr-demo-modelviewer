@@ -39,6 +39,8 @@
 #include <ctime>
 #include <functional>
 #include <jni.h>
+#include <condition_variable>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <sys/system_properties.h>
@@ -52,6 +54,7 @@
 #include "library_cache.h"   // SanitizeDisplayName, PlanCopyEviction (the activity's copies)
 #include "browser_hud.h"     // in-app model browser (model_common/browser/README.md)
 #include "model_thumbnail.h" // a user's model gets its 3D thumbnail on first open
+#include "thumbnail_backfill.h" // ... and the Library makes the missing ones without opening
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
 #include "model_load_queue.h"  // models load in the background (common/)
@@ -221,6 +224,75 @@ mvbrowser::AndroidPlaces g_places;
 // activity copies it if it must and opens it (nativeConsumeDocumentRequest).
 std::mutex g_doc_request_mutex;
 std::string g_doc_request;
+// While the Library shows, the missing pictures of the user's models in it are made without
+// opening them (thumbnail_backfill.h). Ticked on android_main, after g_loads.
+mvbrowser::ThumbnailBackfill g_backfill;
+// The activity's word on power: the battery is low (and not charging), or power saving is on.
+// Pictures are not made then.
+std::atomic<bool> g_thumbs_paused{false};
+// A document the Library would read for its picture, copied by the activity first (a
+// document uri is not a file): the loader's worker posts the request and waits for the
+// answer (nativeConsumeThumbnailSource / nativeThumbnailSourceDone). The copy sits in the
+// activity's own temporary folder, never among the Library's copies, and goes after the try.
+struct ThumbnailSourceSlot {
+	std::mutex m;
+	std::condition_variable cv;
+	uint64_t last_id = 0;
+	uint64_t want_id = 0;    // the request waiting for its copy; 0 = none
+	std::string want_uri;
+	bool handed = false;     // the activity has taken it
+	uint64_t done_id = 0;    // the last answer
+	std::string done_path;
+	int done_status = 0;     // 0 = copied, 1 = cannot be read here, 2 = not now
+	std::string staged;      // the copy being read; removed by its Release
+};
+ThumbnailSourceSlot g_thumb_source;
+
+// thumbnail_backfill.h's Source, on the loader's worker.
+bool
+thumbnail_source(std::string &path, const std::atomic<bool> &cancel, bool &transient)
+{
+	if (!path.empty() && path[0] == '/') return true;  // a copy here already: read as it is
+	if (g_thumbs_paused.load(std::memory_order_relaxed)) {
+		transient = true;
+		return false;
+	}
+	ThumbnailSourceSlot &slot = g_thumb_source;
+	std::unique_lock<std::mutex> lock(slot.m);
+	const uint64_t id = ++slot.last_id;
+	slot.want_id = id;
+	slot.want_uri = path;
+	slot.handed = false;
+	const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+	while (slot.done_id != id) {
+		if (cancel.load(std::memory_order_relaxed) || std::chrono::steady_clock::now() > give_up) {
+			slot.want_id = 0;  // the activity stops copying at its next check
+			transient = true;
+			return false;
+		}
+		slot.cv.wait_for(lock, std::chrono::milliseconds(50));
+	}
+	slot.want_id = 0;
+	if (slot.done_status == 0 && !slot.done_path.empty()) {
+		path = slot.done_path;
+		slot.staged = path;
+		return true;
+	}
+	transient = slot.done_status != 1;
+	return false;
+}
+
+// thumbnail_backfill.h's Release, on android_main: the copy goes (only the one made for it).
+void
+thumbnail_source_release(const std::string &path)
+{
+	std::lock_guard<std::mutex> lock(g_thumb_source.m);
+	if (g_thumb_source.staged.empty() || path != g_thumb_source.staged) return;
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+	g_thumb_source.staged.clear();
+}
+
 // Live window pixel size (from the rig raw channel) for tap → fraction mapping.
 std::atomic<uint32_t> g_win_px_w{0};
 std::atomic<uint32_t> g_win_px_h{0};
@@ -2265,6 +2337,7 @@ destroy_all()
 {
 	// A load still being read is dropped, not waited for (model_load_queue.h): the
 	// worker owns only its own copy, and it frees that when the parse lets it stop.
+	g_backfill.Stop(g_loads);  // its renderer, while the device lives
 	g_loads.Shutdown(100);
 	if (g_vk_device != VK_NULL_HANDLE) {
 		vkDeviceWaitIdle(g_vk_device);
@@ -2370,6 +2443,9 @@ handle_cmd(struct android_app *app, int32_t cmd)
 					                       (prop[0] == '0' || prop[0] == 'o' || prop[0] == 'O');
 					g_thumbs.Init(bi.state_dir.empty() ? std::string() : bi.state_dir + "/thumbs",
 					              !thumbsOff && mvbrowser::ThumbnailsEnabledByEnv());
+					// The Library's missing ones: off with them, and in deterministic runs.
+					g_backfill.Init(g_thumbs, mvbrowser::BackfillLimitsAndroid(), thumbnail_source,
+					                thumbnail_source_release);
 					prop[0] = 0;
 				}
 				if (__system_property_get("debug.dxr.mv.browser", prop) > 0 && prop[0] == '0') {
@@ -2688,6 +2764,58 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeRemoveFo
 {
 	int index = -1;
 	return mvbrowser::take_remove_folder(index) ? (jint)index : (jint)-1;
+}
+
+// Polled (UI thread): a document the Library wants copied for its picture, once, as
+// "<id>\n<uri>"; null = none (thumbnail_source).
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeConsumeThumbnailSource(
+    JNIEnv *env, jobject /*thiz*/)
+{
+	std::string out;
+	{
+		std::lock_guard<std::mutex> lock(g_thumb_source.m);
+		if (g_thumb_source.want_id == 0 || g_thumb_source.handed) return nullptr;
+		g_thumb_source.handed = true;
+		out = std::to_string(g_thumb_source.want_id) + "\n" + g_thumb_source.want_uri;
+	}
+	return ToBytes(env, out);
+}
+
+// Any thread, during the copy: whether request `id` is still wanted (the user opened a model,
+// or left the Library: stop copying).
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeThumbnailSourceWanted(
+    JNIEnv * /*env*/, jobject /*thiz*/, jlong id)
+{
+	std::lock_guard<std::mutex> lock(g_thumb_source.m);
+	return g_thumb_source.want_id == (uint64_t)id ? JNI_TRUE : JNI_FALSE;
+}
+
+// The activity's copy for request `id`: its path (status 0), or none (1 = cannot be read on
+// this device, 2 = not now). False: no longer wanted, so the activity removes the copy.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeThumbnailSourceDone(
+    JNIEnv *env, jobject /*thiz*/, jlong id, jbyteArray jpath, jint status)
+{
+	std::string path = jpath != nullptr ? FromBytes(env, jpath) : std::string();
+	{
+		std::lock_guard<std::mutex> lock(g_thumb_source.m);
+		if (g_thumb_source.want_id != (uint64_t)id) return JNI_FALSE;
+		g_thumb_source.done_id = (uint64_t)id;
+		g_thumb_source.done_path = std::move(path);
+		g_thumb_source.done_status = (int)status;
+	}
+	g_thumb_source.cv.notify_all();
+	return JNI_TRUE;
+}
+
+// The activity's word on power (any thread): true = low battery or power saving.
+extern "C" JNIEXPORT void JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeSetThumbnailsPaused(
+    JNIEnv * /*env*/, jobject /*thiz*/, jboolean paused)
+{
+	g_thumbs_paused.store(paused == JNI_TRUE, std::memory_order_relaxed);
 }
 
 // After "Add folder...": show the Library on folder `index` once the next list has it.
@@ -3013,6 +3141,13 @@ android_main(struct android_app *app)
 			// A model loading in the background uploads a piece, or is swapped in (its
 			// `landed` runs here). Also while the session is not running: the device lives.
 			if (g_model_ready) g_loads.Pump(g_model);
+			// The Library's missing pictures: only while it is on screen and frames run (in
+			// the background it stops and lets its renderer go).
+			if (g_model_ready) {
+				const bool shown = app->window != nullptr && g_session_running && mvbrowser::showing();
+				g_backfill.Tick(g_model, g_loads, shown, mvbrowser::thumbnail_candidates,
+				                g_thumbs_paused.load(std::memory_order_relaxed));
+			}
 			// Drive frames from READY (not SYNCHRONIZED+): a CTS-compliant
 			// runtime only advances READY->SYNCHRONIZED on the first
 			// xrBeginFrame, so gating on SYNCHRONIZED+ deadlocks at READY ->

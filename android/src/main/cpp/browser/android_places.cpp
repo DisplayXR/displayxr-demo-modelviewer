@@ -1,6 +1,7 @@
 // Copyright 2026, The DisplayXR Project and its contributors
 // SPDX-License-Identifier: Apache-2.0
 #include "android_places.h"
+#include "thumbnail_backfill_pick.h"
 
 #include "asset_model_io.h"
 #include "desktop_places.h"  // the Source::tag values, shared with the desktop
@@ -127,7 +128,14 @@ AndroidPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		e.name = d.name.empty() ? std::string("model") : d.name;
 		e.uri = IsFile(d.copy) ? d.copy : d.uri;
 		const std::string thumb = ThumbnailFor(d);
-		if (IsFile(thumb)) e.thumb = thumb;
+		if (IsFile(thumb)) {
+			e.thumb = thumb;
+		} else if (!d.uri.empty() && BackfillReadsLocally(e.uri)) {
+			// None yet: the Library may make one (thumbnail_backfill.h); not of a document
+			// that may be in the cloud, unless it has a copy here.
+			e.thumbKey = ThumbnailKey(d.uri, d.size, d.mtime);
+			e.bytes = d.size;
+		}
 		e.sources = 1ull << bit;
 		e.order = order;
 		e.key = key;
