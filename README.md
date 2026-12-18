@@ -502,7 +502,8 @@ while the model turns, scales and slides in front of them (a turntable, see
 standalone launch that names no model opens on it. Over a model, a top bar
 (**Library**, the model's name, **Open**, **Help**, **More**) and a dock
 (**2D | 3D**, play / pause and the clip picker for animated models,
-**Auto-rotate**, **Reset**, **Lighting**) carry the common actions; **More**
+**Auto-rotate**, **Reset**, **Lighting**) carry the common actions (a model
+with animations opens with Auto-rotate off, a static model with it on); **More**
 holds see-through (desktop), lighting, exposure, tone curve, info and the
 shortcut list. On a narrow or short window, labels drop and the rarer controls
 move into **More**. In 3D the controls fade after 4 s without input and come

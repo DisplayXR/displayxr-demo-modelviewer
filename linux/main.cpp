@@ -164,6 +164,7 @@
 #include "hand_gestures.h"      // pinch gestures -> orbit deltas (pure math, unit-tested)
 #include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
+#include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "model_loader.h"
 #include "mode_switch.h"       // dxr::ModeSwitch — smooth 2D<->3D disparity ramp (Ctrl+Shift+3 / 2 / 1, 2-8)
@@ -339,7 +340,7 @@ struct AppInputState {
     float transitionDuration = 0.45f;
 
     // Auto-orbit (turntable) — idle-timer gated yaw advance.
-    bool animateEnabled = true;
+    bool animateEnabled = true;   // auto-rotate; set per model at load (common/model_auto_rotate.h)
     double lastInputTimeSec = 0.0;
     bool animationActive = false;
 };
@@ -678,16 +679,17 @@ static void UpdateCameraMovement(AppInputState& state, float deltaTime, float di
     if (state.keyE) { state.cameraPosX += upX*d;  state.cameraPosY += upY*d;  state.cameraPosZ += upZ*d; }
     if (state.keyQ) { state.cameraPosX -= upX*d;  state.cameraPosY -= upY*d;  state.cameraPosZ -= upZ*d; }
 
-    // Auto-orbit: enabled + idle > 10 s slowly yaws the display. Held while a
-    // clip plays — the asset already carries its own motion. Holding the idle
-    // clock at "now" restarts the countdown when playback pauses, so the
-    // turntable doesn't snap the instant the user hits K (macOS parity).
-    // Also held while the background is TRANSPARENT (the Windows leg's
+    // Auto-orbit: enabled + idle > 10 s slowly yaws the display. A model with
+    // animation clips opens with it OFF (common/model_auto_rotate.h) -- the clip
+    // is the motion -- so a playing clip no longer holds it here: if the user
+    // turns auto-rotate on for an animated model, it turns. Holding the idle
+    // clock at "now" restarts the countdown when the hold below clears.
+    // Held while the background is TRANSPARENT (the Windows leg's
     // AutoOrbitSuppressed): the model is a floating object on the desktop, and
     // one that spins by itself reads as a glitch — and an undocked view
     // (--transparent --pose) must hold the page's opening pose until the user
     // drags. Linux has no workspace shell, so every session is standalone.
-    if ((g_modelRenderer.hasAnimations() && !g_modelRenderer.isPaused()) || g_transparentBg) {
+    if (g_transparentBg) {
         state.animationActive = false;
         state.lastInputTimeSec = NowSec();
     } else if (state.animateEnabled && state.lastInputTimeSec > 0.0) {
@@ -1603,6 +1605,12 @@ static float ChromeUiScale(const AppXrSession& xr) {
 }
 
 static void ApplyAutoFitForLoadedScene() {
+    // Auto-rotate for the new model (common/model_auto_rotate.h): off for a model
+    // with animation clips, on for a static one; M / the dock toggle it after,
+    // and a view reset keeps the user's choice (UpdateCameraMovement leaves it).
+    g_input.animateEnabled = modelviewer::AutoRotateAtLoad(g_modelRenderer.hasAnimations(), false);
+    LOG_INFO("Auto-rotate: %s at load (%s model)", g_input.animateEnabled ? "on" : "off",
+             g_modelRenderer.hasAnimations() ? "animated" : "static");
     float center[3], extent[3];
     const bool ok = g_modelRenderer.getRobustSceneBounds(0.05f, 0.95f, center, extent);
     // Robust centring (#192, the default; common/model_fit.h): area-weighted

@@ -220,7 +220,8 @@ leg.
 - **The turntable keeps turning.** Auto-orbit starts after 10 s idle, so it is
   usually running when the idle reset fires. Then yaw is left to it and only
   pitch, roll, zoom and the pivot go home; the turntable does not pause. With
-  auto-orbit off or held (transparent mode, a clip playing), yaw goes home too.
+  auto-orbit off (an animated model opens with it off, `common/model_auto_rotate.h`)
+  or held (transparent mode), yaw goes home too.
 - It shows no toast and does not touch the auto-orbit setting or idle clock.
 - Off under `DXR_MODELVIEWER_DETERMINISTIC`.
 - **Android** has no idle auto-orbit: the turntable runs until the user touches

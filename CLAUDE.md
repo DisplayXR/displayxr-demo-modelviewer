@@ -121,6 +121,15 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   and Android** — gated on `useRig = g_hasViewRigExt && displayWidthM > 0`
   (`windows/main.cpp`). Under the rig, `rawViews[]` carries the render-ready
   per-eye pose/FOV and `XrViewDisplayRawDXR.rawEyes[]` feeds the HUD eye readout.
+- **Auto-rotate default per model — `common/model_auto_rotate.h` (David,
+  2026-12-18).** A model with animation clips opens with auto-rotate (the idle
+  turntable) OFF — the clip is the motion; a static model opens with it ON. Every
+  leg applies `modelviewer::AutoRotateAtLoad()` once per load; M / the dock's
+  Auto-rotate toggles it after, and a view reset keeps the user's choice (Windows
+  restores `g_autoRotateChoice`, because the shared `UpdateCameraMovement` clears
+  `animateEnabled` on Space). A playing clip no longer HOLDS the turntable, so
+  turning it on for an animated model turns it. `DXR_MODELVIEWER_DETERMINISTIC`
+  still pins it off.
 - **Turntable, not camera orbit — `common/model_orbit.h`.** Every leg still keeps
   the familiar orbit state (`cameraPos` = the point under the display centre,
   yaw/pitch (+ the two-hand roll), `viewParams.scaleFactor`), but it is
