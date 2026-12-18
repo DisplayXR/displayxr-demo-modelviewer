@@ -582,6 +582,7 @@ void processNode(const tinygltf::Model& m, int nodeIdx, const glm::mat4& parent,
     if (node.mesh >= 0 && node.mesh < (int)m.meshes.size()) {
         const tinygltf::Mesh& mesh = m.meshes[node.mesh];
         for (size_t primIdx = 0; primIdx < mesh.primitives.size(); ++primIdx) {
+            if (model_loader_should_stop()) return;  // model_load_gltf gives up after the walk
             const tinygltf::Primitive& prim = mesh.primitives[primIdx];
             if (prim.mode != TINYGLTF_MODE_TRIANGLES && prim.mode != -1) continue;
 
@@ -733,7 +734,10 @@ void processNode(const tinygltf::Model& m, int nodeIdx, const glm::mat4& parent,
     }
 
     // `kids` is the validated tree (validateNodeGraph), not node.children.
-    for (int child : kids[(size_t)nodeIdx]) processNode(m, child, world, kids, issues, out);
+    for (int child : kids[(size_t)nodeIdx]) {
+        if (model_loader_should_stop()) return;
+        processNode(m, child, world, kids, issues, out);
+    }
 }
 
 }  // namespace
@@ -757,6 +761,10 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
         : loader.LoadASCIIFromFile(&model, &err, &warn, path);
 
     if (!warn.empty()) MV_ERR("[model_loader] warn: %s\n", warn.c_str());
+    // A background load that was cancelled during the parse (model_load_queue.h) stops
+    // here and at each step below that walks the whole model: the images, the meshes,
+    // the animations. model_loader_load hands back nothing then.
+    if (model_loader_should_stop()) return false;
     if (!ok) {
         MV_ERR("[model_loader] error: %s\n",
                      err.empty() ? "unknown parse error" : err.c_str());
@@ -833,7 +841,8 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
     // failed / unsupported bit depth) make the renderer fall back to a default.
     out.textures.resize(model.images.size());
     for (size_t i = 0; i < model.images.size(); ++i) {
-        const tinygltf::Image& img = model.images[i];
+        if (model_loader_should_stop()) return false;
+        tinygltf::Image& img = model.images[i];
         if (img.image.empty() || img.width <= 0 || img.height <= 0 ||
             img.bits != 8 || img.pixel_type != TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE) {
             MV_ERR("[model_loader] image %zu skipped (w=%d h=%d bits=%d comp=%d)\n",
@@ -843,8 +852,16 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
         ModelTexture t;
         t.width = img.width;
         t.height = img.height;
-        t.rgba.resize((size_t)img.width * img.height * 4);
         const int comp = img.component;
+        if (comp == 4 && img.image.size() == (size_t)img.width * img.height * 4) {
+            // Already RGBA8 (LoadImageStb forces 4 components): take the pixels
+            // instead of copying them, so a model's textures are never in memory
+            // twice at once.
+            t.rgba = std::move(img.image);
+            out.textures[i] = std::move(t);
+            continue;
+        }
+        t.rgba.resize((size_t)img.width * img.height * 4);
         const unsigned char* s = img.image.data();
         for (size_t p = 0; p < (size_t)img.width * img.height; ++p) {
             uint8_t r = s[p * comp + 0];
@@ -915,6 +932,7 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
     validateNodeGraph(model, sceneIdx, kids, roots);
     IndexIssues issues;
     for (int n : roots) processNode(model, n, ident, kids, issues, out);
+    if (model_loader_should_stop()) return false;
 
     out.primitiveCount = (uint32_t)out.primitives.size();
     if (out.primitiveCount == 0 || out.vertices.empty()) {
@@ -1018,6 +1036,7 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
     size_t droppedChannels = 0;
     std::string firstDrop;  // reason for the first dropped channel, for the one log line
     for (size_t ai = 0; ai < model.animations.size(); ++ai) {
+        if (model_loader_should_stop()) return false;
         const tinygltf::Animation& src = model.animations[ai];
         Animation anim;
         anim.name = src.name;
