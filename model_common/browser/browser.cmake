@@ -35,6 +35,8 @@ set(MV_BROWSER_SOURCES
     ${MV_BROWSER_DIR}/model_browser.cpp
     ${MV_BROWSER_DIR}/model_provider.cpp
     ${MV_BROWSER_DIR}/model_thumbnail.cpp   # the view pair of a model on its first open (needs model_renderer)
+    ${MV_BROWSER_DIR}/thumbnail_backfill.cpp       # the Library's pictures without opening (needs model_renderer)
+    ${MV_BROWSER_DIR}/thumbnail_backfill_pick.cpp  # its pure part: limits, marker, which to make
     ${MV_BROWSER_DIR}/library_cache.cpp     # the thumbnail key, the caches' limits, display-name sanitising
     ${MV_BROWSER_DIR}/thumbnail_cache.cpp   # the thumbnail writer (needs stb_image_write)
     ${MV_BROWSER_DIR}/thumbnail_shot.cpp)   # its pure maths: the fixed rig, the crop, the resample

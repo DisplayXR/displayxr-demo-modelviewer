@@ -52,6 +52,7 @@
 namespace mvbrowser {
 
 class ModelProvider;
+struct ModelEntry;
 
 class ModelBrowser {
 public:
@@ -97,6 +98,9 @@ public:
 	}
 	// The last Build()'s 3D grid; active only when SetGrid3D's `on` was.
 	const dxr::browser::Grid3DFrame &Frame3D() const { return frame3D_; }
+	// The source on show's models that could get a thumbnail (ModelEntry::thumbKey set):
+	// the tiles on screen first, then the rest in list order; at most `max`.
+	void ThumbnailCandidates(std::vector<ModelEntry> &out, size_t max) const;
 
 private:
 	enum class Target { None, Grid, Back, OtherFiles, Show2D, Show3D, Title, Sheet };

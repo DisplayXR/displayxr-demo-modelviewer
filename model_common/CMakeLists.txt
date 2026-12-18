@@ -331,6 +331,7 @@ if(MODELVIEWER_BUILD_TESTS)
         browser/library_cache.cpp
         browser/thumbnail_cache.cpp
         browser/thumbnail_shot.cpp
+        browser/thumbnail_backfill_pick.cpp
     )
     target_include_directories(thumbnail_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/browser

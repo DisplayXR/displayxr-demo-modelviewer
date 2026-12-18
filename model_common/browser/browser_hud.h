@@ -115,6 +115,13 @@ bool take_add_folder();
 void add_folder(const std::string &path);
 // Desktop: a model was opened (any way): it goes to the top of Recent.
 void note_opened(const std::string &path);
+// Render thread: the source on show's models that could get a thumbnail made without
+// opening them (thumbnail_backfill.h), the tiles on screen first, at most `max`. False (and
+// nothing): the Library is not on screen.
+bool thumbnail_candidates(std::vector<ModelEntry> &out, size_t max);
+// Any thread: the user touched, clicked, scrolled, pointed at or typed in the Library in the
+// last `seconds` (the thumbnails without opening hold off meanwhile).
+bool input_within(double seconds);
 // Any thread: a thumbnail landed in the cache (model_thumbnail.h). An open Library lists
 // again, so it shows at once; a closed one lists on its next show anyway.
 void thumbnails_changed();

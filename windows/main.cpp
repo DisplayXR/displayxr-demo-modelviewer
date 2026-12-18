@@ -57,6 +57,7 @@
 #include "desktop_places.h"    // its Samples / Recent / folders
 #include "model_load_queue.h"  // models load in the background
 #include "model_thumbnail.h"   // a user's model gets its 3D thumbnail on first open
+#include "thumbnail_backfill.h" // ... and the Library makes the missing ones without opening
 #include <shobjidl.h>          // IFileOpenDialog (the browser's "Add folder...")
 #include <windowsx.h>          // GET_X_LPARAM / GET_Y_LPARAM
 // ── The undock launch contract (displayxr-common v2.9.0) ──────────────────
@@ -513,6 +514,10 @@ static mvbrowser::ThumbnailOnOpen g_thumbs;
 // usable, until the new one is ready. Every call holds g_sceneMutex; Pump runs on the
 // render thread between frames. g_loadingShown is what the chrome reads (no lock).
 static modelviewer::ModelLoadQueue g_loads;
+// While the Library shows, the missing pictures of the user's models in it are made
+// without opening them (thumbnail_backfill.h). Ticked on the render thread between
+// frames, under g_sceneMutex like g_loads.
+static mvbrowser::ThumbnailBackfill g_backfill;
 static std::atomic<bool> g_loadingShown{false};
 static bool DeterministicCaptureRequested();
 
@@ -4878,9 +4883,11 @@ static void RenderThreadFunc(
                     }
                 }
             }
-            // Between frames: a user's model that has settled gets its thumbnail.
+            // Between frames: a user's model that has settled gets its thumbnail, and the
+            // Library makes the missing ones of the models it shows.
             {
                 std::lock_guard<std::mutex> lk(g_sceneMutex);
+                g_backfill.Tick(g_modelRenderer, g_loads, mvbrowser::showing(), mvbrowser::thumbnail_candidates);
                 g_thumbs.Tick(g_modelRenderer);
             }
             if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
@@ -5329,6 +5336,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             // browser off, so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0
             // turns them off; deterministic captures never make one.
             g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
+            g_backfill.Init(g_thumbs, mvbrowser::BackfillLimitsDesktop());
             if (suppressAutoLoad) {
                 LOG_INFO("--src is a URL — skipping the bundled auto-load; the download "
                          "below supplies the scene");
@@ -5597,6 +5605,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     bool loaderEnded = true;
     {
         std::lock_guard<std::mutex> lock(g_sceneMutex);
+        g_backfill.Stop(g_loads);  // its renderer, while the device lives
         loaderEnded = g_loads.Shutdown(200);
     }
     mvbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live

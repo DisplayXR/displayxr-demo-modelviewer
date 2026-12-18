@@ -89,6 +89,7 @@
 #include "browser_hud.h"        // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"     // its Samples / Recent / folders
 #include "model_thumbnail.h"     // a user's model gets its 3D thumbnail on first open
+#include "thumbnail_backfill.h"   // ... and the Library makes the missing ones without opening
 #include "model_load_queue.h"    // models load in the background
 #include <algorithm>
 #include <cstdarg>
@@ -639,6 +640,9 @@ static void NoteModelLoaded(const std::string &path);  // below ExeDir()
 // Models load in the background (model_load_queue.h): the model on screen stays, and
 // usable, until the new one is ready. Pumped between frames.
 static modelviewer::ModelLoadQueue g_loads;
+// While the Library shows, the missing pictures of the user's models in it are made
+// without opening them (thumbnail_backfill.h). Ticked between frames, after g_loads.
+static mvbrowser::ThumbnailBackfill g_backfill;
 static bool DeterministicCaptureRequested();
 static void ApplyAutoFitForLoadedScene();
 // Load `path` (a user's file, or the bundled sample) without stopping the frame loop.
@@ -3381,6 +3385,7 @@ int main(int argc, char** argv) {
     // so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0 turns them off;
     // deterministic captures never make one.
     g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
+    g_backfill.Init(g_thumbs, mvbrowser::BackfillLimitsDesktop());
 
     // Try loading the bundled sample.glb model (copied next to the exe by CMake).
     TryAutoLoadBundledScene();
@@ -4442,6 +4447,7 @@ int main(int argc, char** argv) {
                 // Between frames: a model loading in the background uploads a piece, or
                 // is swapped in; a user's model that has settled gets its thumbnail.
                 g_loads.Pump(g_modelRenderer);
+                g_backfill.Tick(g_modelRenderer, g_loads, mvbrowser::showing(), mvbrowser::thumbnail_candidates);
                 g_thumbs.Tick(g_modelRenderer);
                 if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
             }
@@ -4555,6 +4561,7 @@ int main(int argc, char** argv) {
 
     LOG_INFO("=== Shutting down ===");
     // A load still being read is not waited for (model_load_queue.h).
+    g_backfill.Stop(g_loads);  // its renderer, while the device lives
     const bool loaderEnded = g_loads.Shutdown(200);
     mvbrowser::hud_destroy();  // its swapchain and Vulkan objects, while the session and device live
     g_xrForMcp = nullptr;  // session is going away; stop touching MCP tools

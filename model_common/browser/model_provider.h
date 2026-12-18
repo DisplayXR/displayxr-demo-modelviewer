@@ -66,6 +66,11 @@ struct ModelEntry {
 	int order = 0;         // its place in its source (every source here lists in this order)
 	std::string key;       // keeps two entries for one file apart (the same model in Samples and Recent)
 	int64_t modified = 0;  // seconds since the epoch, 0 = unknown
+	// A user's model with no thumbnail yet: the cache key its picture would get
+	// (thumbnail_cache.h) and its size in bytes, so the Library can make one without
+	// opening it (thumbnail_backfill.h). Empty key: none is made (a sample, or it has one).
+	std::string thumbKey;
+	int64_t bytes = -1;
 };
 
 // The host's list. Fills `entries`, and `sources` when it declares more than the one

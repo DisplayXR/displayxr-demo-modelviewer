@@ -1714,6 +1714,7 @@ bool ModelRenderer::setEnvironment(const char* hdriPath) {
         bindEnvEquirect(envDummyTex_.view);
         modelDestroyImage(device_, envEquirect_);
         envIsHdri_ = false;
+        envPath_.clear();
         // Dropping an HDRI while lighting=room must land on the ROOM, not on
         // the sky — envUsesRoom() is the one place that decision is made.
         envName_ = envUsesRoom() ? "analytic room" : "analytic sky";
@@ -1784,6 +1785,7 @@ bool ModelRenderer::setEnvironment(const char* hdriPath) {
     modelDestroyImage(device_, envEquirect_);
     envEquirect_ = img;
     envIsHdri_ = true;
+    envPath_ = hdriPath;
     envName_ = std::filesystem::path(hdriPath).filename().string();
     bindEnvEquirect(envEquirect_.view);
     MV_LOG("ModelRenderer: environment → %s (%dx%d HDRI); analytic key light off\n",
@@ -2370,6 +2372,8 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
             if (wantLinear) a.tex[i] = createTextureImage((uint32_t)t.width, (uint32_t)t.height, false);
             a.texMade = true;
             a.texRows = 0;
+            // Making a large image (and its whole mip chain) is a step of its own.
+            if ((uint64_t)t.width * t.height * 4u > byteBudget / 4) break;
         }
         ModelImage* imgs[2] = {&a.texSrgb[i], &a.tex[i]};
         const uint64_t rowBytes = (uint64_t)t.width * 4u;
@@ -2381,9 +2385,11 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
         if (ok && a.texRows < (uint32_t)t.height) continue;
         for (ModelImage* img : imgs)
             if (img->image != VK_NULL_HANDLE && (!ok || !finishTexture(*img))) modelDestroyImage(device_, *img);
+        const bool large = t.rgba.size() > byteBudget / 4;
         std::vector<uint8_t>().swap(t.rgba);
         a.texMade = false;
         ++a.nextTex;
+        if (large) break;  // its mip chain was this step's work
     }
     ++a.steps;
     a.worstStepMs = std::max(a.worstStepMs, stepMs());
@@ -2584,7 +2590,9 @@ bool ModelRenderer::finalizeModel(ModelData& md) {
     p->cpu->prepareCpu(md);
     p->md = std::move(md);
     if (!beginAdopt(std::move(p))) return false;
-    return adoptStep(UINT64_MAX) == 1;
+    int r = 0;
+    while ((r = adoptStep(UINT64_MAX)) == 0) {}  // everything in one go
+    return r == 1;
 }
 
 // Every platform's file-open / drag-drop path funnels here, so this is also
@@ -2602,7 +2610,9 @@ bool ModelRenderer::loadModel(const char* gltfPath) {
     }
     std::unique_ptr<ModelPrepared> p = prepareModel(gltfPath, prepareConfig());
     if (!p || !beginAdopt(std::move(p))) return false;
-    return adoptStep(UINT64_MAX) == 1;
+    int r = 0;
+    while ((r = adoptStep(UINT64_MAX)) == 0) {}  // everything in one go
+    return r == 1;
 }
 
 std::string ModelRenderer::unsupportedExtensionsSummary(size_t maxNamed) const {
@@ -2633,6 +2643,16 @@ bool ModelRenderer::loadDebugModel() {
 }
 
 bool ModelRenderer::hasModel() const { return modelLoaded_; }
+
+void ModelRenderer::unloadModel() {
+    abortAdopt();
+    if (!initialized_) return;
+    waitAllInFlight();
+    vkQueueWaitIdle(queue_);
+    cleanupModel();
+    std::vector<float>().swap(protoPts_);
+    loadedModelPath_.clear();
+}
 const std::string& ModelRenderer::modelPath() const { return loadedModelPath_; }
 uint32_t ModelRenderer::primitiveCount() const { return numPrimitives_; }
 

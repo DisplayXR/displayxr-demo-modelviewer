@@ -77,6 +77,17 @@ struct Hud {
 Hud *g_hud = nullptr;  // the render thread only
 std::atomic<bool> g_available{false};
 std::atomic<bool> g_showing{false};
+// When the user last touched, clicked, scrolled, moved over or typed in the Library
+// (steady clock, ns): the thumbnails without opening hold off while they do.
+std::atomic<int64_t> g_last_input_ns{0};
+void
+note_input()
+{
+	g_last_input_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+	                          std::chrono::steady_clock::now().time_since_epoch())
+	                          .count(),
+	                      std::memory_order_relaxed);
+}
 std::atomic<bool> g_show_request{false};
 std::atomic<bool> g_hide_request{false};
 std::atomic<bool> g_other_files{false};
@@ -386,6 +397,7 @@ void take_folders(Hud &hud)
 void push_input(const InputEvent &e)
 {
 	if (!g_available.load(std::memory_order_relaxed)) return;
+	if (e.type != InputEvent::Leave) note_input();
 	std::lock_guard<std::mutex> lock(g_mutex);
 	// Bound the queue: a stalled render thread wants the newest events, not a backlog.
 	if (g_input.size() > 256) g_input.erase(g_input.begin());
@@ -468,6 +480,7 @@ push_touch(int action, float fx, float fy)
 {
 	Hud *hud = g_hud;
 	if (hud == nullptr || !hud->ready) return;
+	note_input();
 	hud->imgui.PushPointer(action, fx * (float)hud->w, fy * (float)hud->h);
 }
 
@@ -553,6 +566,27 @@ note_opened(const std::string &path)
 	Hud *hud = g_hud;
 	if (hud == nullptr || hud->init.places == nullptr) return;
 	hud->init.places->NoteOpened(path);
+}
+
+bool
+input_within(double seconds)
+{
+	const int64_t last = g_last_input_ns.load(std::memory_order_relaxed);
+	if (last == 0) return false;
+	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+	                        std::chrono::steady_clock::now().time_since_epoch())
+	                        .count();
+	return (double)(now - last) < seconds * 1e9;
+}
+
+bool
+thumbnail_candidates(std::vector<ModelEntry> &out, size_t max)
+{
+	out.clear();
+	Hud *hud = g_hud;
+	if (hud == nullptr || !hud->ready || !g_showing.load(std::memory_order_relaxed)) return false;
+	hud->browser.ThumbnailCandidates(out, max);
+	return true;
 }
 
 void

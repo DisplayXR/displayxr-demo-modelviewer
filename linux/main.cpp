@@ -98,6 +98,7 @@
 #include "browser_hud.h"
 #include "desktop_places.h"
 #include "model_thumbnail.h"     // a user's model gets its 3D thumbnail on first open
+#include "thumbnail_backfill.h"   // ... and the Library makes the missing ones without opening
 // dxr::ResolveModeKey — Ctrl+Shift+3 / 2 / 1, the DisplayXR-wide 2D/3D keys. Also
 // BEFORE the window header: its dxr::ModeKeyAction has a `None` enumerator, so
 // the code below never spells it (Xlib's `None` macro is live there).
@@ -1742,6 +1743,9 @@ static void NoteModelLoaded(const std::string &path, bool userFile = true);  // 
 // Models load in the background (model_load_queue.h): the model on screen stays, and
 // usable, until the new one is ready. Pumped between frames.
 static modelviewer::ModelLoadQueue g_loads;
+// While the Library shows, the missing pictures of the user's models in it are made
+// without opening them (thumbnail_backfill.h). Ticked between frames, after g_loads.
+static mvbrowser::ThumbnailBackfill g_backfill;
 // What to do once a load landed (on the render thread, after the swap): `ok` false =
 // it failed and the old model stays.
 using LoadLanded = std::function<void(bool ok)>;
@@ -3123,6 +3127,7 @@ int main(int argc, char** argv) {
     // so the Library has them when it is back). DXR_MODELVIEWER_THUMBS=0 turns them off;
     // deterministic captures never make one.
     g_thumbs.Init(mvbrowser::DesktopPlaces::ThumbnailDirFor(), mvbrowser::ThumbnailsEnabledByEnv());
+    g_backfill.Init(g_thumbs, mvbrowser::BackfillLimitsDesktop());
 
     // A model path on the command line replaces the bundled sample (Windows
     // parity: `model_viewer_handle_vk_win <path.glb>`).
@@ -4023,13 +4028,16 @@ int main(int argc, char** argv) {
             else mvbrowser::report_frame(XR_SUCCEEDED(endResult));
         }
         // Between frames: a model loading in the background uploads a piece, or is
-        // swapped in; a user's model that has settled gets its thumbnail.
+        // swapped in; a user's model that has settled gets its thumbnail, and the Library
+        // makes the missing ones of the models it shows.
         g_loads.Pump(g_modelRenderer);
+        g_backfill.Tick(g_modelRenderer, g_loads, mvbrowser::showing(), mvbrowser::thumbnail_candidates);
         g_thumbs.Tick(g_modelRenderer);
         if (g_thumbs.TakeWritten()) mvbrowser::thumbnails_changed();
     }
 
     // A load still being read is not waited for (model_load_queue.h).
+    g_backfill.Stop(g_loads);  // its renderer, while the device lives
     const bool loaderEnded = g_loads.Shutdown(200);
     mvbrowser::hud_destroy();       // its swapchain and Vulkan objects, while the session and device live
     g_modelRenderer.setOverlayDraw(nullptr);
