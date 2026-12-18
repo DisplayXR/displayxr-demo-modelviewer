@@ -107,6 +107,13 @@ struct ModelRenderer {
     // Drop the model (GPU and CPU), and any adoption in progress: the renderer is as
     // after init(). Render thread, outside beginFrame()/endFrame().
     void unloadModel();
+    // An idle offscreen renderer (ThumbnailBackfill) frees its render targets, the bulk
+    // of its memory, and keeps what is slow to make again (pipelines, environment, IBL).
+    // restoreTargets() makes them again at w x h (as does the next render at another
+    // size). Render thread, outside beginFrame()/endFrame().
+    void releaseTargets();
+    bool restoreTargets(uint32_t w, uint32_t h) { return ensureTargets(w, h); }
+    bool hasTargets() const { return framebuffer_ != VK_NULL_HANDLE; }
     const std::string& modelPath() const;
     uint32_t primitiveCount() const;
 
