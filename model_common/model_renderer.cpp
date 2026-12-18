@@ -642,10 +642,9 @@ bool ModelRenderer::createRenderTargets() {
 // renderPass_. Called at init and whenever the per-eye viewport size changes
 // (window resize) — a fixed-size framebuffer would make the render pass invalid
 // once the window grew, leaving the swapchain unwritten (window goes transparent).
-bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h) {
-    if (w == 0) w = 1;
-    if (h == 0) h = 1;
-    if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
+void ModelRenderer::releaseTargets() {
+    if (device_ == VK_NULL_HANDLE) return;
+    vkDeviceWaitIdle(device_);
     if (framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
     if (colorImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, colorImage_);
     if (sceneLinearImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, sceneLinearImage_);
@@ -653,6 +652,15 @@ bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h) {
     if (colorMsaa_.image != VK_NULL_HANDLE) modelDestroyImage(device_, colorMsaa_);
     if (sceneLinearMsaa_.image != VK_NULL_HANDLE) modelDestroyImage(device_, sceneLinearMsaa_);
     if (transmissionImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, transmissionImage_);
+    // Set 2 still names the transmission view; nothing binds it until ensureTargets
+    // makes the image again and rewrites the set (createTransmissionTarget).
+    width_ = height_ = 0;  // the next render at any size makes them again
+}
+
+bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h) {
+    if (w == 0) w = 1;
+    if (h == 0) h = 1;
+    releaseTargets();
     width_ = w; height_ = h;
 
     colorImage_ = modelCreateImage2D(device_, physDevice_, w, h, colorFormat_,

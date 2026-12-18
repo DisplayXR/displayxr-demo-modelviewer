@@ -26,7 +26,7 @@ constexpr size_t kMaxCandidates = 64;                   // looked at per Tick
 constexpr int kWriterBusyFrames = 30;                   // the writer's queue was full: wait this long
 constexpr size_t kMaxMarkers = 500;                     // markers kept (oldest removed), as the pictures
 constexpr double kHoldAfterInputS = 0.75;               // no step that costs a frame while the user scrolls
-constexpr double kKeepRendererS = 10.0;                 // its renderer outlives a short trip out of the Library
+constexpr double kKeepTargetsS = 10.0;                  // its render targets outlive a short trip out of the Library
 
 bool
 WriteMarker(const std::string &file)
@@ -81,12 +81,15 @@ ThumbnailBackfill::Tick(ModelRenderer &main, modelviewer::ModelLoadQueue &loads,
 		if (state_ != State::Idle && state_ != State::Cooldown) Abandon(loads, "the Library closed");
 		state_ = State::Idle;
 		deferred_.clear();  // tried again the next time the Library opens
-		// Its renderer (no model in it now) stays a moment, so going back and forth to the
-		// Library does not make it again each time; then its targets and environment go.
+		// Its renderer (no model in it now) stays: making it again (pipelines, the
+		// environment's lighting) holds a frame for a long time, so reopening the Library
+		// would stall each time. Its render targets, nearly all of its memory, go after a
+		// moment, and are made again (cheap) when the next picture is wanted.
 		if (!closedSince_) closedSince_ = now;
-		if (renderer_ && std::chrono::duration<double>(now - *closedSince_).count() >= kKeepRendererS) {
-			renderer_.reset();
-			LOG_INFO("thumbnail: Library closed; its renderer released");
+		if (renderer_ && renderer_->hasTargets() &&
+		    std::chrono::duration<double>(now - *closedSince_).count() >= kKeepTargetsS) {
+			renderer_->releaseTargets();
+			LOG_INFO("thumbnail: Library closed; its renderer's targets released");
 		}
 		return;
 	}
@@ -124,8 +127,23 @@ ThumbnailBackfill::Tick(ModelRenderer &main, modelviewer::ModelLoadQueue &loads,
 			if (why != BackfillSkip::None) continue;
 			if (std::find(deferred_.begin(), deferred_.end(), c.key) != deferred_.end()) continue;
 
-			if (!renderer_) {  // made once, as the Library opens, in a frame of its own
+			// Made once, the first time a picture is wanted, in a frame of its own; its
+			// targets likewise after the Library was closed a while.
+			if (!renderer_ || renderer_->environmentPath() != main.environmentPath()) {
 				if (!EnsureRenderer(main)) enabled_ = false;
+				return;
+			}
+			if (!renderer_->hasTargets()) {
+				const auto t0 = std::chrono::steady_clock::now();
+				const uint32_t side = 2 * thumbs_->Shot().viewPx;
+				if (!renderer_->restoreTargets(side, side)) {
+					LOG_WARN("thumbnail: no render targets for the Library's pictures");
+					renderer_.reset();
+					enabled_ = false;
+					return;
+				}
+				LOG_INFO("thumbnail: the Library's renderer has its targets again (%.0f ms)",
+				         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 				return;
 			}
 			const std::string marker = ThumbnailMarkerFile(dir_, c.key);

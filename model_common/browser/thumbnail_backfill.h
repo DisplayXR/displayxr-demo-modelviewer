@@ -107,7 +107,9 @@ private:
 	BackfillLimits limits_;
 	Source source_;
 	Release release_;
-	std::unique_ptr<ModelRenderer> renderer_;  // its own, while the Library shows
+	// Its own: made the first time a picture is wanted and kept until Stop() (or the
+	// viewer's environment changes); its render targets go while the Library is closed.
+	std::unique_ptr<ModelRenderer> renderer_;
 	State state_ = State::Idle;
 	std::string key_, uri_;
 	// What the worker's Source did for the job in hand: the file it read, and whether a
