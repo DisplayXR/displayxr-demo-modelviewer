@@ -322,6 +322,15 @@ if(MODELVIEWER_BUILD_TESTS)
     target_link_libraries(model_fit_tests PRIVATE displayxr::rules)
     add_test(NAME model_fit_tests COMMAND model_fit_tests)
 
+    # The depth cursor's CPU ray cast (model_raycast.h): the nearest hit, and a
+    # build that stops when told to (a cancelled background load). Pure C++.
+    add_executable(model_raycast_tests
+        tests/model_raycast_tests.cpp
+        model_raycast.cpp
+    )
+    target_include_directories(model_raycast_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME model_raycast_tests COMMAND model_raycast_tests)
+
     # The browser's caches (browser/library_cache.h): the one key function, the 500-file
     # limit, name sanitising, the Android copies' eviction; the thumbnail writer
     # (browser/thumbnail_cache.h); and the capture's pure maths

@@ -2185,10 +2185,13 @@ void ModelRenderer::prepareCpu(ModelData& md) {
     if (model_loader_should_stop()) return;
 
     // CPU ray cast for the depth-aware cursor: per-cluster BVHs over the base
-    // geometry, bind-pose transforms.
+    // geometry, bind-pose transforms. On a model of millions of triangles this is
+    // the longest step after the parse, so it polls for a cancel as it goes: a
+    // newer load must not wait for a dropped one's BVH.
     {
         const auto t0 = std::chrono::steady_clock::now();
-        raycaster_.build(md.vertices, md.indices, primitives_);
+        if (!raycaster_.build(md.vertices, md.indices, primitives_, [] { return model_loader_should_stop(); }))
+            return;  // cancelled; prepareModel drops the result
         jointMatsCpu_.clear();
         raycaster_.updateTransforms(primitives_, nullptr, 0);
         const double ms = std::chrono::duration<double, std::milli>(
