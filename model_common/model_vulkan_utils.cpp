@@ -171,13 +171,15 @@ bool modelUploadBufferRange(VkDevice device,
                     ModelBuffer& dst,
                     VkDeviceSize dstOffset,
                     const void* data,
-                    VkDeviceSize size)
+                    VkDeviceSize size,
+                    const ModelBuffer* reuse)
 {
     if (size == 0) return true;
-    // Create staging buffer
-    ModelBuffer staging = modelCreateBuffer(device, physDevice, size,
+    // The caller's staging buffer, or one for this call.
+    const bool own = !reuse || reuse->buffer == VK_NULL_HANDLE || reuse->size < size;
+    ModelBuffer staging = own ? modelCreateBuffer(device, physDevice, size,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : *reuse;
     if (staging.buffer == VK_NULL_HANDLE) return false;
 
     // Map and copy
@@ -212,6 +214,6 @@ bool modelUploadBufferRange(VkDevice device,
     vkQueueWaitIdle(queue);
 
     vkFreeCommandBuffers(device, cmdPool, 1, &cmd);
-    modelDestroyBuffer(device, staging);
+    if (own) modelDestroyBuffer(device, staging);
     return true;
 }

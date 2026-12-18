@@ -51,7 +51,9 @@ ModelImage modelCreateImage2D(VkDevice device,
 void modelDestroyImage(VkDevice device, ModelImage& img);
 
 // Upload `size` bytes of CPU data to `dst` at `dstOffset` via a staging buffer
-// (submits and waits). A large buffer goes up in pieces, one per call.
+// (submits and waits). A large buffer goes up in pieces, one per call. `staging`:
+// a host-visible, host-coherent TRANSFER_SRC buffer of at least `size` bytes to
+// copy through (kept); null or too small = one made and freed for this call.
 bool modelUploadBufferRange(VkDevice device,
                     VkPhysicalDevice physDevice,
                     VkQueue queue,
@@ -59,7 +61,8 @@ bool modelUploadBufferRange(VkDevice device,
                     ModelBuffer& dst,
                     VkDeviceSize dstOffset,
                     const void* data,
-                    VkDeviceSize size);
+                    VkDeviceSize size,
+                    const ModelBuffer* staging = nullptr);
 
 // Upload CPU data to a device-local buffer via a staging buffer.
 bool modelUploadBuffer(VkDevice device,

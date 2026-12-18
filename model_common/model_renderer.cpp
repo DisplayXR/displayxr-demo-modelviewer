@@ -1289,15 +1289,16 @@ void textureBarrier(VkCommandBuffer cmd, VkImage image, uint32_t mip, uint32_t c
 // Rows [row0, row0 + rows) of mip 0, from one staging copy into each image. The first
 // band (row0 == 0) moves mip 0 to TRANSFER_DST; mip 0 stays there until finishTexture.
 bool ModelRenderer::uploadTextureRows(ModelImage* const* imgs, int count, const ModelTexture& tex,
-                                      uint32_t row0, uint32_t rows) {
+                                      uint32_t row0, uint32_t rows, const ModelBuffer* reuse) {
     const uint32_t w = (uint32_t)tex.width, h = (uint32_t)tex.height;
     if (count <= 0 || rows == 0 || row0 >= h) return true;
     rows = std::min(rows, h - row0);
     const VkDeviceSize rowBytes = (VkDeviceSize)w * 4u;
     const VkDeviceSize bytes = rowBytes * rows;
-    ModelBuffer staging = modelCreateBuffer(device_, physDevice_, bytes,
+    const bool own = !reuse || reuse->buffer == VK_NULL_HANDLE || reuse->size < bytes;
+    ModelBuffer staging = own ? modelCreateBuffer(device_, physDevice_, bytes,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : *reuse;
     if (staging.buffer == VK_NULL_HANDLE) return false;
     void* mapped = nullptr;
     vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped);
@@ -1328,7 +1329,7 @@ bool ModelRenderer::uploadTextureRows(ModelImage* const* imgs, int count, const 
     const bool ok = vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
     vkQueueWaitIdle(queue_);
     vkFreeCommandBuffers(device_, cmdPool_, 1, &cmd);
-    modelDestroyBuffer(device_, staging);
+    if (own) modelDestroyBuffer(device_, staging);
     return ok;
 }
 
@@ -2115,6 +2116,10 @@ struct ModelRenderer::AdoptState {
     size_t nextTex = 0;
     uint32_t texRows = 0;       // rows of md.textures[nextTex] uploaded so far
     bool texMade = false;       // its images exist
+    // One staging buffer for every piece of this upload, grown to the largest piece
+    // (at most about the step budget): a new host-visible allocation per band was
+    // made, zeroed by the driver and freed again every frame of a large upload.
+    ModelBuffer staging;
     int steps = 0;              // adoptStep calls so far
     double worstStepMs = 0.0;   // the longest one (a frame the upload held up)
 };
@@ -2293,6 +2298,7 @@ void ModelRenderer::abortAdopt() {
     AdoptState& a = *adopt_;
     if (device_ != VK_NULL_HANDLE) {
         // Nothing renders from these yet; uploads wait for the queue themselves.
+        if (a.staging.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.staging);
         if (a.vb.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.vb);
         if (a.ib.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.ib);
         for (auto& t : a.tex) if (t.image != VK_NULL_HANDLE) modelDestroyImage(device_, t);
@@ -2312,6 +2318,17 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
     const auto stepStart = std::chrono::steady_clock::now();
     auto stepMs = [&]() {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepStart).count();
+    };
+    // Where a long step went (logged below): making images, rows, mip chains.
+    double makeMs = 0.0, rowsMs = 0.0, mipsMs = 0.0;
+    // The staging buffer, at least `bytes` (grown, never shrunk, until the swap).
+    auto staging = [&](VkDeviceSize bytes) -> const ModelBuffer* {
+        if (byteBudget == UINT64_MAX) return nullptr;  // all at once (loadModel): one per piece, as before
+        if (a.staging.buffer != VK_NULL_HANDLE && a.staging.size >= bytes) return &a.staging;
+        if (a.staging.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.staging);
+        a.staging = modelCreateBuffer(device_, physDevice_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        return a.staging.buffer != VK_NULL_HANDLE ? &a.staging : nullptr;  // null: one per call
     };
 
     if (!a.buffersMade) {
@@ -2345,7 +2362,7 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
         while (done < dst.size && spent < byteBudget) {
             const VkDeviceSize n = std::min<VkDeviceSize>(dst.size - done, (VkDeviceSize)(byteBudget - spent));
             if (!modelUploadBufferRange(device_, physDevice_, queue_, cmdPool_, dst, done,
-                                        static_cast<const uint8_t*>(src) + done, n))
+                                        static_cast<const uint8_t*>(src) + done, n, staging(n)))
                 return false;
             done += n;
             spent += n;
@@ -2370,34 +2387,53 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
             ++a.nextTex;
             continue;
         }
+        // A large texture's image (all its mips), its rows and its mip chain are steps
+        // of their own: the first touch of a newly made image is where some drivers
+        // commit its memory, so nothing else is stacked onto it.
+        const bool large = t.rgba.size() > byteBudget / 4;
         if (!a.texMade) {
+            const double m0 = stepMs();
             if (wantSrgb) a.texSrgb[i] = createTextureImage((uint32_t)t.width, (uint32_t)t.height, true);
             if (wantLinear) a.tex[i] = createTextureImage((uint32_t)t.width, (uint32_t)t.height, false);
+            makeMs += stepMs() - m0;
             a.texMade = true;
             a.texRows = 0;
-            // Making a large image (and its whole mip chain) is a step of its own.
-            if ((uint64_t)t.width * t.height * 4u > byteBudget / 4) break;
+            if (large) break;
         }
         ModelImage* imgs[2] = {&a.texSrgb[i], &a.tex[i]};
-        const uint64_t rowBytes = (uint64_t)t.width * 4u;
-        const uint32_t rows = (uint32_t)std::max<uint64_t>(1, (byteBudget - spent) / rowBytes);
-        bool ok = uploadTextureRows(imgs, 2, t, a.texRows, rows);
-        const uint32_t did = std::min<uint32_t>(rows, (uint32_t)t.height - a.texRows);
-        a.texRows += did;
-        spent += rowBytes * did;
-        if (ok && a.texRows < (uint32_t)t.height) continue;
+        bool ok = true;
+        if (a.texRows < (uint32_t)t.height) {
+            const uint64_t rowBytes = (uint64_t)t.width * 4u;
+            const uint32_t rows = std::min<uint32_t>(
+                (uint32_t)std::min<uint64_t>(std::max<uint64_t>(1, (byteBudget - spent) / rowBytes), UINT32_MAX),
+                (uint32_t)t.height - a.texRows);
+            const double r0 = stepMs();
+            ok = uploadTextureRows(imgs, 2, t, a.texRows, rows, staging((VkDeviceSize)rowBytes * rows));
+            rowsMs += stepMs() - r0;
+            a.texRows += rows;
+            spent += rowBytes * rows;
+            if (ok && a.texRows < (uint32_t)t.height) continue;
+            if (ok && large) break;  // its mip chain is the next step
+        }
+        const double f0 = stepMs();
         for (ModelImage* img : imgs)
             if (img->image != VK_NULL_HANDLE && (!ok || !finishTexture(*img))) modelDestroyImage(device_, *img);
-        const bool large = t.rgba.size() > byteBudget / 4;
+        mipsMs += stepMs() - f0;
         std::vector<uint8_t>().swap(t.rgba);
         a.texMade = false;
         ++a.nextTex;
         if (large) break;  // its mip chain was this step's work
     }
     ++a.steps;
-    a.worstStepMs = std::max(a.worstStepMs, stepMs());
+    const double thisStepMs = stepMs();
+    a.worstStepMs = std::max(a.worstStepMs, thisStepMs);
+    if (thisStepMs > 250.0 && byteBudget != UINT64_MAX)  // where a long frame went, for a device log
+        MV_LOG("ModelRenderer: upload step %d took %.0f ms (images made %.0f, rows %.0f, mip chains %.0f, "
+               "the rest %.0f)\n", a.steps, thisStepMs, makeMs, rowsMs, mipsMs,
+               std::max(0.0, thisStepMs - makeMs - rowsMs - mipsMs));
     if (a.vbDone < a.vb.size || a.ibDone < a.ib.size || a.nextTex < md.textures.size()) return 0;
 
+    if (a.staging.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, a.staging);
     const auto commitStart = std::chrono::steady_clock::now();
     const bool ok = commitAdopt();
     MV_LOG("ModelRenderer: uploaded in %d step(s), the longest %.0f ms; swap %.0f ms\n", a.steps, a.worstStepMs,
