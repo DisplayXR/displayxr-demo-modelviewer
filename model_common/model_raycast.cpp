@@ -16,6 +16,9 @@
 namespace {
 
 constexpr uint32_t kLeafTris = 4;
+// Work between two polls of build()'s shouldStop: triangles gathered, or triangles
+// partitioned by a node's split. Cheap enough to poll, rare enough to cost nothing.
+constexpr uint64_t kStopPollWork = 1u << 16;
 
 inline void tri_centroid(const float v0[3], const float e1[3], const float e2[3], float c[3]) {
     for (int a = 0; a < 3; ++a) c[a] = v0[a] + (e1[a] + e2[a]) * (1.0f / 3.0f);
@@ -73,8 +76,18 @@ void ModelRaycaster::clear() {
     clusters_.clear();
 }
 
+bool ModelRaycaster::pollStop() {
+    if (stopped_) return true;
+    if (!stop_ || !*stop_ || stopWork_ < kStopPollWork) return false;
+    stopWork_ = 0;
+    stopped_ = (*stop_)();
+    return stopped_;
+}
+
 void ModelRaycaster::buildInto(uint32_t slot, uint32_t first, uint32_t count,
                                std::vector<uint32_t>& order, const std::vector<float>& c) {
+    stopWork_ += count;
+    if (pollStop()) return;  // build() throws the half-built tree away
     float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
     float cmin[3] = {1e30f, 1e30f, 1e30f}, cmax[3] = {-1e30f, -1e30f, -1e30f};
     for (uint32_t k = first; k < first + count; ++k) {
@@ -115,16 +128,26 @@ void ModelRaycaster::buildInto(uint32_t slot, uint32_t first, uint32_t count,
     buildInto(left + 1, first + half, count - half, order, c);
 }
 
-void ModelRaycaster::build(const std::vector<ModelVertex>& verts,
+bool ModelRaycaster::build(const std::vector<ModelVertex>& verts,
                            const std::vector<uint32_t>& indices,
-                           const std::vector<ModelPrimitive>& prims) {
+                           const std::vector<ModelPrimitive>& prims,
+                           const std::function<bool()>& shouldStop) {
     clear();
+    stop_ = &shouldStop;
+    stopWork_ = 0;
+    stopped_ = false;
+    auto stopped = [&]() {
+        clear();
+        stop_ = nullptr;
+        return false;
+    };
     // Gather triangles per cluster key (prim, joint), in cluster space (= the
     // vertex buffer's space: mesh-local, or skin space for skinned prims).
     std::map<std::pair<int, int>, std::vector<Tri>> buckets;
     for (size_t pi = 0; pi < prims.size(); ++pi) {
         const ModelPrimitive& p = prims[pi];
         for (uint32_t k = 0; k + 2 < p.indexCount; k += 3) {
+            if (++stopWork_ >= kStopPollWork && pollStop()) return stopped();
             const uint32_t i0 = indices[p.firstIndex + k], i1 = indices[p.firstIndex + k + 1],
                            i2 = indices[p.firstIndex + k + 2];
             if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
@@ -177,11 +200,14 @@ void ModelRaycaster::build(const std::vector<ModelVertex>& verts,
         cl.rootNode = (uint32_t)nodes_.size();
         nodes_.push_back(Node{});
         buildInto(cl.rootNode, cl.first, cl.count, order, cent);
+        if (stopped_) return stopped();
     }
     // Leaves index ranges of `order`; make them ranges of tris_ directly.
     std::vector<Tri> sorted(tris_.size());
     for (size_t k = 0; k < order.size(); ++k) sorted[k] = tris_[order[k]];
     tris_.swap(sorted);
+    stop_ = nullptr;
+    return true;
 }
 
 void ModelRaycaster::updateTransforms(const std::vector<ModelPrimitive>& prims,

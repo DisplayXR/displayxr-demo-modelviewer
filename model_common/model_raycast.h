@@ -30,6 +30,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 struct ModelVertex;
@@ -39,10 +40,14 @@ class ModelRaycaster {
 public:
     //! Build every cluster's BVH from the CPU geometry. `prims` supplies the
     //! index ranges and skin assignment; matrices are set later. Replaces any
-    //! previous model.
-    void build(const std::vector<ModelVertex>& verts,
+    //! previous model. `shouldStop` (optional) is polled while it builds, every
+    //! few thousand triangles or nodes: when it returns true the build stops,
+    //! the caster is left empty and build returns false (a background load that
+    //! was cancelled must not hold the worker for a large model's BVH).
+    bool build(const std::vector<ModelVertex>& verts,
                const std::vector<uint32_t>& indices,
-               const std::vector<ModelPrimitive>& prims);
+               const std::vector<ModelPrimitive>& prims,
+               const std::function<bool()>& shouldStop = {});
     void clear();
 
     //! Refresh every cluster's world-from-cluster transform: a non-skinned
@@ -81,6 +86,11 @@ private:
 
     void buildInto(uint32_t slot, uint32_t first, uint32_t count,
                    std::vector<uint32_t>& order, const std::vector<float>& centroids);
+    bool pollStop();  // during build: true once shouldStop said so
+
+    const std::function<bool()>* stop_ = nullptr;  // during build only
+    uint64_t stopWork_ = 0;                          // work units since the last poll
+    bool stopped_ = false;
 
     std::vector<Tri>     tris_;
     std::vector<Node>    nodes_;
