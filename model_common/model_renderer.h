@@ -104,6 +104,9 @@ struct ModelRenderer {
     uint32_t defaultMsaa() const { return defaultMsaa_; }
     VkInstance vkInstance() const { return instance_; }
     bool hasModel() const;
+    // Drop the model (GPU and CPU), and any adoption in progress: the renderer is as
+    // after init(). Render thread, outside beginFrame()/endFrame().
+    void unloadModel();
     const std::string& modelPath() const;
     uint32_t primitiveCount() const;
 
@@ -123,6 +126,8 @@ struct ModelRenderer {
     bool hasHdriEnvironment() const { return envIsHdri_; }
     // Basename of the loaded HDRI, or "analytic sky" when none is set.
     const std::string& environmentName() const { return envName_; }
+    // The HDRI file setEnvironment() loaded, or empty (the analytic environment).
+    const std::string& environmentPath() const { return envPath_; }
 
     // Exposure in stops; the shader multiplies linear radiance by 2^EV.
     void  setExposureEV(float ev);
@@ -1013,6 +1018,7 @@ private:
     // The Sky rig's weights (kSkyLooks in model_renderer.cpp).
     MvSkyLook   skyLook_{};
     std::string envName_ = "analytic sky";
+    std::string envPath_;  // environmentPath()
 
     // ── Grading (issue #70 phase 0) ──────────────────────────────────────────
     // Default look = the Khronos glTF Sample Viewer's: unit exposure (0 EV) and

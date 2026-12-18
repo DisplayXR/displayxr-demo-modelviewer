@@ -332,6 +332,14 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 		const std::string cached = ThumbnailCachePath(path);
 		return IsFile(cached) ? cached : std::string();
 	};
+	// A user's model with none yet: the key and size the Library's backfill needs.
+	auto wantThumb = [](ModelEntry &e) {
+		if (!e.thumb.empty()) return;
+		int64_t size = -1, mtime = 0;
+		if (!ThumbnailFileStat(e.uri, size, mtime)) return;
+		e.thumbKey = ThumbnailKeyForFile(e.uri);
+		e.bytes = size;
+	};
 
 	// Samples: the bundled models, in their authored order. (The material test scenes a dev
 	// build copies next to the executable are test assets, not samples: not listed.)
@@ -378,6 +386,7 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 			e.name = ToUtf8(FileName(path));
 			e.uri = path;
 			e.thumb = thumbFor(path);
+			wantThumb(e);
 			e.sources = 1ull << kBitRecent;
 			e.order = order++;
 			e.key = "recent";
@@ -432,6 +441,7 @@ DesktopPlaces::List(std::vector<ModelEntry> &entries, std::vector<dxr::browser::
 			e.name = ToUtf8(p.filename().string());
 			e.uri = p.string();
 			e.thumb = thumbFor(e.uri);
+			wantThumb(e);
 			e.sources = 1ull << bit;
 			e.order = order++;
 			e.key = "folder:" + folders[f];

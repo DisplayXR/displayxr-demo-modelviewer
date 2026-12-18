@@ -66,6 +66,10 @@ public:
 	void Init(const std::string &dir, bool enabled);
 	bool Enabled() const { return writer_ != nullptr; }
 	const std::string &Dir() const { return dir_; }
+	// The writer and the rig, shared with the Library's thumbnails without opening
+	// (thumbnail_backfill.h). Null writer: off.
+	ThumbnailWriter *Writer() { return writer_.get(); }
+	const ThumbnailShot &Shot() const { return shot_; }
 
 	// A user's model opened from the local file `path`. `key`: its cache key
 	// (ThumbnailKey); empty = ThumbnailKeyForFile(path), the desktop's. The file is checked

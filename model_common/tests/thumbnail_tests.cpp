@@ -10,6 +10,7 @@
 #include "library_cache.h"
 #include "thumbnail_cache.h"
 #include "thumbnail_shot.h"
+#include "thumbnail_backfill_pick.h"
 
 #include "Log.h"
 
@@ -368,6 +369,77 @@ static void TestViews()
 	CHECK(v[0][12] > 0.0f && v[1][12] < 0.0f);  // -ex: the left eye sits at -x
 }
 
+// The Library's thumbnails without opening (thumbnail_backfill.h): which candidates are made.
+static void TestBackfillPick(const fs::path &root)
+{
+	using mvbrowser::BackfillCandidate;
+	using mvbrowser::BackfillSkip;
+	using mvbrowser::ClassifyBackfill;
+	using dxr::library::ThumbnailKey;
+	const fs::path dir = root / "backfill";
+	fs::create_directories(dir);
+	const std::string d = dir.string();
+	const mvbrowser::BackfillLimits desk = mvbrowser::BackfillLimitsDesktop();
+	const mvbrowser::BackfillLimits droid = mvbrowser::BackfillLimitsAndroid();
+	CHECK(desk.maxFileBytes == 150ll * 1024 * 1024);
+	CHECK(droid.maxFileBytes == 60ll * 1024 * 1024);
+	CHECK(droid.maxTextureBytes < desk.maxTextureBytes);
+
+	const std::string key = ThumbnailKey("/m/a.glb", 1000, 5);
+	const std::string marker = mvbrowser::ThumbnailMarkerFile(d, key);
+	CHECK(marker == (dir / (key + ".trying")).string());
+	CHECK(mvbrowser::ThumbnailMarkerFile("", key).empty());
+	CHECK(mvbrowser::ThumbnailMarkerFile(d, "").empty());
+
+	const std::vector<std::string> none;
+	BackfillCandidate c;
+	c.key = key;
+	c.bytes = 1000;
+	CHECK(ClassifyBackfill(c, d, desk, none) == BackfillSkip::None);  // made
+	CHECK(ClassifyBackfill(c, "", desk, none) == BackfillSkip::NoKey);
+	BackfillCandidate noKey = c;
+	noKey.key.clear();
+	CHECK(ClassifyBackfill(noKey, d, desk, none) == BackfillSkip::NoKey);  // a sample
+	CHECK(ClassifyBackfill(c, d, desk, {key}) == BackfillSkip::Skipped);  // passed over this run
+
+	// The size limits, per platform; an unknown size is not made.
+	BackfillCandidate big = c;
+	big.bytes = 100ll * 1024 * 1024;
+	CHECK(ClassifyBackfill(big, d, desk, none) == BackfillSkip::None);
+	CHECK(ClassifyBackfill(big, d, droid, none) == BackfillSkip::TooLarge);
+	big.bytes = 150ll * 1024 * 1024 + 1;
+	CHECK(ClassifyBackfill(big, d, desk, none) == BackfillSkip::TooLarge);
+	BackfillCandidate unknown = c;
+	unknown.bytes = -1;
+	CHECK(ClassifyBackfill(unknown, d, desk, none) == BackfillSkip::TooLarge);
+	unknown.bytes = 0;
+	CHECK(ClassifyBackfill(unknown, d, desk, none) == BackfillSkip::TooLarge);
+
+	// A marker left by a try that failed (or that the app died on): not tried again...
+	{ std::ofstream(marker).put('\0'); }
+	CHECK(ClassifyBackfill(c, d, desk, none) == BackfillSkip::Marked);
+	// ...until the file changes: a new size or time is a new key, with no marker.
+	BackfillCandidate changed = c;
+	changed.key = ThumbnailKey("/m/a.glb", 1001, 5);
+	CHECK(ClassifyBackfill(changed, d, desk, none) == BackfillSkip::None);
+	fs::remove(marker);
+	CHECK(ClassifyBackfill(c, d, desk, none) == BackfillSkip::None);
+
+	// Only files and documents on the device's own storage are read.
+	CHECK(mvbrowser::BackfillReadsLocally("/data/user/0/app/cache/library/ab/x.glb"));
+	CHECK(mvbrowser::BackfillReadsLocally("content://com.android.externalstorage.documents/tree/primary%3AModels/document/primary%3AModels%2Fa.glb"));
+	CHECK(mvbrowser::BackfillReadsLocally("content://com.android.providers.downloads.documents/document/42"));
+	CHECK(mvbrowser::BackfillReadsLocally("content://com.android.providers.media.documents/document/x"));
+	CHECK(!mvbrowser::BackfillReadsLocally("content://com.example.cloud.documents/document/a.glb"));
+	CHECK(!mvbrowser::BackfillReadsLocally("content://com.android.externalstorage.documentsX/a"));
+	CHECK(!mvbrowser::BackfillReadsLocally("models/a.glb"));
+	CHECK(!mvbrowser::BackfillReadsLocally(""));
+
+	// A model with a picture already is not made again.
+	{ std::ofstream(mvbrowser::ThumbnailCacheFile(d, key)).put('\0'); }
+	CHECK(ClassifyBackfill(c, d, desk, none) == BackfillSkip::HasPicture);
+}
+
 int main()
 {
 	const fs::path dir = fs::temp_directory_path() / ("mv_thumbnail_tests_" + std::to_string(std::rand()));
@@ -384,6 +456,7 @@ int main()
 	TestCompose();
 	TestWriteLater(dir);
 	TestViews();
+	TestBackfillPick(dir);
 	fs::remove_all(dir);
 	if (g_failures != 0) {
 		std::printf("thumbnail_tests: %d FAILED\n", g_failures);

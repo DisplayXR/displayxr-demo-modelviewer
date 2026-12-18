@@ -48,6 +48,23 @@ picture at once if it is open, else the next time it shows. Off with
 `DXR_MODELVIEWER_THUMBS=0` (Android: `setprop debug.dxr.mv.thumbs 0`), and in
 deterministic runs. The capture is a free function of the renderer
 (`RenderThumbnailPair`), so it can render a model that is not on screen.
+
+While the Library is shown, the user's models in the source on show that have no picture
+get one without being opened (`thumbnail_backfill.{h,cpp}`, `ThumbnailBackfill`): one at a
+time, the tiles on screen first, through the same loader worker and the same capture into
+a renderer of its own, so it is the same picture under the same key. The model is freed
+right after. It does nothing while a model loads or is shown without the Library, stops at
+once when the user opens something or leaves the Library, and holds off while the user
+scrolls or points in it; the upload is spread over frames, the capture comes a frame after
+the upload's last step, and two models are a few frames apart. Files over 150 MB (Android: 60 MB),
+or whose decoded textures would pass 512 MB (Android: 256 MB), keep the plain icon. Before
+a model is tried, `<key>.trying` is written next to the pictures, and removed once its
+picture is captured: a file that fails, or that the app dies on, is tried once and not
+again until it changes. Android copies a folder document to a temporary folder of its own
+for the try (not among Recent's copies) and deletes it after; it skips documents of other
+providers (they may be in the cloud), virtual documents, and low battery or power saving.
+Off with the thumbnails on first open, and in deterministic runs. The pure part (limits,
+marker, which candidates) is `thumbnail_backfill_pick.{h,cpp}`, unit-tested.
 `DXR_MODELVIEWER_BROWSER=0` turns it off on desktop (Open is then the system dialog);
 `=open` shows it at start.
 
@@ -183,4 +200,3 @@ Each leg's `main` wires the Open path, routes its window's mouse and keys to the
 while it shows, runs "Other files..." / "Add folder..." with its own dialogs, and records
 opened files in Recent.
 
-Left for later: thumbnails for models that were never opened.

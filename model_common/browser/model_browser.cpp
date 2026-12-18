@@ -968,4 +968,23 @@ ModelBrowser::BuildDesktop(float hudW, float hudH, double now)
 	return action;
 }
 
+void
+ModelBrowser::ThumbnailCandidates(std::vector<ModelEntry> &out, size_t max) const
+{
+	out.clear();
+	if (!provider_ || !listed_) return;
+	const std::vector<dxr::browser::Item> &items = library_.Items();
+	std::vector<bool> taken(shown_.size(), false);
+	auto consider = [&](size_t position) {
+		if (out.size() >= max || position >= shown_.size() || taken[position]) return;
+		taken[position] = true;
+		if (shown_[position] >= items.size()) return;
+		const ModelEntry *e = provider_->Entry(items[shown_[position]].id);
+		if (e != nullptr && !e->thumbKey.empty()) out.push_back(*e);
+	};
+	for (const dxr::browser::VisibleTile &t : tiles_) consider(t.position);
+	for (size_t p = 0; p < shown_.size() && out.size() < max; ++p) consider(p);
+}
+
+
 } // namespace mvbrowser
