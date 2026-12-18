@@ -3786,6 +3786,9 @@ void ModelRenderer::recomputeAnimatedBounds(const std::vector<ModelVertex>& vert
     std::vector<glm::vec3> sampleMn, sampleMx;
     sampleMn.reserve(N); sampleMx.reserve(N);
     for (int si = 0; si < N; ++si) {
+        // Each sample walks every vertex: a cancelled background load stops between them
+        // (prepareModel drops the result; a synchronous load never stops).
+        if (model_loader_should_stop()) return;
         bool hasS = false;
         glm::vec3 smn(0.0f), smx(0.0f);
         const float t = (anim.duration > 0.0f && N > 1)
