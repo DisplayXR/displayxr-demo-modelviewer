@@ -4459,6 +4459,12 @@ static void RenderThreadFunc(
                                 // Drawn.
                             } else if (hasGsScene) {
                                 const auto sceneT0 = std::chrono::high_resolution_clock::now();
+                                // glTF BLEND: one back-to-front order for every view.
+                                {
+                                    const float* sortViews[8];
+                                    for (int eye = 0; eye < eyeCount && eye < 8; eye++) sortViews[eye] = viewMat[eye];
+                                    g_modelRenderer.setBlendSortViews(sortViews, (uint32_t)(eyeCount < 8 ? eyeCount : 8));
+                                }
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     // Row-major eye placement in the atlas; for 2×1 SBS
                                     // this is (0, renderW) at row 0; for mono (cols=1)

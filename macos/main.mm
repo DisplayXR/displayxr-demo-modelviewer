@@ -4277,6 +4277,10 @@ int main(int argc, char** argv) {
                             if (gridDrawn) {
                                 // Drawn.
                             } else if (g_modelRenderer.hasModel()) {
+                                // glTF BLEND: one back-to-front order for every view.
+                                std::vector<const float*> sortViews((size_t)eyeCount);
+                                for (int eye = 0; eye < eyeCount; eye++) sortViews[(size_t)eye] = viewMat[eye].data();
+                                g_modelRenderer.setBlendSortViews(sortViews.data(), (uint32_t)eyeCount);
                                 for (int eye = 0; eye < eyeCount; eye++) {
                                     g_modelRenderer.renderEye(
                                         targetImage, swapFormat,

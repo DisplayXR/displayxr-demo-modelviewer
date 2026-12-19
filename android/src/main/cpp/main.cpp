@@ -2204,6 +2204,16 @@ render_frame()
 				                                               g_views[0].width, g_views[0].height, tile_w, tile_h,
 				                                               cols, view_count);
 				if (!grid_3d) g_model.beginFrame();
+				if (!grid_3d) {
+					// glTF BLEND: one back-to-front order for every view.
+					std::vector<Mat4> sort_m(view_count);
+					std::vector<const float *> sort_v(view_count);
+					for (uint32_t i = 0; i < view_count; ++i) {
+						sort_m[i] = view_matrix_from_pose(views[i].pose);
+						sort_v[i] = sort_m[i].m;
+					}
+					g_model.setBlendSortViews(sort_v.data(), view_count);
+				}
 				for (uint32_t i = 0; i < view_count; ++i) {
 					const uint32_t tile_x = (i % cols) * tile_w;
 					const uint32_t tile_y = (i / cols) * tile_h;
