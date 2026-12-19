@@ -902,6 +902,9 @@ bool model_load_gltf(const char* gltfPath, ModelData& out) {
         // glTF default is false (single-sided); tinygltf already defaults the
         // field, so this is a straight copy, not a fallback (#99).
         mm.doubleSided           = mat.doubleSided;
+        // tinygltf defaults alphaMode to "OPAQUE" and alphaCutoff to 0.5.
+        mm.alphaMode             = modelalpha::ParseAlphaMode(mat.alphaMode);
+        mm.alphaCutoff           = (float)mat.alphaCutoff;
         // KHR_texture_transform on the five core maps. tinygltf parses these into
         // typed structs, so the extension comes off their own `extensions` map
         // rather than out of the material's — same data, different accessor.

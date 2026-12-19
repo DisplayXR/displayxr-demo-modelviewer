@@ -27,4 +27,4 @@
 #define MV_TEX_SLOTS 20
 
 // Number of leading vec4 "p" lanes in the material struct, before the UV arrays.
-#define MV_MAT_VEC4S 10
+#define MV_MAT_VEC4S 11

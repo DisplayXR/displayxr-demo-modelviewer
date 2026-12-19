@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "model_alpha.h"
 #include <cstdint>
 #include <atomic>
 #include <string>
@@ -81,6 +82,12 @@ struct ModelMaterial {
     // behaviour rather than silently losing faces. The glTF loader overwrites
     // it from `material.doubleSided` (#99).
     bool doubleSided = true;
+    // glTF alphaMode / alphaCutoff (spec 3.9.5). OPAQUE ignores alpha, MASK
+    // discards below the cutoff, BLEND composites over what is behind it
+    // (model_alpha.h has the draw order). Only the glTF backend sets these; the
+    // other formats stay OPAQUE, as they always rendered.
+    modelalpha::AlphaMode alphaMode = modelalpha::AlphaMode::Opaque;
+    float alphaCutoff = 0.5f;
 
     // ── KHR_materials_* (issue #70 phase 2) ──────────────────────────────────
     // Defaults are the glTF-specified "extension absent" values, so a material

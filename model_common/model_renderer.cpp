@@ -15,6 +15,7 @@
 
 #include "model_renderer.h"
 #include "model_loader.h"
+#include "model_alpha.h"
 #include "mv_log.h"
 #include "model_fit.h"   // modelviewer::FoldClipTurnRMax (common/)
 
@@ -41,6 +42,7 @@
 #include "pbr.vert.h"
 #include "pbr.frag.h"
 #include "coverage.frag.h"
+#include "shadow_alpha.frag.h"
 #include "skybox.frag.h"
 #include "fullscreen.vert.h"
 #include "brdf_lut.frag.h"
@@ -1029,6 +1031,42 @@ bool ModelRenderer::createPipeline() {
         if (pr == VK_SUCCESS) pr = makeVariant(VK_CULL_MODE_BACK_BIT, mirrored, &pipelineMirrorCull_);
     }
 
+    // glTF alphaMode BLEND (see blendPipe_ in the header). Premultiplied over:
+    // pbr.frag writes (colour * a, a) for BLEND, so ONE / ONE_MINUS_SRC_ALPHA on
+    // both colour and alpha. Over an opaque window dst alpha is 1 and stays 1;
+    // over the transparent clear the result is premultiplied, the same values
+    // the hand overlay's straight-alpha SRC_ALPHA "over" produces.
+    {
+        VkPipelineColorBlendAttachmentState bba[2] = {cba[0], cba[1]};
+        bba[0].blendEnable = VK_TRUE;
+        bba[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        bba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        bba[0].colorBlendOp = VK_BLEND_OP_ADD;
+        bba[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        bba[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        bba[0].alphaBlendOp = VK_BLEND_OP_ADD;
+        // Scene-linear twin: only the transmission capture reads it, and that
+        // copy is taken before any BLEND draw. Leave it alone.
+        bba[1].colorWriteMask = 0;
+        VkPipelineColorBlendStateCreateInfo bcb = cb;
+        bcb.pAttachments = bba;
+        VkPipelineDepthStencilStateCreateInfo bds = ds;
+        bds.depthWriteEnable = VK_FALSE;   // test on: occluded by opaque, MASK and glass
+        const VkCullModeFlags culls[3] = {VK_CULL_MODE_NONE, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT};
+        for (int c = 0; c < 3 && pr == VK_SUCCESS; ++c) {
+            for (int mi = 0; mi < 2 && pr == VK_SUCCESS; ++mi) {
+                VkPipelineRasterizationStateCreateInfo rsB = rs;
+                rsB.cullMode = culls[c];
+                rsB.frontFace = mi ? mirrored : frontFace_;
+                VkGraphicsPipelineCreateInfo gpB = gpci;
+                gpB.pRasterizationState = &rsB;
+                gpB.pColorBlendState = &bcb;
+                gpB.pDepthStencilState = &bds;
+                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpB, nullptr, &blendPipe_[c][mi]);
+            }
+        }
+    }
+
     vkDestroyShaderModule(device_, vs, nullptr);
     vkDestroyShaderModule(device_, fs, nullptr);
     if (pr != VK_SUCCESS) {
@@ -1148,6 +1186,9 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
         g.p9[2] = m.coatColor[2];
         g.p9[3] = m.hasCoat ? 1.0f : 0.0f;
         g.p7[3] = m.hasFuzz ? 1.0f : 0.0f;
+        g.p10[0] = (float)(int)m.alphaMode;
+        g.p10[1] = m.alphaCutoff;
+        g.p10[2] = (float)(int)samples_;   // MASK: sample-mask width (pbr.frag)
         for (int t = 0; t < (int)MTEX_COUNT; ++t) {
             g.uvXf[t][0] = m.uvXf[t].offset[0];
             g.uvXf[t][1] = m.uvXf[t].offset[1];
@@ -1186,6 +1227,8 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
         g.p7[0] = g.p7[1] = g.p7[2] = 1.0f; // multiscatterColor (scatterStrength 0 = off)
         g.p8[0] = 1.5f;                     // coatIor -> f0 0.04 (darkening 0, hasCoat 0)
         g.p9[0] = g.p9[1] = g.p9[2] = 1.0f; // coatColor (white = no tint)
+        g.p10[1] = 0.5f;                    // OPAQUE; glTF's default alphaCutoff
+        g.p10[2] = (float)(int)samples_;
         for (int t = 0; t < (int)MTEX_COUNT; ++t) { g.uvXf[t][2] = 1.0f; g.uvXf[t][3] = 1.0f; }
         gpu.push_back(g);
     }
@@ -2162,6 +2205,43 @@ void ModelRenderer::prepareCpu(ModelData& md) {
     for (size_t i = 0; i < materials_.size(); ++i) matNoShadow_[i] = materials_[i].transmissionFactor > 0.0f;
     primitives_ = std::move(md.primitives);
 
+    // glTF alphaMode: each material's pass, and each primitive's bounds centre
+    // (the BLEND sort point; skinned primitives keep their bind pose).
+    matDrawClass_.assign(materials_.size(), 0);
+    size_t nMask = 0, nBlend = 0;
+    for (size_t i = 0; i < materials_.size(); ++i) {
+        const modelalpha::DrawClass dc =
+            modelalpha::Classify(materials_[i].alphaMode, materials_[i].transmissionFactor);
+        matDrawClass_[i] = (uint8_t)dc;
+        if (dc == modelalpha::DrawClass::Mask) ++nMask;
+        if (dc == modelalpha::DrawClass::Blend) ++nBlend;
+    }
+    primCentre_.assign(primitives_.size() * 3, 0.0f);
+    blendPrims_.clear();
+    blendOrder_.clear();
+    for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+        const ModelPrimitive& p = primitives_[pi];
+        float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+        for (uint32_t k = 0; k < p.indexCount; ++k) {
+            const size_t ii = (size_t)p.firstIndex + k;
+            if (ii >= md.indices.size()) break;
+            const uint32_t vi = md.indices[ii];
+            if (vi >= md.vertices.size()) continue;
+            for (int a = 0; a < 3; ++a) {
+                mn[a] = std::min(mn[a], md.vertices[vi].pos[a]);
+                mx[a] = std::max(mx[a], md.vertices[vi].pos[a]);
+            }
+        }
+        if (mn[0] <= mx[0])
+            for (int a = 0; a < 3; ++a) primCentre_[pi * 3 + a] = 0.5f * (mn[a] + mx[a]);
+        if (drawClassOf(p) == (uint8_t)modelalpha::DrawClass::Blend) blendPrims_.push_back((uint32_t)pi);
+    }
+    blendOrder_.resize(blendPrims_.size());
+    for (uint32_t i = 0; i < blendOrder_.size(); ++i) blendOrder_[i] = i;
+    if (nMask || nBlend)
+        MV_LOG("ModelRenderer: alphaMode: %zu MASK, %zu BLEND material(s); %zu BLEND primitive(s), "
+               "sorted back to front once per frame\n", nMask, nBlend, blendPrims_.size());
+
     // Animation graph (Phase 1). Auto-play the first clip; no clips → static
     // fast-path (activeAnim_ stays -1 and updateAnimation is a no-op).
     nodes_ = std::move(md.nodes);
@@ -2465,6 +2545,10 @@ bool ModelRenderer::commitAdopt() {
     hasTransmissive_ = c.hasTransmissive_;
     matNoShadow_ = std::move(c.matNoShadow_);
     primitives_ = std::move(c.primitives_);
+    matDrawClass_ = std::move(c.matDrawClass_);
+    primCentre_ = std::move(c.primCentre_);
+    blendPrims_ = std::move(c.blendPrims_);
+    blendOrder_ = std::move(c.blendOrder_);
     nodes_ = std::move(c.nodes_);
     animations_ = std::move(c.animations_);
     rootNodes_ = std::move(c.rootNodes_);
@@ -4535,6 +4619,44 @@ ModelRenderer::ViewUbo* ModelRenderer::nextViewUbo() {
     return &v;
 }
 
+uint8_t ModelRenderer::drawClassOf(const ModelPrimitive& p) const {
+    if (p.material >= 0 && (size_t)p.material < matDrawClass_.size()) return matDrawClass_[(size_t)p.material];
+    return (uint8_t)modelalpha::DrawClass::Opaque;   // no material: glTF default, OPAQUE
+}
+
+void ModelRenderer::setBlendSortViews(const float* const* viewMatrices, uint32_t count) {
+    blendSortPinned_ = true;
+    sortBlend(viewMatrices, count);
+}
+
+// One back-to-front order for the BLEND primitives, from the centre of the
+// given views. Each primitive's sort point is its bounds centre placed the way
+// pbr.vert places it: scene transform S (turntable) times the node's world
+// matrix (identity for skinned primitives, whose joints are not applied here).
+void ModelRenderer::sortBlend(const float* const* viewMatrices, uint32_t count) {
+    if (blendPrims_.empty()) return;
+    const modelalpha::SortView sv = modelalpha::CentreSortView(viewMatrices, count);
+    if (!sv.valid) return;
+    std::vector<float> depth(blendPrims_.size());
+    for (size_t i = 0; i < blendPrims_.size(); ++i) {
+        const uint32_t pi = blendPrims_[i];
+        const ModelPrimitive& p = primitives_[pi];
+        const float* c = &primCentre_[(size_t)pi * 3];
+        float w[3] = {c[0], c[1], c[2]};
+        if (p.skin < 0) {
+            const float* M = p.modelMatrix;
+            for (int a = 0; a < 3; ++a) w[a] = M[a] * c[0] + M[4 + a] * c[1] + M[8 + a] * c[2] + M[12 + a];
+        }
+        if (sceneXfSet_) {
+            const float* S = sceneXf_;
+            const float t[3] = {w[0], w[1], w[2]};
+            for (int a = 0; a < 3; ++a) w[a] = S[a] * t[0] + S[4 + a] * t[1] + S[8 + a] * t[2] + S[12 + a];
+        }
+        depth[i] = modelalpha::SortDepth(sv, w);
+    }
+    modelalpha::BackToFront(depth, blendOrder_);
+}
+
 void ModelRenderer::beginFrame() {
     if (!initialized_ || slotOpen_) return;
     slotIdx_ = (slotIdx_ + 1) % kFramesInFlight;
@@ -4726,6 +4848,13 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
 
+    // BLEND order: one per frame from setBlendSortViews(); a caller that never
+    // pins one (an offscreen capture) gets an order from this view.
+    if (!blendSortPinned_ && !blendPrims_.empty()) {
+        const float* v[1] = {viewMatrix};
+        sortBlend(v, 1);
+    }
+
     // The model pipeline is bound per primitive (drawPrimitive picks the #99
     // variant); only the geometry bindings are frame-wide here.
     VkPipeline boundPipe = VK_NULL_HANDLE;
@@ -4738,7 +4867,9 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Transmissive primitives are NOT sorted back-to-front — the extension
     // explicitly says correct ordering isn't required of realtime renderers, and
     // sorting would cost more than it buys for a material demo.
-    auto drawPrimitive = [&](const ModelPrimitive& p) {
+    // blendCull: -1 = an opaque/MASK/transmissive draw (the #99 variants);
+    // 0/1/2 = a BLEND draw with cull NONE/BACK/FRONT (blendPipe_).
+    auto drawPrimitive = [&](const ModelPrimitive& p, int blendCull = -1) {
         PushBlock pb{};
         ModelMaterial m;  // defaults if material == -1
         if (p.material >= 0 && p.material < (int)materials_.size()) m = materials_[p.material];
@@ -4788,8 +4919,10 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
                             + M[8] * (M[1] * M[6]  - M[5] * M[2]);
             mirror = det < 0.0f;
         }
-        const VkPipeline want = mirror ? (cull ? pipelineMirrorCull_ : pipelineMirror_)
-                                       : (cull ? pipelineCull_ : pipeline_);
+        const VkPipeline want =
+            blendCull >= 0 ? blendPipe_[blendCull][mirror ? 1 : 0]
+                           : (mirror ? (cull ? pipelineMirrorCull_ : pipelineMirror_)
+                                     : (cull ? pipelineCull_ : pipeline_));
         if (want != boundPipe) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
             boundPipe = want;
@@ -4798,12 +4931,37 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         vkCmdDrawIndexed(cmd, p.indexCount, 1, p.firstIndex, 0, 0);
     };
 
+    // glTF alphaMode passes (model_alpha.h): OPAQUE + MASK here in file order,
+    // transmissive below, BLEND last. A BLEND material that also transmits is
+    // drawn with BLEND (classified Blend), still sampling the opaque copy.
     auto transmits = [&](const ModelPrimitive& p) {
-        return p.material >= 0 && p.material < (int)materials_.size() &&
-               materials_[p.material].transmissionFactor > 0.0f;
+        return drawClassOf(p) == (uint8_t)modelalpha::DrawClass::Transmissive;
+    };
+    auto blends = [&](const ModelPrimitive& p) {
+        return drawClassOf(p) == (uint8_t)modelalpha::DrawClass::Blend;
+    };
+    // BLEND, far to near. Single-sided: back faces culled, as for opaque.
+    // Double-sided: its far side first (FRONT culled), then its near side
+    // (BACK culled), so a closed or curved surface composites its own back
+    // behind its front. With culling off (DXR_MODELVIEWER_CULL=0) one draw.
+    auto drawBlend = [&]() {
+        for (uint32_t oi : blendOrder_) {
+            if (oi >= blendPrims_.size()) continue;
+            const ModelPrimitive& p = primitives_[blendPrims_[oi]];
+            ModelMaterial m;
+            if (p.material >= 0 && p.material < (int)materials_.size()) m = materials_[p.material];
+            if (!cullSingleSided_) {
+                drawPrimitive(p, 0);
+            } else if (m.doubleSided) {
+                drawPrimitive(p, 2);
+                drawPrimitive(p, 1);
+            } else {
+                drawPrimitive(p, 1);
+            }
+        }
     };
 
-    for (const auto& p : primitives_) if (!transmits(p)) drawPrimitive(p);
+    for (const auto& p : primitives_) if (!transmits(p) && !blends(p)) drawPrimitive(p);
 
     if (twoPass) {
         vkCmdEndRenderPass(cmd);
@@ -4846,10 +5004,12 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_.buffer, &voff);
         vkCmdBindIndexBuffer(cmd, indexBuffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
         for (const auto& p : primitives_) if (transmits(p)) drawPrimitive(p);
+        drawBlend();
     } else {
         // Transparent-background mode has no opaque scene to refract, so the
         // transmissive draws just join pass 1 and fall back to IBL-only glass.
         for (const auto& p : primitives_) if (transmits(p)) drawPrimitive(p);
+        drawBlend();
     }
 
     // Overlay (translucent hand mesh): last draw of the pass, after every
@@ -5270,6 +5430,7 @@ void ModelRenderer::destroyShadowResources(bool keepPipeline) {
     shadowRes_ = shadowLayers_ = 0;
     if (!keepPipeline) {
         if (shadowPipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, shadowPipeline_, nullptr); shadowPipeline_ = VK_NULL_HANDLE; }
+        if (shadowAlphaPipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, shadowAlphaPipeline_, nullptr); shadowAlphaPipeline_ = VK_NULL_HANDLE; }
         if (shadowRenderPass_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, shadowRenderPass_, nullptr); shadowRenderPass_ = VK_NULL_HANDLE; }
         if (shadowSampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, shadowSampler_, nullptr); shadowSampler_ = VK_NULL_HANDLE; }
     }
@@ -5363,6 +5524,23 @@ bool ModelRenderer::ensureShadowResources() {
         gpci.pColorBlendState = &cb; gpci.pDynamicState = &dyn;
         gpci.layout = pipelineLayout_; gpci.renderPass = shadowRenderPass_; gpci.subpass = 0;
         VkResult pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &shadowPipeline_);
+        // MASK / BLEND twin: the same state plus shadow_alpha.frag, which
+        // discards where the material is see-through (glTF alphaMode).
+        if (pr == VK_SUCCESS) {
+            VkShaderModule fs = createShaderModule(device_, shadow_alpha_frag_data, sizeof(shadow_alpha_frag_data));
+            if (fs == VK_NULL_HANDLE) {
+                pr = VK_ERROR_INITIALIZATION_FAILED;
+            } else {
+                VkPipelineShaderStageCreateInfo st2[2] = {st, st};
+                st2[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+                st2[1].module = fs;
+                VkGraphicsPipelineCreateInfo gpA = gpci;
+                gpA.stageCount = 2;
+                gpA.pStages = st2;
+                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpA, nullptr, &shadowAlphaPipeline_);
+                vkDestroyShaderModule(device_, fs, nullptr);
+            }
+        }
         vkDestroyShaderModule(device_, vs, nullptr);
         if (pr != VK_SUCCESS) return fail("pipeline");
     }
@@ -5448,6 +5626,7 @@ void ModelRenderer::recordShadowPass(VkCommandBuffer cmd) {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 1, 1, &defaultMatSet_, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 2, 1, &iblSet_, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 3, 1, &jointSet_, 0, nullptr);
+            VkPipeline bound = shadowPipeline_;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
             vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_.buffer, &voff);
             vkCmdBindIndexBuffer(cmd, indexBuffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -5457,6 +5636,25 @@ void ModelRenderer::recordShadowPass(VkCommandBuffer cmd) {
                 // meetMAT's head) must still reach the room.
                 if (p.material >= 0 && (size_t)p.material < matNoShadow_.size() && matNoShadow_[(size_t)p.material]) continue;
                 PushBlock pb{};
+                // glTF alphaMode MASK / BLEND cast the shape they draw.
+                const uint8_t dc = drawClassOf(p);
+                const bool alphaCast = (dc == (uint8_t)modelalpha::DrawClass::Mask ||
+                                        dc == (uint8_t)modelalpha::DrawClass::Blend) &&
+                                       shadowAlphaPipeline_ != VK_NULL_HANDLE;
+                const VkPipeline want = alphaCast ? shadowAlphaPipeline_ : shadowPipeline_;
+                if (want != bound) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
+                    bound = want;
+                }
+                if (alphaCast) {
+                    std::memcpy(pb.baseColorFactor, materials_[(size_t)p.material].baseColorFactor,
+                                sizeof(pb.baseColorFactor));
+                    pb.emissive[3] = (uint32_t)p.material < materialExtCount_ ? (float)p.material : 0.0f;
+                    VkDescriptorSet ms = (size_t)p.material < materialSets_.size()
+                                             ? materialSets_[(size_t)p.material] : defaultMatSet_;
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 1, 1, &ms,
+                                            0, nullptr);
+                }
                 if (p.skin >= 0) {
                     const glm::mat4 ident(1.0f);
                     std::memcpy(pb.model, glm::value_ptr(ident), sizeof(pb.model));
@@ -5558,6 +5756,9 @@ void ModelRenderer::cleanup() {
     if (pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
     for (VkPipeline* v : {&pipelineCull_, &pipelineMirror_, &pipelineMirrorCull_})
         if (*v != VK_NULL_HANDLE) { vkDestroyPipeline(device_, *v, nullptr); *v = VK_NULL_HANDLE; }
+    for (auto& row : blendPipe_)
+        for (VkPipeline& v : row)
+            if (v != VK_NULL_HANDLE) { vkDestroyPipeline(device_, v, nullptr); v = VK_NULL_HANDLE; }
     if (skyboxPipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, skyboxPipeline_, nullptr); skyboxPipeline_ = VK_NULL_HANDLE; }
     destroyMaskPass();   // before pipelineLayout_ — the mask pipeline shares it
     destroyShadowResources(/*keepPipeline*/ false);   // likewise

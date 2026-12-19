@@ -17,6 +17,7 @@ set(MV_SHADER_NAMES
     pbr.vert
     pbr.frag
     coverage.frag
+    shadow_alpha.frag
     skybox.frag
     fullscreen.vert
     brdf_lut.frag

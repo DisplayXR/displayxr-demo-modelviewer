@@ -105,6 +105,8 @@ struct MatExt {
     vec4 p7;   // multiscatterColor.rgb, -
     vec4 p8;   // coatIor, coatDarkening, coatAnisoStrength, coatAnisoRotation
     vec4 p9;   // coatColor.rgb, hasCoat   (KHR_materials_coat)
+    vec4 p10;  // alphaMode (0 OPAQUE, 1 MASK, 2 BLEND), alphaCutoff,
+               // MSAA sample count of the pass, -   (glTF alphaMode)
     // KHR_texture_transform, one entry per texture slot (binding order).
     // MV_TEX_SLOTS, never a literal: this length IS the struct's stride, and
     // C++ derives its own from the same define (#81).
@@ -447,6 +449,8 @@ vec3 evalIridescence(float outsideIor, float filmIor, float cosTheta1,
 // lanes a fragment actually reads, and keeps a 600-byte-and-growing struct off
 // the stack on MoltenVK.
 int gMat;
+// glTF MASK under MSAA: the coverage pbr.frag keeps (see main()). -1 = all.
+int sampleMask = -1;
 #define MAT matExt.materials[gMat]
 
 // KHR_texture_transform, per the spec's matrix = translation * rotation * scale.
@@ -575,8 +579,49 @@ void main() {
     // five core maps below are sampled before any extension factor is touched.
     gMat = int(pc.emissive.w + 0.5);
 
-    vec4 baseSample = texture(baseColorTex, xfUV(XF_BASE_COLOR, inUV));
+    vec2 baseUV = xfUV(XF_BASE_COLOR, inUV);
+    vec4 baseSample = texture(baseColorTex, baseUV);
     vec3 albedo = baseSample.rgb * pc.baseColorFactor.rgb;   // _SRGB view: already linear
+
+    // ── glTF alphaMode (model_alpha.h) ──────────────────────────────────────
+    // OPAQUE ignores alpha. MASK keeps a fragment where alpha >= alphaCutoff
+    // and is then fully opaque. BLEND keeps alpha for the "over" below.
+    // COLOR_0 is not read by the loader, so no vertex alpha multiplies in.
+    float matAlpha = baseSample.a * pc.baseColorFactor.a;
+    int alphaMode = int(MAT.p10.x + 0.5);
+    // Derivatives here, in uniform control flow, before the branches below.
+    float alphaWidth = fwidth(matAlpha);
+    if (alphaMode == 1) {
+        float cutoff = MAT.p10.y;
+        // Coverage preservation across mips: a minified cut-out's alpha is an
+        // average that falls under the cutoff, so far-away foliage / fur thins
+        // out. Scale alpha up with the mip level (Castano; Golus, "Anti-aliased
+        // alpha test"), only past level 0, so a magnified edge is untouched.
+        if (slotBound(XF_BASE_COLOR) && textureQueryLevels(baseColorTex) > 1) {
+            float lod = textureQueryLod(baseColorTex, baseUV).x;
+            matAlpha *= 1.0 + max(lod, 0.0) * 0.25;
+        }
+        int samples = int(MAT.p10.z + 0.5);
+        if (samples > 1) {
+            // Alpha to coverage, by hand: a sharpened ramp one pixel wide
+            // around the cutoff, turned into that many of the pixel's samples.
+            // Hardware alpha-to-coverage reads output alpha, which the opaque
+            // window must keep at 1, so the mask is written directly instead.
+            float cov = clamp((matAlpha - cutoff) / max(alphaWidth, 1e-4) + 0.5, 0.0, 1.0);
+            int k = int(cov * float(samples) + 0.5);
+            if (k <= 0) discard;
+            sampleMask = (k >= 32) ? -1 : int((1u << uint(k)) - 1u);
+        } else if (matAlpha < cutoff) {
+            discard;
+        }
+        matAlpha = 1.0;
+    } else if (alphaMode == 2) {
+        // Invisible fragments cost a blend and nothing else: drop them. Shell
+        // fur is mostly this.
+        if (matAlpha < 1.0 / 510.0) discard;
+    } else {
+        matAlpha = 1.0;
+    }
 
     vec3 mr = texture(mrTex, xfUV(XF_MR, inUV)).rgb;        // g=roughness, b=metallic (linear)
     float metallic  = clamp(mr.b * pc.mrParams.x, 0.0, 1.0);
@@ -664,6 +709,7 @@ void main() {
                         0.5 + 0.5 * dot(NgRaw, V),
                         1.0);
         outSceneLinear = outColor;
+        gl_SampleMask[0] = sampleMask;   // every exit writes it (pbr.frag's MASK path)
         return;
     }
 
@@ -1402,7 +1448,24 @@ void main() {
     // Opaque mode (hemiGround.w = 1) writes 1: the window is fully opaque
     // unless the user asked for the transparent background. Transparent mode
     // keeps the material alpha as before.
-    float outA = (ubo.hemiGround.w > 0.5) ? 1.0 : baseSample.a * pc.baseColorFactor.a;
-    outColor = vec4(color, outA);
-    outSceneLinear = vec4(sceneLinear, baseSample.a * pc.baseColorFactor.a);
+    //
+    // glTF alphaMode: OPAQUE and MASK are fully opaque (matAlpha = 1 above), so
+    // they write 1 in both modes. BLEND writes PREMULTIPLIED colour; its
+    // pipeline blends ONE / ONE_MINUS_SRC_ALPHA on colour and alpha, so over
+    // an opaque window the alpha stays 1, and over the transparent clear the
+    // target holds premultiplied colour, which is what the compositor takes
+    // (the hand overlay's SRC_ALPHA "over" lands on the same values).
+    if (alphaMode == 2) {
+        outColor = vec4(color * matAlpha, matAlpha);
+        outSceneLinear = vec4(sceneLinear * matAlpha, matAlpha);   // write-masked off
+    } else {
+        float outA = (ubo.hemiGround.w > 0.5) ? 1.0 : matAlpha;
+        outColor = vec4(color, outA);
+        outSceneLinear = vec4(sceneLinear, matAlpha);
+    }
+    // Every exit writes the sample mask (all samples unless MASK narrowed it):
+    // an output written on some paths only is undefined on the others.
+    // TRAP: written inside the MASK branch instead, the MoltenVK/Metal shader
+    // compiler crashes (XPC_ERROR_CONNECTION_INTERRUPTED, pipeline -3).
+    gl_SampleMask[0] = sampleMask;
 }
