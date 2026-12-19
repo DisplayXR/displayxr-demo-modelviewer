@@ -431,6 +431,15 @@ struct ModelRenderer {
     //! per frame BEFORE the frame's renderEye() calls.
     void beginContentMaskFrame(bool enable);
 
+    //! glTF alphaMode BLEND: sort the frame's BLEND primitives back to front
+    //! ONCE, from the centre of these views (mean eye, mean forward), so every
+    //! view draws them in the same order; per-view orders that disagree flicker
+    //! between the eyes of a 3D display. The same world->view matrices renderEye
+    //! gets. Call once per frame BEFORE the frame's renderEye() calls, after the
+    //! animation update; the order holds until the next call. A renderer that is
+    //! never given one (an offscreen capture) sorts from each renderEye's view.
+    void setBlendSortViews(const float* const* viewMatrices, uint32_t count);
+
     //! The union-over-views unclipped coverage for the last armed frame: one
     //! byte per texel, nonzero = covered, row-major, top-left origin, tightly
     //! packed at kContentMaskCovW x kContentMaskCovH. nullptr when the pass is
@@ -515,6 +524,8 @@ private:
         float p7[4];   // multiscatterColor.rgb, hasFuzz (0/1)
         float p8[4];   // coatIor, coatDarkening, coatAnisoStrength, coatAnisoRotation
         float p9[4];   // coatColor.rgb, hasCoat (0/1)   (KHR_materials_coat)
+        float p10[4];  // alphaMode (0/1/2), alphaCutoff, MSAA samples, -   (glTF alphaMode;
+                       // also read by shaders/shadow_alpha.frag as p[10])
         // KHR_texture_transform, one entry per MaterialTexSlot:
         //   uvXf[i] = (offset.x, offset.y, scale.x, scale.y),  uvRot[i].x = radians
         //   uvRot[i].y = 1 when a real texture is bound in slot i (pbr.frag slotBound)
@@ -855,6 +866,17 @@ private:
     uint32_t   transmissionMips_ = 1;
     VkSampler  transmissionSampler_ = VK_NULL_HANDLE;
     bool       hasTransmissive_ = false;   // any loaded material transmits
+    // glTF alphaMode (model_alpha.h). Per material: the pass it draws in. Per
+    // primitive: its local-space bounds centre, the BLEND sort point (skinned
+    // primitives: the bind pose). blendPrims_ lists BLEND primitives in file
+    // order; blendOrder_ indexes it far to near.
+    std::vector<uint8_t>  matDrawClass_;     // modelalpha::DrawClass
+    std::vector<float>    primCentre_;       // 3 per primitive
+    std::vector<uint32_t> blendPrims_;
+    std::vector<uint32_t> blendOrder_;
+    bool                  blendSortPinned_ = false;   // setBlendSortViews() was called
+    void sortBlend(const float* const* viewMatrices, uint32_t count);
+    uint8_t drawClassOf(const ModelPrimitive& p) const;
     // DXR_MODELVIEWER_TRANSMISSION_PROBE=1 — the issue #75 acceptance test.
     // Forces thickness 0 (sample straight behind the fragment) and mip 0, then
     // outputs the sampled scene radiance through the shader's own display
@@ -920,6 +942,14 @@ private:
     VkPipeline pipelineCull_ = VK_NULL_HANDLE;
     VkPipeline pipelineMirror_ = VK_NULL_HANDLE;
     VkPipeline pipelineMirrorCull_ = VK_NULL_HANDLE;
+    // glTF alphaMode BLEND: the same shaders with premultiplied "over" on
+    // attachment 0, attachment 1 (scene-linear, read only by the transmission
+    // capture that already happened) write-masked off, depth test on, depth
+    // write off. [cull: 0 NONE, 1 BACK, 2 FRONT][mirror]. A double-sided BLEND
+    // primitive draws twice, FRONT-culled (its far side) then BACK-culled, so
+    // its own back faces sit behind its front faces. MASK needs no pipeline of
+    // its own: pbr.frag discards and writes gl_SampleMask.
+    VkPipeline blendPipe_[3][2] = {};
     // DXR_MODELVIEWER_CULL=0 (Android: debug.dxr.mv.cull 0) → every
     // primitive CULL_NONE, the pre-#99 render. =all additionally culls
     // transmissive single-sided materials; that exists to MEASURE whether the
@@ -1068,6 +1098,7 @@ private:
     std::vector<VkDescriptorSet> shadowSets_;
     VkRenderPass     shadowRenderPass_ = VK_NULL_HANDLE;
     VkPipeline       shadowPipeline_ = VK_NULL_HANDLE;
+    VkPipeline       shadowAlphaPipeline_ = VK_NULL_HANDLE;   // MASK / BLEND: + shadow_alpha.frag
     VkDescriptorPool shadowDescPool_ = VK_NULL_HANDLE;
     VkSampler        shadowSampler_ = VK_NULL_HANDLE;
     uint32_t shadowRes_ = 0, shadowLayers_ = 0;   // current image (1x1x1 = the placeholder)

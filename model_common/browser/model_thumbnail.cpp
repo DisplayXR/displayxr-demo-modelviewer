@@ -115,6 +115,9 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 	if (ok) {
 		float view[2][16], proj[2][16];
 		for (int v = 0; v < 2; ++v) ThumbnailViewMatrices(shot, vH, v, view[v], proj[v]);
+		// glTF BLEND: one back-to-front order for both views.
+		const float* sortViews[2] = {view[0], view[1]};
+		renderer.setBlendSortViews(sortViews, 2);
 		// renderEye submits and waits per view outside a beginFrame()/endFrame() bracket.
 		// The first view at (0, 0) starts the image from UNDEFINED; each later one keeps it.
 		for (int v = 0; v < 2; ++v) {

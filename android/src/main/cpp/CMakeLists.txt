@@ -130,6 +130,7 @@ add_library(model_viewer_vk_android SHARED
     ${MODEL_COMMON}/model_renderer.cpp
     ${MODEL_COMMON}/model_load_queue.cpp
     ${MODEL_COMMON}/model_raycast.cpp
+    ${MODEL_COMMON}/model_alpha.cpp             # glTF alphaMode: pass classification + BLEND sort
     ${MODEL_COMMON}/model_loader.cpp
     ${MODEL_COMMON}/model_loader_gltf.cpp
     ${MODEL_COMMON}/gltf_accessor_check.cpp

@@ -180,6 +180,8 @@ add_library(model_renderer STATIC
     model_load_queue.cpp       # models load in the background (worker parse + per-frame upload)
     model_raycast.h
     model_raycast.cpp          # CPU ray cast (per-cluster BVH) for the depth-aware cursor
+    model_alpha.h
+    model_alpha.cpp            # glTF alphaMode: pass classification + BLEND sort (pure; tests/model_alpha_tests.cpp)
     model_loader.h
     model_loader_backends.h
     model_loader.cpp           # format dispatcher + path helpers
@@ -355,6 +357,15 @@ if(MODELVIEWER_BUILD_TESTS)
     )
     target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     add_test(NAME model_safe_area_tests COMMAND model_safe_area_tests)
+
+    # glTF alphaMode: the pass each material lands in and the back-to-front
+    # order of BLEND primitives (one order per frame, stable on ties). Pure C++.
+    add_executable(model_alpha_tests
+        tests/model_alpha_tests.cpp
+        model_alpha.cpp
+    )
+    target_include_directories(model_alpha_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME model_alpha_tests COMMAND model_alpha_tests)
 
     # The skinned ghost hand: bone-name -> XR joint map, bone frames, and the
     # blend, run against the embedded asset itself. Pure C++ + tinygltf (its
