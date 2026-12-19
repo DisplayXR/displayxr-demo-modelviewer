@@ -268,6 +268,22 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   the surface's depth toward the viewer, from 16,384 area-weighted points) and
   `DXR_MODELVIEWER_SHIFT_RADIAL=<k>` (a fixed k x the horizontal radius about the pivot).
 
+- **glTF `alphaMode` (`model_alpha.h`, `assets/alpha_test.glb`).** Pass order in
+  `renderEye`: OPAQUE + MASK (file order), transmissive, then BLEND. MASK discards
+  below `alphaCutoff`; under MSAA pbr.frag writes a sharpened one-pixel coverage
+  ramp to `gl_SampleMask` (alpha-to-coverage by hand: hardware A2C reads output
+  alpha, which the opaque window keeps at 1). **TRAP:** `gl_SampleMask` must be
+  written once at the shader's exit; written inside the MASK branch the
+  MoltenVK/Metal compiler crashes (`XPC_ERROR_CONNECTION_INTERRUPTED`, pipeline
+  -3). BLEND = `blendPipe_` (depth write off, premultiplied ONE /
+  ONE_MINUS_SRC_ALPHA, scene-linear attachment masked), sorted back to front per
+  PRIMITIVE by its bounds centre, ONCE per frame from the centre of the views
+  (`setBlendSortViews`, every leg + the thumbnailer) so the eyes never disagree;
+  the sort is stable, so coincident shell-fur layers keep file order.
+  Double-sided BLEND draws FRONT-culled then BACK-culled. MASK/BLEND cast cut-out
+  scene-light shadows (`shadow_alpha.frag`). OPAQUE writes alpha 1 in transparent
+  mode too. Not covered: COLOR_0 (not read), alpha in ray-cast picking and the
+  depth-budget coverage mask (both treat cut-outs as solid), intra-primitive order.
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that
   stores only `colorImage_`; MSAA colour, depth and scene-linear are
