@@ -19,6 +19,10 @@ the browser itself shows none, since it browses whatever is on disk.
 
 - **Cesium Man**: (c) 2017 Cesium, **CC BY 4.0**. (The Cesium logo on the model is a trademark of Cesium.)
 
+One more bundled sample is our own:
+
+- **Ollo** (`Ollo.glb`): an original animated character made for DisplayXR (concept, mesh, rig, morph-target face and its eight clips made in-house; no existing character or brand was used as a reference), (c) 2026 The DisplayXR Project and its contributors, licensed under the **Apache License 2.0** like the rest of this repository. Repackaged for this viewer (glTF-Transform: 1024 px textures, colour and ORM maps as JPEG, normals, tangents and skin weights quantized with KHR_mesh_quantization).
+
 CC BY 4.0: <https://creativecommons.org/licenses/by/4.0/>. CC0 1.0: <https://creativecommons.org/publicdomain/zero/1.0/>.
 
 Seven more samples are not in git: every build fetches them (sha256-verified) from this
