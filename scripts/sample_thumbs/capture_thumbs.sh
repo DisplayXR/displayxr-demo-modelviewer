@@ -54,6 +54,7 @@ monster_hunter_jagernaut|monster_hunter_jagernaut.glb|-20,-15,0.6|0:1.0
 sneaker|sneaker.glb|0,0,0.75|-
 jetpack_cat|jetpack_cat.glb|30,-10,0.8|0:1.0
 sea_turtle|sea_turtle.glb|20,-25,0.7|0:1.0
+Ollo|Ollo.glb|20,-8,0.8|1:1.5
 "
 
 TMP="$(mktemp -d)"

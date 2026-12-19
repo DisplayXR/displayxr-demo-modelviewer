@@ -41,6 +41,9 @@ inline constexpr SampleModel kSampleModels[] = {
     {"sneaker.glb", "Sneaker"},
     {"jetpack_cat.glb", "Jetpack Cat"},
     {"sea_turtle.glb", "Sea Turtle"},
+    // In git (assets/Ollo.glb), like Cesium Man: our own character, 8 clips, skin +
+    // morph-target face (docs/CREDITS.md).
+    {"Ollo.glb", "Ollo"},
 };
 inline constexpr int kSampleModelCount = (int)(sizeof(kSampleModels) / sizeof(kSampleModels[0]));
 
