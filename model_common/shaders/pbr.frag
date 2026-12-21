@@ -19,6 +19,27 @@
 // like. Do not re-spell either number here.
 #include "material_slots.glsl"
 #include "scene_lights.glsl"
+#include "pbr_features.glsl"
+
+// Specialization constant 0: which optional parts this pipeline keeps. Every
+// bit set (the default) is the whole shader; see pbr_features.glsl for the
+// rule that lets ModelRenderer clear one.
+layout(constant_id = 0) const uint kFeatures = MV_FEAT_ALL;
+const bool F_ALPHA_MASK    = (kFeatures & MV_FEAT_ALPHA_MASK) != 0u;
+const bool F_ALPHA_BLEND   = (kFeatures & MV_FEAT_ALPHA_BLEND) != 0u;
+const bool F_EXT_TEX       = (kFeatures & MV_FEAT_EXT_TEX) != 0u;
+const bool F_SHEEN         = (kFeatures & MV_FEAT_SHEEN) != 0u;
+const bool F_COAT          = (kFeatures & MV_FEAT_COAT) != 0u;
+const bool F_TRANSMISSION  = (kFeatures & MV_FEAT_TRANSMISSION) != 0u;
+const bool F_IRIDESCENCE   = (kFeatures & MV_FEAT_IRIDESCENCE) != 0u;
+const bool F_ANISOTROPY    = (kFeatures & MV_FEAT_ANISOTROPY) != 0u;
+const bool F_FUZZ          = (kFeatures & MV_FEAT_FUZZ) != 0u;
+const bool F_DIFFUSE_ROUGH = (kFeatures & MV_FEAT_DIFFUSE_ROUGH) != 0u;
+const bool F_EMISSIVE      = (kFeatures & MV_FEAT_EMISSIVE) != 0u;
+const bool F_OCCLUSION     = (kFeatures & MV_FEAT_OCCLUSION) != 0u;
+const bool F_SCENE_LIGHTS  = (kFeatures & MV_FEAT_SCENE_LIGHTS) != 0u;
+const bool F_STUDIO        = (kFeatures & MV_FEAT_STUDIO) != 0u;
+const bool F_DEBUG         = (kFeatures & MV_FEAT_DEBUG) != 0u;
 
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inNormal;
@@ -515,7 +536,9 @@ vec3 studioDiffuseLobe(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 f0, vec3 f90,
 // condition is dynamically uniform (push-constant material index + UBO), so
 // the implicit-LOD taps inside it keep their derivatives. hemiSky.w = 1
 // (DXR_MODELVIEWER_EXTTEX=1) forces every tap, for A/B only.
-bool slotBound(int s) { return ubo.hemiSky.w > 0.5 || MAT.uvRot[s].y > 0.5; }
+bool slotBoundAny(int s) { return ubo.hemiSky.w > 0.5 || MAT.uvRot[s].y > 0.5; }
+// The KHR_materials_* slots (5..19). F_EXT_TEX is clear when none is bound.
+bool slotBound(int s) { return F_EXT_TEX && slotBoundAny(s); }
 
 // ── Leia Viewer reference (DXR_MODELVIEWER_UNITY_REFERENCE=1, debug) ────
 // What the Unity "Leia Viewer" app drew on its Android tablets, measured, not
@@ -588,16 +611,17 @@ void main() {
     // and is then fully opaque. BLEND keeps alpha for the "over" below.
     // COLOR_0 is not read by the loader, so no vertex alpha multiplies in.
     float matAlpha = baseSample.a * pc.baseColorFactor.a;
-    int alphaMode = int(MAT.p10.x + 0.5);
+    // A pipeline specialised without MASK and BLEND only ever draws OPAQUE.
+    int alphaMode = (F_ALPHA_MASK || F_ALPHA_BLEND) ? int(MAT.p10.x + 0.5) : 0;
     // Derivatives here, in uniform control flow, before the branches below.
-    float alphaWidth = fwidth(matAlpha);
-    if (alphaMode == 1) {
+    float alphaWidth = F_ALPHA_MASK ? fwidth(matAlpha) : 0.0;
+    if (F_ALPHA_MASK && alphaMode == 1) {
         float cutoff = MAT.p10.y;
         // Coverage preservation across mips: a minified cut-out's alpha is an
         // average that falls under the cutoff, so far-away foliage / fur thins
         // out. Scale alpha up with the mip level (Castano; Golus, "Anti-aliased
         // alpha test"), only past level 0, so a magnified edge is untouched.
-        if (slotBound(XF_BASE_COLOR) && textureQueryLevels(baseColorTex) > 1) {
+        if (slotBoundAny(XF_BASE_COLOR) && textureQueryLevels(baseColorTex) > 1) {
             float lod = textureQueryLod(baseColorTex, baseUV).x;
             matAlpha *= 1.0 + max(lod, 0.0) * 0.25;
         }
@@ -615,7 +639,7 @@ void main() {
             discard;
         }
         matAlpha = 1.0;
-    } else if (alphaMode == 2) {
+    } else if (F_ALPHA_BLEND && alphaMode == 2) {
         // Invisible fragments cost a blend and nothing else: drop them. Shell
         // fur is mostly this.
         if (matAlpha < 1.0 / 510.0) discard;
@@ -627,8 +651,11 @@ void main() {
     float metallic  = clamp(mr.b * pc.mrParams.x, 0.0, 1.0);
     float roughness = clamp(mr.g * pc.mrParams.y, 0.04, 1.0);
     float a = roughness * roughness;
-    float ao = pow(texture(occlusionTex, xfUV(XF_OCCLUSION, inUV)).r, ubo.skyRig2.y);
-    vec3 emissive = texture(emissiveTex, xfUV(XF_EMISSIVE, inUV)).rgb * pc.emissive.rgb;   // _SRGB view
+    // Without an occlusion texture the slot holds white: pow(1, y) is exactly 1.
+    float ao = F_OCCLUSION ? pow(texture(occlusionTex, xfUV(XF_OCCLUSION, inUV)).r, ubo.skyRig2.y) : 1.0;
+    // A zero emissive factor makes the term exactly 0 whatever the texture holds.
+    vec3 emissive = F_EMISSIVE ? texture(emissiveTex, xfUV(XF_EMISSIVE, inUV)).rgb * pc.emissive.rgb   // _SRGB view
+                               : vec3(0.0);
 
     vec3 V = normalize(ubo.cameraPos.xyz - inWorldPos);
     vec3 Ng = normalize(inNormal);
@@ -683,7 +710,7 @@ void main() {
     // the literal it always used (3.0, gated to 0 under an HDRI, which carries
     // its own sun); Studio swaps in the page's key irradiance. Reading it from
     // ONE place is what keeps the two modes from drifting apart lobe by lobe.
-    bool  studioOn = ubo.studio.x > 0.5;
+    bool  studioOn = F_STUDIO && ubo.studio.x > 0.5;
     float keyScale = studioOn ? ubo.studio.y : (3.0 * ubo.tone.z);
     vec3 H = normalize(V + L);
     float ndotl = max(dot(N, L), 0.0);
@@ -703,7 +730,7 @@ void main() {
     // with R negative means the flip is firing on front faces — the winding
     // constant disagrees with the asset. B negative too means we really are
     // looking at back faces. No display transform — these are numbers.
-    if (ubo.tone.w > 1.5) {
+    if (F_DEBUG && ubo.tone.w > 1.5) {
         outColor = vec4(0.5 + 0.5 * dot(N, V),
                         gl_FrontFacing ? 1.0 : 0.0,
                         0.5 + 0.5 * dot(NgRaw, V),
@@ -748,7 +775,7 @@ void main() {
     float scatterG        = clamp(MAT.p6.y, -0.99, 0.99);
     vec3  multiscatterColor = MAT.p7.rgb * (slotBound(XF_MULTISCATTER_COLOR) ? texture(multiscatterColorTex, xfUV(XF_MULTISCATTER_COLOR, inUV)).rgb : vec3(1.0));
     // KHR_materials_diffuse_roughness (draft; issue #84). R channel, per spec.
-    float diffuseRoughness = clamp(MAT.p6.z * (slotBound(XF_DIFFUSE_ROUGHNESS) ? texture(diffuseRoughTex, xfUV(XF_DIFFUSE_ROUGHNESS, inUV)).r : 1.0), 0.0, 1.0);
+    float diffuseRoughness = !F_DIFFUSE_ROUGH ? 0.0 : clamp(MAT.p6.z * (slotBound(XF_DIFFUSE_ROUGHNESS) ? texture(diffuseRoughTex, xfUV(XF_DIFFUSE_ROUGHNESS, inUV)).r : 1.0), 0.0, 1.0);
     // KHR_materials_fuzz (draft; issue #84). Weight on R; the colour and
     // roughness ride the SHEEN lanes read above, because they are the same
     // quantity from the same channels. hasFuzz picks which of the two
@@ -775,7 +802,7 @@ void main() {
     float vdoth = max(dot(H, V), 0.0);
     vec3 F = f0 + (f90 - f0) * pow(clamp(1.0 - vdoth, 0.0, 1.0), 5.0);
     vec3 Fr_base = F_SchlickRoughness(ndotv, f0, roughness);
-    if (iridescenceFactor > 0.0) {
+    if (F_IRIDESCENCE && iridescenceFactor > 0.0) {
         vec3 iriDirect = evalIridescence(1.0, iridescenceIor, vdoth, iridThickness, f0);
         vec3 iriView   = evalIridescence(1.0, iridescenceIor, ndotv, iridThickness, f0);
         F       = mix(F,       iriDirect, iridescenceFactor);
@@ -785,7 +812,7 @@ void main() {
     // Direct directional light. Anisotropy swaps the isotropic GGX lobe for the
     // spec's anisotropic D and V; everything else is untouched.
     vec3 spec;
-    if (anisoStrength > 0.0 && frameValid) {
+    if (F_ANISOTROPY && anisoStrength > 0.0 && frameValid) {
         // Rotate the tangent frame in the tangent plane, then re-derive the
         // bitangent so T/B/N stay orthonormal after the rotation.
         vec2 dir = vec2(cos(anisoRotation), sin(anisoRotation));
@@ -830,7 +857,7 @@ void main() {
     // studio rig. Irradiance = J * shape / d^2 (see ModelLight): shape is 1 for
     // a point, the cosine of a one-sided rect/disk emitter, or the KHR spot cone.
     // Shadowed through per-light cube maps (sceneShadow); distant lights are not.
-    bool sceneOn = ubo.sceneInfo.y > 0.5;
+    bool sceneOn = F_SCENE_LIGHTS && ubo.sceneInfo.y > 0.5;
     vec3 sceneDiffuse = vec3(0.0);   // what transmission must take back out
     vec3 sceneIrr = vec3(0.0);       // sum E * N.L -- what the scatter lobe takes in
     if (sceneOn) {
@@ -991,7 +1018,7 @@ void main() {
     // of main() picks them up. Per spec, fuzz takes precedence over sheen where
     // a material carries both.
     float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b));
-    if (!hasFuzz && sheenMax > 0.0) {
+    if (F_SHEEN && !hasFuzz && sheenMax > 0.0) {
         // Energy compensation, per spec: the base layer is scaled by
         // 1 - max3(sheenColor)·E before sheen is added, so a sheened fabric
         // never reflects more light than falls on it. E is the hemispherical
@@ -1025,7 +1052,7 @@ void main() {
     //
     // The coat shades with the BASE normal. Both extensions allow a separate
     // coat/clearcoat normal texture; neither is read. README, known gaps.
-    if (clearcoatFactor > 0.0) {
+    if (F_COAT && clearcoatFactor > 0.0) {
         // f0 from the coat's IOR rather than the literal 0.04 this used to
         // hardcode. For a clearcoat-only asset coatIor is 1.5 and
         // ((1.5-1)/(1.5+1))^2 is exactly 0.04, so this is an identity there.
@@ -1219,8 +1246,8 @@ void main() {
     // exactly once, so a correct sample makes every transmissive surface
     // reproduce the pixels behind it and visually vanish. Enable with
     // DXR_MODELVIEWER_TRANSMISSION_PROBE=1.
-    bool probe = ubo.tone.w > 0.5 && ubo.tone.w < 1.5;   // transmission probe ONLY
-    if (transmissionFactor > 0.0) {
+    bool probe = F_DEBUG && ubo.tone.w > 0.5 && ubo.tone.w < 1.5;   // transmission probe ONLY
+    if (F_TRANSMISSION && transmissionFactor > 0.0) {
         // Ray through the volume. thickness 0 (a thin surface) degenerates to
         // sampling straight behind the fragment, which is the correct
         // "infinitely thin" behaviour the transmission spec describes.
@@ -1397,7 +1424,7 @@ void main() {
     //
     // Skipped under the #75 transmission probe, which asserts on `color` being
     // the raw scene sample; a layer over the top would break that.
-    if (hasFuzz && fuzzFactor > 0.0 && !probe) {
+    if (F_FUZZ && hasFuzz && fuzzFactor > 0.0 && !probe) {
         float Efz = texture(sheenLUT, vec2(ndotv, sheenRoughness)).r;
         vec3 fuzzDirect = sheenColor * D_Charlie(ndoth, sheenRoughness)
                         * V_Ashikhmin(ndotl, ndotv) * keyScale * ndotl;
@@ -1412,7 +1439,7 @@ void main() {
     // ── KHR_materials_emissive_strength ──────────────────────────────────────
     // A plain multiplier on the emissive term, which is exactly what lets an
     // emissive surface exceed 1.0 and actually reach the tone curve's shoulder.
-    if (!probe || transmissionFactor <= 0.0) color += emissive * emissiveStrength;
+    if (F_EMISSIVE && (!probe || transmissionFactor <= 0.0)) color += emissive * emissiveStrength;
 
     // Scene-linear radiance, captured for transmission BEFORE the display
     // transform below (issue #75).
@@ -1423,7 +1450,7 @@ void main() {
     // swapchain format gets that from the blit's hardware write). This runs
     // exactly once per pixel per pass, and the transmitted contribution folded
     // into `color` above has not been through it before.
-    if (ubo.skyRig.w > 0.5) {
+    if (F_DEBUG && ubo.skyRig.w > 0.5) {
         // Leia Viewer reference: gamma-space shading, no curve, no exposure.
         // Decoded with the exact sRGB curve, so the transfer below hands the
         // display the very code value Unity wrote.
@@ -1455,7 +1482,7 @@ void main() {
     // an opaque window the alpha stays 1, and over the transparent clear the
     // target holds premultiplied colour, which is what the compositor takes
     // (the hand overlay's SRC_ALPHA "over" lands on the same values).
-    if (alphaMode == 2) {
+    if (F_ALPHA_BLEND && alphaMode == 2) {
         outColor = vec4(color * matAlpha, matAlpha);
         outSceneLinear = vec4(sceneLinear * matAlpha, matAlpha);   // write-masked off
     } else {

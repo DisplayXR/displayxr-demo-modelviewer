@@ -350,6 +350,10 @@ bool ModelRenderer::init(VkInstance instance,
         k = mvKnob("DXR_MODELVIEWER_PREPASS", "debug.dxr.mv.prepass");
         if (!k.empty()) prepass_ = k[0] != '0';
         MV_LOG("ModelRenderer: opaque depth pre-pass %s\n", prepass_ ? "on" : "OFF (prepass=0)");
+        k = mvKnob("DXR_MODELVIEWER_SHADER_VARIANTS", "debug.dxr.mv.shadervariants");
+        if (!k.empty()) shaderVariants_ = k[0] != '0';
+        MV_LOG("ModelRenderer: per-material shader variants %s\n",
+               shaderVariants_ ? "on" : "OFF (shadervariants=0)");
         // Backdrop (docs/backdrop.md): wall (default) or sky. No "off".
         k = mvKnob("DXR_MODELVIEWER_BACKDROP", "debug.dxr.mv.backdrop");
         if (k == "sky") backdropMode_ = BackdropMode::Sky;
@@ -819,6 +823,151 @@ void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t 
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
+// One pbr.vert + pbr.frag pipeline. kind: kPbrOpaque (depth LESS + write),
+// kPbrBlend (premultiplied "over" on attachment 0, attachment 1 write-masked
+// off, depth test without write) or kPbrEqual (the colour pass after the
+// opaque depth pre-pass: depth EQUAL, no write). cull indexes {NONE, BACK,
+// FRONT}; mirror flips frontFace_ (a node with det < 0). features is pbr.frag's
+// specialization constant 0; MV_FEAT_ALL is the whole shader and is passed
+// without specialization info, i.e. exactly the pipelines this renderer built
+// before it specialised anything.
+VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint32_t features,
+                                          VkPipeline* out) {
+    *out = VK_NULL_HANDLE;
+    if (pbrVs_ == VK_NULL_HANDLE || pbrFs_ == VK_NULL_HANDLE) return VK_ERROR_INITIALIZATION_FAILED;
+    const VkSpecializationMapEntry sme = {0, 0, sizeof(uint32_t)};
+    const VkSpecializationInfo spec = {1, &sme, sizeof(uint32_t), &features};
+    VkPipelineShaderStageCreateInfo stages[2] = {};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = pbrVs_;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = pbrFs_;
+    stages[1].pName = "main";
+    stages[1].pSpecializationInfo = (features == MV_FEAT_ALL) ? nullptr : &spec;
+
+    VkVertexInputBindingDescription vib = {0, sizeof(ModelVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription via[6] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    (uint32_t)offsetof(ModelVertex, pos)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT,    (uint32_t)offsetof(ModelVertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT,       (uint32_t)offsetof(ModelVertex, uv)},
+        {3, 0, VK_FORMAT_R16G16B16A16_UINT,   (uint32_t)offsetof(ModelVertex, joints0)},
+        {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(ModelVertex, weights0)},
+        {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(ModelVertex, tangent)},
+    };
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &vib;
+    vi.vertexAttributeDescriptionCount = 6;
+    vi.pVertexAttributeDescriptions = via;
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+
+    // Raster state: see the winding / two-sided notes in createPipeline().
+    const VkCullModeFlags culls[3] = {VK_CULL_MODE_NONE, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT};
+    const VkFrontFace mirrored = (frontFace_ == VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                                     ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = culls[(cull >= 0 && cull < 3) ? cull : 0];
+    rs.frontFace = mirror ? mirrored : frontFace_;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = samples_;
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = (kind == kPbrOpaque) ? VK_TRUE : VK_FALSE;
+    ds.depthCompareOp = (kind == kPbrEqual) ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_LESS;
+
+    // Two colour attachments: 0 = display-referred output, 1 = the scene-linear
+    // twin transmission samples (issue #75).
+    VkPipelineColorBlendAttachmentState cba[2] = {};
+    for (VkPipelineColorBlendAttachmentState& a : cba) {
+        a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        a.blendEnable = VK_FALSE;
+    }
+    if (kind == kPbrBlend) {
+        // glTF alphaMode BLEND (see blendPipe_ in the header). Premultiplied
+        // over: pbr.frag writes (colour * a, a) for BLEND, so ONE /
+        // ONE_MINUS_SRC_ALPHA on both colour and alpha.
+        cba[0].blendEnable = VK_TRUE;
+        cba[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba[0].colorBlendOp = VK_BLEND_OP_ADD;
+        cba[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba[0].alphaBlendOp = VK_BLEND_OP_ADD;
+        // Scene-linear twin: only the transmission capture reads it, and that
+        // copy is taken before any BLEND draw. Leave it alone.
+        cba[1].colorWriteMask = 0;
+    }
+    VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 2;
+    cb.pAttachments = cba;
+    VkDynamicState dynStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dynStates;
+
+    VkGraphicsPipelineCreateInfo gpci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gpci.stageCount = 2;
+    gpci.pStages = stages;
+    gpci.pVertexInputState = &vi;
+    gpci.pInputAssemblyState = &ia;
+    gpci.pViewportState = &vp;
+    gpci.pRasterizationState = &rs;
+    gpci.pMultisampleState = &ms;
+    gpci.pDepthStencilState = &ds;
+    gpci.pColorBlendState = &cb;
+    gpci.pDynamicState = &dyn;
+    gpci.layout = pipelineLayout_;
+    gpci.renderPass = renderPass_;
+    gpci.subpass = 0;
+    return vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, out);
+}
+
+// The specialised twin of the whole-shader pipeline a draw would bind (see
+// pbrVariants_ in the header). VK_NULL_HANDLE = use the whole shader.
+VkPipeline ModelRenderer::pbrVariant(int kind, int cull, bool mirror, uint32_t features) {
+    features &= MV_FEAT_ALL;
+    if (features == MV_FEAT_ALL) return VK_NULL_HANDLE;
+    const uint32_t key = features | ((uint32_t)kind << 16) | ((uint32_t)cull << 18) |
+                         ((mirror ? 1u : 0u) << 20);
+    auto it = pbrVariants_.find(key);
+    if (it != pbrVariants_.end()) return it->second;
+    VkPipeline p = VK_NULL_HANDLE;
+    const VkResult r = createPbrPipeline(kind, cull, mirror, features, &p);
+    if (r != VK_SUCCESS) {
+        MV_LOG("ModelRenderer: pbr variant 0x%04x (kind %d) failed (%d); using the whole shader\n",
+               (unsigned)features, kind, (int)r);
+        p = VK_NULL_HANDLE;
+    }
+    pbrVariants_.emplace(key, p);
+    return p;
+}
+
+// MV_FEAT_* bits that depend on the frame, not the material.
+uint32_t ModelRenderer::globalFeatures() const {
+    uint32_t f = 0;
+    if (lightingMode_ == LightingMode::Scene && !sceneLights_.empty()) f |= MV_FEAT_SCENE_LIGHTS;
+    if (lightingMode_ == LightingMode::Studio) f |= MV_FEAT_STUDIO;
+    if (facingProbe_ || transmissionProbe_ || unityReference_) f |= MV_FEAT_DEBUG;
+    if (extTexAll_) f |= MV_FEAT_EXT_TEX;   // DXR_MODELVIEWER_EXTTEX=1 forces every tap
+    return f;
+}
+
+void ModelRenderer::destroyPbrVariants() {
+    for (auto& kv : pbrVariants_)
+        if (kv.second != VK_NULL_HANDLE) vkDestroyPipeline(device_, kv.second, nullptr);
+    pbrVariants_.clear();
+}
+
 bool ModelRenderer::createPipeline() {
     // Set-0: binding 0 = the per-frame UBO (vertex + fragment); binding 1 = the
     // per-material KHR_materials_* factor SSBO (fragment), indexed by the
@@ -1006,7 +1155,13 @@ bool ModelRenderer::createPipeline() {
     gpci.layout = pipelineLayout_;
     gpci.renderPass = renderPass_;
     gpci.subpass = 0;
-    VkResult pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline_);
+    // Every pbr pipeline goes through createPbrPipeline(), which rebuilds the
+    // state above from the same values; gpci stays for the depth pre-pass and
+    // the skybox below. The two modules live until cleanup(): pbrVariant()
+    // specialises them on first use, long after this function returns.
+    pbrVs_ = vs;
+    pbrFs_ = fs;
+    VkResult pr = createPbrPipeline(kPbrOpaque, 0, false, MV_FEAT_ALL, &pipeline_);
 
     // The other three variants (#99; see pipeline_ in the header). Built from
     // COPIES of rs so the skybox below, which clones gpci, keeps CULL_NONE —
@@ -1020,20 +1175,12 @@ bool ModelRenderer::createPipeline() {
     // calls back — on a correctly wound asset that is the visible side, which
     // makes a wrong winding impossible to miss; add DXR_MODELVIEWER_CULL=0 for
     // a like-for-like comparison with the unculled render.
-    auto makeVariant = [&](VkCullModeFlags cullMode, VkFrontFace front, VkPipeline* out) {
-        VkPipelineRasterizationStateCreateInfo rsV = rs;
-        rsV.cullMode = cullMode;
-        rsV.frontFace = front;
-        VkGraphicsPipelineCreateInfo gpV = gpci;
-        gpV.pRasterizationState = &rsV;
-        return vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpV, nullptr, out);
-    };
     const VkFrontFace mirrored = (frontFace_ == VK_FRONT_FACE_COUNTER_CLOCKWISE)
                                      ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    if (pr == VK_SUCCESS) pr = makeVariant(VK_CULL_MODE_NONE, mirrored, &pipelineMirror_);
+    if (pr == VK_SUCCESS) pr = createPbrPipeline(kPbrOpaque, 0, true, MV_FEAT_ALL, &pipelineMirror_);
     if (pr == VK_SUCCESS && cullSingleSided_) {
-        pr = makeVariant(VK_CULL_MODE_BACK_BIT, frontFace_, &pipelineCull_);
-        if (pr == VK_SUCCESS) pr = makeVariant(VK_CULL_MODE_BACK_BIT, mirrored, &pipelineMirrorCull_);
+        pr = createPbrPipeline(kPbrOpaque, 1, false, MV_FEAT_ALL, &pipelineCull_);
+        if (pr == VK_SUCCESS) pr = createPbrPipeline(kPbrOpaque, 1, true, MV_FEAT_ALL, &pipelineMirrorCull_);
     }
 
     // glTF alphaMode BLEND (see blendPipe_ in the header). Premultiplied over:
@@ -1041,36 +1188,10 @@ bool ModelRenderer::createPipeline() {
     // both colour and alpha. Over an opaque window dst alpha is 1 and stays 1;
     // over the transparent clear the result is premultiplied, the same values
     // the hand overlay's straight-alpha SRC_ALPHA "over" produces.
-    {
-        VkPipelineColorBlendAttachmentState bba[2] = {cba[0], cba[1]};
-        bba[0].blendEnable = VK_TRUE;
-        bba[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        bba[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        bba[0].colorBlendOp = VK_BLEND_OP_ADD;
-        bba[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        bba[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        bba[0].alphaBlendOp = VK_BLEND_OP_ADD;
-        // Scene-linear twin: only the transmission capture reads it, and that
-        // copy is taken before any BLEND draw. Leave it alone.
-        bba[1].colorWriteMask = 0;
-        VkPipelineColorBlendStateCreateInfo bcb = cb;
-        bcb.pAttachments = bba;
-        VkPipelineDepthStencilStateCreateInfo bds = ds;
-        bds.depthWriteEnable = VK_FALSE;   // test on: occluded by opaque, MASK and glass
-        const VkCullModeFlags culls[3] = {VK_CULL_MODE_NONE, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT};
-        for (int c = 0; c < 3 && pr == VK_SUCCESS; ++c) {
-            for (int mi = 0; mi < 2 && pr == VK_SUCCESS; ++mi) {
-                VkPipelineRasterizationStateCreateInfo rsB = rs;
-                rsB.cullMode = culls[c];
-                rsB.frontFace = mi ? mirrored : frontFace_;
-                VkGraphicsPipelineCreateInfo gpB = gpci;
-                gpB.pRasterizationState = &rsB;
-                gpB.pColorBlendState = &bcb;
-                gpB.pDepthStencilState = &bds;
-                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpB, nullptr, &blendPipe_[c][mi]);
-            }
-        }
-    }
+    // (createPbrPipeline's kPbrBlend holds the state.)
+    for (int c = 0; c < 3 && pr == VK_SUCCESS; ++c)
+        for (int mi = 0; mi < 2 && pr == VK_SUCCESS; ++mi)
+            pr = createPbrPipeline(kPbrBlend, c, mi != 0, MV_FEAT_ALL, &blendPipe_[c][mi]);
 
     // Opaque depth pre-pass (prepass_ in the header). [cull][mirror] like the
     // four variants above; a variant that would cull with culling off is never
@@ -1087,9 +1208,6 @@ bool ModelRenderer::createPipeline() {
         noColor[1].colorWriteMask = 0;
         VkPipelineColorBlendStateCreateInfo pcb = cb;
         pcb.pAttachments = noColor;
-        VkPipelineDepthStencilStateCreateInfo eqds = ds;
-        eqds.depthCompareOp = VK_COMPARE_OP_EQUAL;
-        eqds.depthWriteEnable = VK_FALSE;
         for (int c = 0; c < 2 && pr == VK_SUCCESS; ++c) {
             if (c == 1 && !cullSingleSided_) break;
             for (int mi = 0; mi < 2 && pr == VK_SUCCESS; ++mi) {
@@ -1106,17 +1224,12 @@ bool ModelRenderer::createPipeline() {
                 gp.stageCount = 2;               // + the foreground clip
                 pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &prepassClipPipe_[c][mi]);
                 if (pr != VK_SUCCESS) break;
-                VkGraphicsPipelineCreateInfo ge = gpci;
-                ge.pRasterizationState = &rsP;
-                ge.pDepthStencilState = &eqds;
-                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &ge, nullptr, &eqPipe_[c][mi]);
+                pr = createPbrPipeline(kPbrEqual, c, mi != 0, MV_FEAT_ALL, &eqPipe_[c][mi]);
             }
         }
         if (pvs != VK_NULL_HANDLE) vkDestroyShaderModule(device_, pvs, nullptr);
         if (pfs != VK_NULL_HANDLE) vkDestroyShaderModule(device_, pfs, nullptr);
     }
-    vkDestroyShaderModule(device_, vs, nullptr);
-    vkDestroyShaderModule(device_, fs, nullptr);
     if (pr != VK_SUCCESS) {
         MV_ERR("ModelRenderer: failed to create pipeline (%d)\n", pr);
         return false;
@@ -1186,6 +1299,7 @@ bool ModelRenderer::createPipeline() {
 bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& mats) {
     std::vector<MaterialExtGpu> gpu;
     gpu.reserve(mats.empty() ? 1 : mats.size());
+    std::vector<uint32_t> feats;
     for (const ModelMaterial& m : mats) {
         MaterialExtGpu g{};
         g.p0[0] = m.ior;
@@ -1260,6 +1374,25 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
                  (i < (int)modelTexturesSrgb_.size() && modelTexturesSrgb_[i].view != VK_NULL_HANDLE));
             g.uvRot[t][1] = bound ? 1.0f : 0.0f;
         }
+        // pbr.frag feature bits this row can reach (shaders/pbr_features.glsl).
+        // Each test is the shader's own gate, on the factor its texture (if any)
+        // only MULTIPLIES: a zero factor stays zero whatever the texture holds.
+        uint32_t f = 0;
+        if (m.alphaMode == modelalpha::AlphaMode::Mask) f |= MV_FEAT_ALPHA_MASK;
+        if (m.alphaMode == modelalpha::AlphaMode::Blend) f |= MV_FEAT_ALPHA_BLEND;
+        for (int t = MTEX_CLEARCOAT; t < (int)MTEX_COUNT; ++t)
+            if (g.uvRot[t][1] > 0.5f) f |= MV_FEAT_EXT_TEX;
+        const float sheenMax = std::max(m.sheenColorFactor[0], std::max(m.sheenColorFactor[1], m.sheenColorFactor[2]));
+        if (!m.hasFuzz && sheenMax > 0.0f) f |= MV_FEAT_SHEEN;
+        if (m.hasFuzz && m.fuzzFactor > 0.0f) f |= MV_FEAT_FUZZ;
+        if (m.clearcoatFactor > 0.0f) f |= MV_FEAT_COAT;
+        if (m.transmissionFactor > 0.0f) f |= MV_FEAT_TRANSMISSION;
+        if (m.iridescenceFactor > 0.0f) f |= MV_FEAT_IRIDESCENCE;
+        if (m.anisotropyStrength > 0.0f) f |= MV_FEAT_ANISOTROPY;
+        if (m.diffuseRoughness > 0.0f) f |= MV_FEAT_DIFFUSE_ROUGH;
+        if (m.emissive[0] != 0.0f || m.emissive[1] != 0.0f || m.emissive[2] != 0.0f) f |= MV_FEAT_EMISSIVE;
+        if (g.uvRot[MTEX_OCCLUSION][1] > 0.5f) f |= MV_FEAT_OCCLUSION;
+        feats.push_back(f);
         gpu.push_back(g);
     }
     if (gpu.empty()) {
@@ -1279,6 +1412,7 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
         g.p10[2] = (float)(int)samples_;
         for (int t = 0; t < (int)MTEX_COUNT; ++t) { g.uvXf[t][2] = 1.0f; g.uvXf[t][3] = 1.0f; }
         gpu.push_back(g);
+        feats.push_back(0);   // no texture, no extension, OPAQUE
     }
 
     if (materialExtBuffer_.buffer != VK_NULL_HANDLE) {
@@ -1295,6 +1429,7 @@ bool ModelRenderer::uploadMaterialExtensions(const std::vector<ModelMaterial>& m
     std::memcpy(mapped, gpu.data(), (size_t)bytes);
     vkUnmapMemory(device_, materialExtBuffer_.memory);
     materialExtCount_ = (uint32_t)gpu.size();
+    materialFeatures_ = std::move(feats);
 
     VkDescriptorBufferInfo bi = {materialExtBuffer_.buffer, 0, bytes};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -4922,6 +5057,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // In a transparent window the foreground clip (clipFar > 0) is applied in
     // the pre-pass as well, so it writes no depth the colour pass then drops.
     const bool clipOn = clipFarViewSpace > 0.0f;
+    const uint32_t frameFeatures = globalFeatures();
     auto drawPrimitive = [&](const ModelPrimitive& p, int blendCull = -1, int depthMode = 0) {
         PushBlock pb{};
         ModelMaterial m;  // defaults if material == -1
@@ -4976,12 +5112,25 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             mirror = det < 0.0f;
         }
         const int ci = cull ? 1 : 0, mi = mirror ? 1 : 0;
-        const VkPipeline want =
+        VkPipeline want =
             blendCull >= 0 ? blendPipe_[blendCull][mi]
             : depthMode == 1 ? (clipOn ? prepassClipPipe_[ci][mi] : prepassPipe_[ci][mi])
             : depthMode == 2 ? eqPipe_[ci][mi]
                            : (mirror ? (cull ? pipelineMirrorCull_ : pipelineMirror_)
                                      : (cull ? pipelineCull_ : pipeline_));
+        // The same pipeline, specialised to this material (pbrVariants_).
+        if (depthMode != 1 && shaderVariants_) {
+            uint32_t f = frameFeatures;
+            if ((uint32_t)extIdx < materialFeatures_.size()) f |= materialFeatures_[(size_t)extIdx];
+            // EMISSIVE follows the push block's factor and OCCLUSION the bound
+            // texture set; a primitive with no material has neither, whatever
+            // row its extension factors fall back to.
+            if (p.material < 0 || p.material >= (int)materials_.size())
+                f &= ~(uint32_t)(MV_FEAT_EMISSIVE | MV_FEAT_OCCLUSION);
+            const int kind = blendCull >= 0 ? kPbrBlend : depthMode == 2 ? kPbrEqual : kPbrOpaque;
+            const VkPipeline v = pbrVariant(kind, blendCull >= 0 ? blendCull : ci, mirror, f);
+            if (v != VK_NULL_HANDLE) want = v;
+        }
         if (want != boundPipe) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
             boundPipe = want;
@@ -5831,6 +5980,9 @@ void ModelRenderer::cleanup() {
     if (materialExtBuffer_.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, materialExtBuffer_);
     if (descriptorPool_ != VK_NULL_HANDLE) { vkDestroyDescriptorPool(device_, descriptorPool_, nullptr); descriptorPool_ = VK_NULL_HANDLE; }
     if (pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
+    destroyPbrVariants();
+    if (pbrVs_ != VK_NULL_HANDLE) { vkDestroyShaderModule(device_, pbrVs_, nullptr); pbrVs_ = VK_NULL_HANDLE; }
+    if (pbrFs_ != VK_NULL_HANDLE) { vkDestroyShaderModule(device_, pbrFs_, nullptr); pbrFs_ = VK_NULL_HANDLE; }
     for (VkPipeline* v : {&pipelineCull_, &pipelineMirror_, &pipelineMirrorCull_})
         if (*v != VK_NULL_HANDLE) { vkDestroyPipeline(device_, *v, nullptr); *v = VK_NULL_HANDLE; }
     for (auto& row : blendPipe_)
