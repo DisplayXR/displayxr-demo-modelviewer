@@ -8,6 +8,7 @@
 // so the model orientation matches the GS demo's pose convention exactly.
 // Morph targets are a follow-up. See ../../PORTING.md.
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3  inPos;
 layout(location = 1) in vec3  inNormal;
@@ -44,19 +45,13 @@ layout(location = 2) out vec2 outUV;
 layout(location = 3) out float outViewZ;   // view-space forward distance
 layout(location = 4) out vec4  outTangent; // world-space tangent + handedness
 
+#include "model_xform.glsl"
+
+// Bit-identical to depth_prepass.vert (depth test EQUAL after the pre-pass).
+invariant gl_Position;
+
 void main() {
-    mat4 m = pc.model;
-    if (pc.mrParams.z > 0.5) {
-        // Linear-blend skinning. Joint matrices already carry skin→world, so the
-        // push model is identity and this fully places the vertex.
-        int base = int(pc.mrParams.w);
-        m = inWeights0.x * jointMat[base + int(inJoints0.x)]
-          + inWeights0.y * jointMat[base + int(inJoints0.y)]
-          + inWeights0.z * jointMat[base + int(inJoints0.z)]
-          + inWeights0.w * jointMat[base + int(inJoints0.w)];
-    }
-    // Turntable: the model turns inside a fixed world (sky, IBL, lights).
-    m = ubo.scene * m;
+    mat4 m = mvVertexModelMatrix();
     vec4 world = m * vec4(inPos, 1.0);
     outWorldPos = world.xyz;
     outNormal = normalize(mat3(m) * inNormal);

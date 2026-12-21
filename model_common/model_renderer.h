@@ -950,6 +950,19 @@ private:
     // its own back faces sit behind its front faces. MASK needs no pipeline of
     // its own: pbr.frag discards and writes gl_SampleMask.
     VkPipeline blendPipe_[3][2] = {};
+    // Opaque depth pre-pass ([cull: 0 NONE, 1 BACK][mirror], like the four
+    // variants above). prepassPipe_ = depth_prepass.vert, no fragment shader,
+    // colour masked: depth only, for an opaque window. prepassClipPipe_ adds
+    // depth_prepass.frag's foreground clip (transparent window, clipFar > 0).
+    // eqPipe_ = the colour pass for OPAQUE primitives after the pre-pass:
+    // pbr.vert/pbr.frag, depth test EQUAL, depth write off, so each sample is
+    // shaded once, by the surface that wins it. MASK, transmissive and BLEND
+    // primitives are not in the pre-pass and draw as before.
+    VkPipeline prepassPipe_[2][2] = {};
+    VkPipeline prepassClipPipe_[2][2] = {};
+    VkPipeline eqPipe_[2][2] = {};
+    // DXR_MODELVIEWER_PREPASS=0 / debug.dxr.mv.prepass 0 turns the pre-pass off.
+    bool prepass_ = true;
     // DXR_MODELVIEWER_CULL=0 (Android: debug.dxr.mv.cull 0) → every
     // primitive CULL_NONE, the pre-#99 render. =all additionally culls
     // transmissive single-sided materials; that exists to MEASURE whether the

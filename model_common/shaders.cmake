@@ -16,6 +16,9 @@
 set(MV_SHADER_NAMES
     pbr.vert
     pbr.frag
+    # Opaque depth pre-pass (ModelRenderer::prepass_).
+    depth_prepass.vert
+    depth_prepass.frag
     coverage.frag
     shadow_alpha.frag
     skybox.frag
@@ -47,4 +50,6 @@ set(MV_SHADER_INCLUDE_NAMES
     material_slots.glsl
     # Also #included by model_renderer.h: the scene-light UBO tail's size.
     scene_lights.glsl
+    # pbr.vert + depth_prepass.vert: the one gl_Position both must agree on.
+    model_xform.glsl
 )

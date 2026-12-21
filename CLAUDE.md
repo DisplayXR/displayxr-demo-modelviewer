@@ -284,6 +284,22 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   scene-light shadows (`shadow_alpha.frag`). OPAQUE writes alpha 1 in transparent
   mode too. Not covered: COLOR_0 (not read), alpha in ray-cast picking and the
   depth-budget coverage mask (both treat cut-outs as solid), intra-primitive order.
+- **Opaque depth pre-pass (default on, every leg).** `renderEye` draws every
+  OPAQUE primitive twice: `depth_prepass.vert` (position only, no fragment
+  shader; `depth_prepass.frag` adds the foreground clip when clipFar > 0) lays
+  down depth, then `pbr.frag` draws with depth EQUAL and no depth write
+  (`eqPipe_`). MASK then draws as before (LESS + write) over the finished opaque
+  depth, then transmissive and BLEND. Both vertex shaders place the vertex
+  through ONE function, `shaders/model_xform.glsl`, and both declare
+  `invariant gl_Position`: change the skinning/turntable maths there only, or
+  EQUAL fails and opaque surfaces vanish or speckle. Why: on a dense furry
+  character (260k triangles, thin opaque strands over a body, drawn in file
+  order) most of the phone's GPU frame was pbr.frag, and much of that shaded
+  layers a nearer strand then covered; the vertex work is small next to it, so
+  the second vertex pass costs far less than it saves. A light static model is
+  unchanged. `DXR_MODELVIEWER_PREPASS=0` / `debug.dxr.mv.prepass 0` turns it
+  off (A/B). Not fixed by it: a sub-pixel triangle still shades a whole 2x2
+  quad.
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that
   stores only `colorImage_`; MSAA colour, depth and scene-linear are
