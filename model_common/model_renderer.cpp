@@ -110,8 +110,8 @@ VkShaderModule createShaderModule(VkDevice device, const uint32_t* code, size_t 
 // target, dynamic viewport/scissor, no depth, optional fragment push constant.
 struct FsPipe { VkRenderPass rp = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkPipeline pipe = VK_NULL_HANDLE; };
 
-FsPipe makeFsPipe(VkDevice d, VkFormat fmt, const uint32_t* frag, size_t fragBytes, uint32_t pushBytes,
-                  VkDescriptorSetLayout setLayout = VK_NULL_HANDLE) {
+FsPipe makeFsPipe(VkDevice d, VkPipelineCache cache, VkFormat fmt, const uint32_t* frag, size_t fragBytes,
+                  uint32_t pushBytes, VkDescriptorSetLayout setLayout = VK_NULL_HANDLE) {
     FsPipe fp;
     VkAttachmentDescription att = {};
     att.format = fmt; att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -153,7 +153,7 @@ FsPipe makeFsPipe(VkDevice d, VkFormat fmt, const uint32_t* frag, size_t fragByt
     gp.stageCount = 2; gp.pStages = st; gp.pVertexInputState = &vi; gp.pInputAssemblyState = &ia;
     gp.pViewportState = &vp; gp.pRasterizationState = &rs; gp.pMultisampleState = &ms;
     gp.pColorBlendState = &cb; gp.pDynamicState = &dyn; gp.layout = fp.layout; gp.renderPass = fp.rp;
-    vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &gp, nullptr, &fp.pipe);
+    vkCreateGraphicsPipelines(d, cache, 1, &gp, nullptr, &fp.pipe);
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
     return fp;
@@ -384,11 +384,50 @@ bool ModelRenderer::init(VkInstance instance,
                    extTexAll_ ? "ALL (exttex=1)" : "bound only");
     }
     chooseSampleCount();
-    if (!createRenderTargets()) return false;
-    if (!createPipeline()) return false;
-    if (!createSamplerAndDefaults()) return false;
-    if (!createIbl()) return false;
-    if (!createFrameRing()) return false;
+    {
+        // One line per init with each stage's time: a second renderer (the Library's
+        // pictures) is made while the app runs, so where its time goes matters.
+        using clk = std::chrono::steady_clock;
+        auto ms = [](clk::time_point a, clk::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        // The pipelines go through a cache: the share source's when there is one (the same
+        // pipelines, so the driver hands back what it compiled for the source instead of
+        // compiling again), else one of its own that the share sources of others use.
+        // Every pipeline either renderer makes goes through it, the lazy pbrVariant()s and
+        // the IBL bake pipelines included. Created without EXTERNALLY_SYNCHRONIZED, so the
+        // driver locks it inside vkCreate*Pipelines; both renderers make their pipelines on
+        // the leg's frame thread anyway. Only its destruction needs ordering: the borrower is
+        // released (ThumbnailBackfill::Stop) before the owner's cleanup().
+        if (shareSource_ != nullptr && shareSource_->pipelineCache_ != VK_NULL_HANDLE &&
+            shareSource_->device_ == device_) {
+            pipelineCache_ = shareSource_->pipelineCache_;
+            ownsPipelineCache_ = false;
+        } else if (pipelineCache_ == VK_NULL_HANDLE) {
+            VkPipelineCacheCreateInfo pcci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+            if (vkCreatePipelineCache(device_, &pcci, nullptr, &pipelineCache_) == VK_SUCCESS) {
+                ownsPipelineCache_ = true;
+            } else {
+                pipelineCache_ = VK_NULL_HANDLE;  // pipelines are still made, uncached
+            }
+        }
+        const auto t0 = clk::now();
+        if (!createRenderTargets()) return false;
+        const auto t1 = clk::now();
+        if (!createPipeline()) return false;
+        const auto t2 = clk::now();
+        if (!createSamplerAndDefaults()) return false;
+        const auto t3 = clk::now();
+        if (!createIbl()) return false;
+        const auto t4 = clk::now();
+        if (!createFrameRing()) return false;
+        const auto t5 = clk::now();
+        MV_LOG("ModelRenderer: init stages: targets %.0f ms, pipelines %.0f ms%s, samplers %.0f ms, "
+               "IBL %.0f ms (%s), frame ring %.0f ms\n",
+               ms(t0, t1), ms(t1, t2), pipelineCache_ != VK_NULL_HANDLE && !ownsPipelineCache_ ? " (shared cache)" : "",
+               ms(t2, t3), ms(t3, t4),
+               shareSource_ != nullptr ? "copied when the share source matches" : "baked", ms(t4, t5));
+    }
 
     {
         // Set 1 now binds MTEX_COUNT samplers and set 2 binds 5, so the fragment
@@ -1176,7 +1215,7 @@ VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint3
     gpci.layout = pipelineLayout_;
     gpci.renderPass = renderPass_;
     gpci.subpass = 0;
-    return vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, out);
+    return vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gpci, nullptr, out);
 }
 
 // The specialised twin of the whole-shader pipeline a draw would bind (see
@@ -1467,10 +1506,10 @@ bool ModelRenderer::createPipeline() {
                 gp.pStages = pst;
                 gp.stageCount = 1;               // depth only: no fragment shader
                 gp.pColorBlendState = &pcb;
-                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &prepassPipe_[c][mi]);
+                pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &prepassPipe_[c][mi]);
                 if (pr != VK_SUCCESS) break;
                 gp.stageCount = 2;               // + the foreground clip
-                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &prepassClipPipe_[c][mi]);
+                pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &prepassClipPipe_[c][mi]);
                 if (pr != VK_SUCCESS) break;
                 pr = createPbrPipeline(kPbrEqual, c, mi != 0, MV_FEAT_ALL, &eqPipe_[c][mi]);
             }
@@ -1498,7 +1537,7 @@ bool ModelRenderer::createPipeline() {
         gp2.pStages = st2;
         gp2.pVertexInputState = &vi2;
         gp2.pDepthStencilState = &ds2;
-        VkResult spr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp2, nullptr, &skyboxPipeline_);
+        VkResult spr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp2, nullptr, &skyboxPipeline_);
         vkDestroyShaderModule(device_, svs, nullptr);
         vkDestroyShaderModule(device_, sfs, nullptr);
         if (spr != VK_SUCCESS) { MV_ERR("ModelRenderer: failed to create skybox pipeline (%d)\n", spr); return false; }
@@ -1890,8 +1929,7 @@ bool ModelRenderer::createSamplerAndDefaults() {
         && coatAnisoDefaultTex_.view != VK_NULL_HANDLE;
 }
 
-bool ModelRenderer::genCubeMap(CubeMap& cube, uint32_t size, uint32_t mips,
-                               const uint32_t* fragSpv, size_t fragSpvBytes, bool /*perMipRoughness*/) {
+bool ModelRenderer::createCubeImage(CubeMap& cube, uint32_t size, uint32_t mips) {
     cube.size = size; cube.mips = mips;
     const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
 
@@ -1904,7 +1942,9 @@ bool ModelRenderer::genCubeMap(CubeMap& cube, uint32_t size, uint32_t mips,
     ici.arrayLayers = 6;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // Transfer both ways: setShareSource() copies a renderer's cubes into another's.
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(device_, &ici, nullptr, &cube.image) != VK_SUCCESS) return false;
     VkMemoryRequirements mreq; vkGetImageMemoryRequirements(device_, cube.image, &mreq);
@@ -1917,11 +1957,96 @@ bool ModelRenderer::genCubeMap(CubeMap& cube, uint32_t size, uint32_t mips,
     VkImageViewCreateInfo cvci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     cvci.image = cube.image; cvci.viewType = VK_IMAGE_VIEW_TYPE_CUBE; cvci.format = fmt;
     cvci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 6};
-    if (vkCreateImageView(device_, &cvci, nullptr, &cube.view) != VK_SUCCESS) return false;
+    return vkCreateImageView(device_, &cvci, nullptr, &cube.view) == VK_SUCCESS;
+}
+
+namespace {
+// One-shot transfer of `regions` from src to dst, both left SHADER_READ_ONLY_OPTIMAL
+// (the layout every IBL image lives in between bakes). Blocking: init / rebake only.
+bool copyImageBlocking(VkDevice device, VkCommandPool pool, VkQueue queue, VkImage src, VkImage dst,
+                       uint32_t mips, uint32_t layers, const std::vector<VkImageCopy>& regions) {
+    VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cai.commandPool = pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device, &cai, &cmd) != VK_SUCCESS) return false;
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags srcA, VkAccessFlags dstA,
+                       VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+        VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = from; b.newLayout = to; b.srcAccessMask = srcA; b.dstAccessMask = dstA;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers};
+        vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    barrier(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vkCmdCopyImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   (uint32_t)regions.size(), regions.data());
+    barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
+    // The source belongs to another renderer on the SAME queue: whatever of its frames
+    // still read it was submitted earlier, so queue order (and the wait below) covers it.
+    const bool ok = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
+    vkQueueWaitIdle(queue);
+    vkFreeCommandBuffers(device, pool, 1, &cmd);
+    return ok;
+}
+}  // namespace
+
+bool ModelRenderer::iblSourceMatches() const {
+    const ModelRenderer* s = shareSource_;
+    if (s == nullptr || !s->initialized_ || s->queue_ != queue_ || s->device_ != device_) return false;
+    if (s->irradianceCube_.image == VK_NULL_HANDLE || s->prefilterCube_.image == VK_NULL_HANDLE) return false;
+    if (s->envIsHdri_ != envIsHdri_ || (envIsHdri_ && s->envPath_ != envPath_)) return false;
+    return s->envUsesRoom() == envUsesRoom();
+}
+
+bool ModelRenderer::copyCubeFrom(CubeMap& dst, const CubeMap& src) {
+    if (!createCubeImage(dst, src.size, src.mips)) return false;
+    std::vector<VkImageCopy> regions;
+    for (uint32_t m = 0; m < src.mips; ++m) {
+        const uint32_t ms = std::max(1u, src.size >> m);
+        VkImageCopy r = {};
+        r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 6};
+        r.dstSubresource = r.srcSubresource;
+        r.extent = {ms, ms, 1};
+        regions.push_back(r);
+    }
+    return copyImageBlocking(device_, cmdPool_, queue_, src.image, dst.image, src.mips, 6, regions);
+}
+
+bool ModelRenderer::copyLutFrom(ModelImage& dst, const ModelImage& src, uint32_t size) {
+    if (src.image == VK_NULL_HANDLE) return false;
+    dst = modelCreateImage2D(device_, physDevice_, size, size, VK_FORMAT_R16G16_SFLOAT,
+                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (dst.image == VK_NULL_HANDLE) return false;
+    VkImageCopy r = {};
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.dstSubresource = r.srcSubresource;
+    r.extent = {size, size, 1};
+    return copyImageBlocking(device_, cmdPool_, queue_, src.image, dst.image, 1, 1, {r});
+}
+
+bool ModelRenderer::genCubeMap(CubeMap& cube, uint32_t size, uint32_t mips,
+                               const uint32_t* fragSpv, size_t fragSpvBytes, bool /*perMipRoughness*/) {
+    const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (!createCubeImage(cube, size, mips)) return false;
 
     // Must match the P block in irradiance.frag / prefilter.frag.
     struct Push { int32_t face; float roughness; float envIsHdri; float envIsRoom; };
-    FsPipe fp = makeFsPipe(device_, fmt, fragSpv, fragSpvBytes, sizeof(Push), envSetLayout_);
+    FsPipe fp = makeFsPipe(device_, pipelineCache_, fmt, fragSpv, fragSpvBytes, sizeof(Push), envSetLayout_);
 
     for (uint32_t m = 0; m < mips; ++m) {
         uint32_t ms = size >> m; if (ms == 0) ms = 1;
@@ -1998,9 +2123,10 @@ bool ModelRenderer::createIbl() {
     auto bakeLut = [&](ModelImage& dst, uint32_t size,
                        const uint32_t* spv, size_t spvBytes) -> bool {
         dst = modelCreateImage2D(device_, physDevice_, size, size, VK_FORMAT_R16G16_SFLOAT,
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT);   // setShareSource(): another renderer copies it
         if (dst.image == VK_NULL_HANDLE) return false;
-        FsPipe fp = makeFsPipe(device_, VK_FORMAT_R16G16_SFLOAT, spv, spvBytes, 0);
+        FsPipe fp = makeFsPipe(device_, pipelineCache_, VK_FORMAT_R16G16_SFLOAT, spv, spvBytes, 0);
         VkFramebufferCreateInfo fbci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fbci.renderPass = fp.rp; fbci.attachmentCount = 1; fbci.pAttachments = &dst.view;
         fbci.width = size; fbci.height = size; fbci.layers = 1;
@@ -2026,9 +2152,16 @@ bool ModelRenderer::createIbl() {
         destroyFsPipe(device_, fp);
         return true;
     };
-    if (!bakeLut(brdfLut_, 256, brdf_lut_frag_data, sizeof(brdf_lut_frag_data))) return false;
-    // 64² is plenty: E is smooth in both N·V and roughness.
-    if (!bakeLut(sheenLut_, 64, sheen_lut_frag_data, sizeof(sheen_lut_frag_data))) return false;
+    // Environment-independent tables: a source renderer's are the same bits.
+    const bool copyLuts = shareSource_ != nullptr && shareSource_->initialized_;
+    if (copyLuts) {
+        if (!copyLutFrom(brdfLut_, shareSource_->brdfLut_, 256)) return false;
+        if (!copyLutFrom(sheenLut_, shareSource_->sheenLut_, 64)) return false;
+    } else {
+        if (!bakeLut(brdfLut_, 256, brdf_lut_frag_data, sizeof(brdf_lut_frag_data))) return false;
+        // 64² is plenty: E is smooth in both N·V and roughness.
+        if (!bakeLut(sheenLut_, 64, sheen_lut_frag_data, sizeof(sheen_lut_frag_data))) return false;
+    }
 
     if (!bakeIblCubes()) return false;
 
@@ -2108,8 +2241,18 @@ bool ModelRenderer::bakeIblCubes() {
     destroyCubeMap(irradianceCube_);
     destroyCubeMap(prefilterCube_);
 
-    if (!genCubeMap(irradianceCube_, 32, 1, irradiance_frag_data, sizeof(irradiance_frag_data), false)) return false;
-    if (!genCubeMap(prefilterCube_, 128, 5, prefilter_frag_data, sizeof(prefilter_frag_data), true)) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool copy = iblSourceMatches();
+    if (copy) {
+        // setShareSource(): the source's cubes integrate the same environment; copy them.
+        if (!copyCubeFrom(irradianceCube_, shareSource_->irradianceCube_)) return false;
+        if (!copyCubeFrom(prefilterCube_, shareSource_->prefilterCube_)) return false;
+    } else {
+        if (!genCubeMap(irradianceCube_, 32, 1, irradiance_frag_data, sizeof(irradiance_frag_data), false)) return false;
+        if (!genCubeMap(prefilterCube_, 128, 5, prefilter_frag_data, sizeof(prefilter_frag_data), true)) return false;
+    }
+    MV_LOG("ModelRenderer: IBL cubes %s in %.0f ms\n", copy ? "copied from the source renderer" : "baked",
+           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 
     // Repoint set 2 at the new images (no-op on the first bake, when the set
     // hasn't been allocated yet — createIbl writes it right after).
@@ -4666,7 +4809,7 @@ bool ModelRenderer::ensureMaskPass() {
     gpci.layout = pipelineLayout_;     // shared — same push block, same sets
     gpci.renderPass = maskRenderPass_;
     gpci.subpass = 0;
-    VkResult pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr,
+    VkResult pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gpci, nullptr,
                                             &maskPipeline_);
     vkDestroyShaderModule(device_, vs, nullptr);
     vkDestroyShaderModule(device_, fs, nullptr);
@@ -6052,7 +6195,7 @@ bool ModelRenderer::ensureShadowResources() {
         gpci.pRasterizationState = &rs; gpci.pMultisampleState = &ms; gpci.pDepthStencilState = &ds;
         gpci.pColorBlendState = &cb; gpci.pDynamicState = &dyn;
         gpci.layout = pipelineLayout_; gpci.renderPass = shadowRenderPass_; gpci.subpass = 0;
-        VkResult pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &shadowPipeline_);
+        VkResult pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gpci, nullptr, &shadowPipeline_);
         // MASK / BLEND twin: the same state plus shadow_alpha.frag, which
         // discards where the material is see-through (glTF alphaMode).
         if (pr == VK_SUCCESS) {
@@ -6066,7 +6209,7 @@ bool ModelRenderer::ensureShadowResources() {
                 VkGraphicsPipelineCreateInfo gpA = gpci;
                 gpA.stageCount = 2;
                 gpA.pStages = st2;
-                pr = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpA, nullptr, &shadowAlphaPipeline_);
+                pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gpA, nullptr, &shadowAlphaPipeline_);
                 vkDestroyShaderModule(device_, fs, nullptr);
             }
         }
@@ -6320,6 +6463,9 @@ void ModelRenderer::cleanup() {
     if (sceneLinearMsaa_.image != VK_NULL_HANDLE) modelDestroyImage(device_, sceneLinearMsaa_);
     destroyFrameRing();   // before cmdPool_ — its command buffers come from it
     if (cmdPool_ != VK_NULL_HANDLE) { vkDestroyCommandPool(device_, cmdPool_, nullptr); cmdPool_ = VK_NULL_HANDLE; }
+    if (pipelineCache_ != VK_NULL_HANDLE && ownsPipelineCache_) vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
+    pipelineCache_ = VK_NULL_HANDLE;
+    ownsPipelineCache_ = false;
 
     initialized_ = false;
 }

@@ -70,6 +70,18 @@ struct ModelRenderer {
     // tablet over the frame budget; the knob still wins.
     void setDefaultMsaa(uint32_t n) { defaultMsaa_ = n; }
 
+    // Share what a second renderer would otherwise make again from `source`, an
+    // initialised renderer on the same device and queue:
+    //  - its pipeline cache: this renderer's pipelines are the source's, so the driver
+    //    returns what it already compiled instead of compiling them again;
+    //  - its image-based lighting (BRDF and sheen tables, irradiance and prefiltered
+    //    cubes), by a GPU copy instead of a bake. Every later bake (setEnvironment, a
+    //    lighting mode that swaps the room in) copies too while the source's environment
+    //    is the one this renderer would bake, and bakes otherwise.
+    // Call before init(); `source` must outlive this renderer (its cache is borrowed). The
+    // Library's offscreen picture renderer uses it (thumbnail_backfill.cpp).
+    void setShareSource(const ModelRenderer* source) { shareSource_ = source; }
+
     // Load synchronously: prepareModel() + adoptModel() in one call, on the render
     // thread. An .hdr goes to setEnvironment(). Kept for the MCP tool, deterministic
     // runs and tests; the legs load through ModelLoadQueue (model_load_queue.h).
@@ -1130,7 +1142,15 @@ private:
     bool genCubeMap(CubeMap& cube, uint32_t size, uint32_t mips,
                     const uint32_t* fragSpv, size_t fragSpvBytes, bool perMipRoughness);
     void destroyCubeMap(CubeMap& cube);
-    ModelImage brdfLut_;                 // 2D R16G16_SFLOAT
+    bool createCubeImage(CubeMap& cube, uint32_t size, uint32_t mips);
+    // setShareSource(): copy a cube / a table from the source renderer (same size, format).
+    bool iblSourceMatches() const;  // its cubes are the ones bakeIblCubes() would make now
+    bool copyCubeFrom(CubeMap& dst, const CubeMap& src);
+    bool copyLutFrom(ModelImage& dst, const ModelImage& src, uint32_t size);
+    const ModelRenderer* shareSource_ = nullptr;
+    VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;  // own, or the share source's (borrowed)
+    bool ownsPipelineCache_ = false;
+    ModelImage brdfLut_;               // 2D R16G16_SFLOAT
     // Sheen directional albedo E(N·V, sheenRoughness) — the table that lets
     // sheen redistribute energy instead of adding it (KHR_materials_sheen).
     ModelImage sheenLut_;
