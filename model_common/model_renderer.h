@@ -23,6 +23,7 @@
 #include <string>
 #include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <memory>
 #include <vector>
 #include "model_vulkan_utils.h"
@@ -35,6 +36,8 @@
 // allowed to be written down twice. See the file's header and issue #81.
 #include "shaders/material_slots.glsl"
 #include "shaders/scene_lights.glsl"
+// MV_FEAT_*: pbr.frag's specialization bits (same idea: #defines only).
+#include "shaders/pbr_features.glsl"
 
 // The Sky rig's weights (LightingMode::Sky; kSkyLooks in model_renderer.cpp).
 // One struct so the look switches as a whole: DXR_MODELVIEWER_SKY_LOOK picks a
@@ -963,6 +966,28 @@ private:
     VkPipeline eqPipe_[2][2] = {};
     // DXR_MODELVIEWER_PREPASS=0 / debug.dxr.mv.prepass 0 turns the pre-pass off.
     bool prepass_ = true;
+    // ── pbr.frag specialisation (shaders/pbr_features.glsl) ──
+    // The pipelines above are the WHOLE shader (kFeatures = MV_FEAT_ALL). Each
+    // draw instead takes a variant specialised to its material's features plus
+    // the frame's lighting mode, created on first use and kept until cleanup:
+    // the driver then compiles out every part the material cannot reach, and
+    // the shader's register budget is set by what the material does use.
+    // Key = features | kind << 16 | cull << 18 | mirror << 20, where kind is
+    // PbrKind and cull indexes {NONE, BACK, FRONT}. A failed creation is kept
+    // as VK_NULL_HANDLE and the draw falls back to the whole shader.
+    // DXR_MODELVIEWER_SHADER_VARIANTS=0 / debug.dxr.mv.shadervariants 0 draws
+    // with the whole shader everywhere (A/B).
+    enum PbrKind : int { kPbrOpaque = 0, kPbrBlend = 1, kPbrEqual = 2 };
+    bool shaderVariants_ = true;
+    VkShaderModule pbrVs_ = VK_NULL_HANDLE;
+    VkShaderModule pbrFs_ = VK_NULL_HANDLE;
+    std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
+    // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
+    std::vector<uint32_t> materialFeatures_;
+    VkResult createPbrPipeline(int kind, int cull, bool mirror, uint32_t features, VkPipeline* out);
+    VkPipeline pbrVariant(int kind, int cull, bool mirror, uint32_t features);
+    uint32_t globalFeatures() const;
+    void destroyPbrVariants();
     // DXR_MODELVIEWER_CULL=0 (Android: debug.dxr.mv.cull 0) → every
     // primitive CULL_NONE, the pre-#99 render. =all additionally culls
     // transmissive single-sided materials; that exists to MEASURE whether the

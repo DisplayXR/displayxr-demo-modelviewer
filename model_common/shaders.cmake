@@ -52,4 +52,6 @@ set(MV_SHADER_INCLUDE_NAMES
     scene_lights.glsl
     # pbr.vert + depth_prepass.vert: the one gl_Position both must agree on.
     model_xform.glsl
+    # pbr.frag's specialization bits; also #included by model_renderer.h.
+    pbr_features.glsl
 )
