@@ -57,16 +57,16 @@ struct Box3 {
 
 inline void BoxAdd(Box3& b, const float p[3]) {
     for (int a = 0; a < 3; ++a) {
-        b.lo[a] = std::min(b.lo[a], p[a]);
-        b.hi[a] = std::max(b.hi[a], p[a]);
+        b.lo[a] = (std::min)(b.lo[a], p[a]);
+        b.hi[a] = (std::max)(b.hi[a], p[a]);
     }
 }
 
 inline void BoxUnion(Box3& b, const Box3& o) {
     if (!o.valid()) return;
     for (int a = 0; a < 3; ++a) {
-        b.lo[a] = std::min(b.lo[a], o.lo[a]);
-        b.hi[a] = std::max(b.hi[a], o.hi[a]);
+        b.lo[a] = (std::min)(b.lo[a], o.lo[a]);
+        b.hi[a] = (std::max)(b.hi[a], o.hi[a]);
     }
 }
 
@@ -104,8 +104,8 @@ inline Box3 BoxScaleRange(const Box3& b, float sMin, float sMax) {
     if (!b.valid()) return out;
     for (int a = 0; a < 3; ++a) {
         const float v[4] = {b.lo[a] * sMin, b.hi[a] * sMin, b.lo[a] * sMax, b.hi[a] * sMax};
-        out.lo[a] = std::min(std::min(v[0], v[1]), std::min(v[2], v[3]));
-        out.hi[a] = std::max(std::max(v[0], v[1]), std::max(v[2], v[3]));
+        out.lo[a] = (std::min)((std::min)(v[0], v[1]), (std::min)(v[2], v[3]));
+        out.hi[a] = (std::max)((std::max)(v[0], v[1]), (std::max)(v[2], v[3]));
     }
     return out;
 }
@@ -124,8 +124,8 @@ inline Box3 BoxMorphed(const Box3& base, const float* deltaLo, const float* delt
         if (w == 0.0f) continue;
         for (int a = 0; a < 3; ++a) {
             const float e0 = w * deltaLo[t * 3 + a], e1 = w * deltaHi[t * 3 + a];
-            out.lo[a] += std::min(e0, e1);
-            out.hi[a] += std::max(e0, e1);
+            out.lo[a] += (std::min)(e0, e1);
+            out.hi[a] += (std::max)(e0, e1);
         }
     }
     return out;
@@ -156,8 +156,8 @@ inline bool ProjectBox(const float clip[16], const Box3& b, uint32_t vpW, uint32
         if (!(cw > 1e-6f) || !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cw)) return false;
         const float px = (0.5f + 0.5f * cx / cw) * (float)vpW;
         const float py = (0.5f - 0.5f * cy / cw) * (float)vpH;
-        x0 = std::min(x0, px); x1 = std::max(x1, px);
-        y0 = std::min(y0, py); y1 = std::max(y1, py);
+        x0 = (std::min)(x0, px); x1 = (std::max)(x1, px);
+        y0 = (std::min)(y0, py); y1 = (std::max)(y1, py);
     }
     if (!std::isfinite(x0) || !std::isfinite(x1) || !std::isfinite(y0) || !std::isfinite(y1)) return false;
     out.x0 = x0; out.y0 = y0; out.x1 = x1; out.y1 = y1;
@@ -166,8 +166,8 @@ inline bool ProjectBox(const float clip[16], const Box3& b, uint32_t vpW, uint32
 
 inline void ExtentUnion(ScreenExtent& a, const ScreenExtent& b, bool& any) {
     if (!any) { a = b; any = true; return; }
-    a.x0 = std::min(a.x0, b.x0); a.y0 = std::min(a.y0, b.y0);
-    a.x1 = std::max(a.x1, b.x1); a.y1 = std::max(a.y1, b.y1);
+    a.x0 = (std::min)(a.x0, b.x0); a.y0 = (std::min)(a.y0, b.y0);
+    a.x1 = (std::max)(a.x1, b.x1); a.y1 = (std::max)(a.y1, b.y1);
 }
 
 // Half-open integer rectangle [x0, x1) x [y0, y1).
@@ -202,10 +202,10 @@ inline Rect DrawRect(const ScreenExtent& e, uint32_t vpW, uint32_t vpH, int32_t 
 // empty. Not yet a texel set; MipPlan turns it into one per level.
 inline ScreenExtent SampleExtent(const ScreenExtent& e, uint32_t vpW, uint32_t vpH, float marginPx) {
     ScreenExtent s;
-    s.x0 = std::min(std::max(e.x0 - marginPx, 0.0f), (float)vpW);
-    s.x1 = std::min(std::max(e.x1 + marginPx, 0.0f), (float)vpW);
-    s.y0 = std::min(std::max(e.y0 - marginPx, 0.0f), (float)vpH);
-    s.y1 = std::min(std::max(e.y1 + marginPx, 0.0f), (float)vpH);
+    s.x0 = (std::min)((std::max)(e.x0 - marginPx, 0.0f), (float)vpW);
+    s.x1 = (std::min)((std::max)(e.x1 + marginPx, 0.0f), (float)vpW);
+    s.y0 = (std::min)((std::max)(e.y0 - marginPx, 0.0f), (float)vpH);
+    s.y1 = (std::min)((std::max)(e.y1 + marginPx, 0.0f), (float)vpH);
     return s;
 }
 
@@ -237,18 +237,18 @@ inline void SampleTexels(float p0, float p1, uint32_t img, uint32_t sizeL, uint3
     const double s = (double)sizeL / (double)img;
     lo = ClampI(std::floor((double)p0 * s - 0.5) - 1.0, 0, (int32_t)writtenL);
     hi = ClampI(std::floor((double)p1 * s - 0.5) + 3.0, 0, (int32_t)writtenL);  // +1 bilinear, +1 margin, half-open
-    if (hi <= lo) { lo = std::min(lo, (int32_t)writtenL - 1); hi = lo + 1; }
+    if (hi <= lo) { lo = (std::min)(lo, (int32_t)writtenL - 1); hi = lo + 1; }
 }
 }  // namespace detail
 
 inline MipPlan PlanMips(uint32_t vpW, uint32_t vpH, uint32_t imgW, uint32_t imgH, uint32_t mipCount,
                         float maxLod, const ScreenExtent& sample0) {
     MipPlan p;
-    mipCount = std::max(1u, std::min(mipCount, kMaxMips));
+    mipCount = (std::max)(1u, (std::min)(mipCount, kMaxMips));
     const uint32_t maxLevel = mipCount - 1;
     // Highest level read: floor(maxLod) + 1 (trilinear's upper level), capped.
-    const float lodC = std::min(std::max(maxLod, 0.0f), (float)maxLevel);
-    const uint32_t top = std::min(maxLevel, (uint32_t)std::floor(lodC) + 1u);
+    const float lodC = (std::min)((std::max)(maxLod, 0.0f), (float)maxLevel);
+    const uint32_t top = (std::min)(maxLevel, (uint32_t)std::floor(lodC) + 1u);
     p.levels = top + 1;
 
     for (uint32_t i = 0; i < p.levels; ++i) {
@@ -262,17 +262,17 @@ inline MipPlan PlanMips(uint32_t vpW, uint32_t vpH, uint32_t imgW, uint32_t imgH
     // low edge also covers the smallest such clamp over every level read.
     float clampX = (float)vpW, clampY = (float)vpH;
     for (uint32_t i = 0; i < p.levels; ++i) {
-        const uint32_t sw = std::max(1u, imgW >> i), sh = std::max(1u, imgH >> i);
-        clampX = std::min(clampX, (float)(((double)p.writtenW[i] - 0.5) / sw * imgW));
-        clampY = std::min(clampY, (float)(((double)p.writtenH[i] - 0.5) / sh * imgH));
+        const uint32_t sw = (std::max)(1u, imgW >> i), sh = (std::max)(1u, imgH >> i);
+        clampX = (std::min)(clampX, (float)(((double)p.writtenW[i] - 0.5) / sw * imgW));
+        clampY = (std::min)(clampY, (float)(((double)p.writtenH[i] - 0.5) / sh * imgH));
     }
-    const float sx0 = std::min(sample0.x0, clampX), sy0 = std::min(sample0.y0, clampY);
-    const float sx1 = std::max(sample0.x1, sx0), sy1 = std::max(sample0.y1, sy0);
+    const float sx0 = (std::min)(sample0.x0, clampX), sy0 = (std::min)(sample0.y0, clampY);
+    const float sx1 = (std::max)(sample0.x1, sx0), sy1 = (std::max)(sample0.y1, sy0);
 
     // Top down: what level i must hold = what is sampled there, plus what the
     // blit into level i + 1 reads for the part of level i + 1 that must hold.
     for (int32_t i = (int32_t)top; i >= 0; --i) {
-        const uint32_t sw = std::max(1u, imgW >> i), sh = std::max(1u, imgH >> i);
+        const uint32_t sw = (std::max)(1u, imgW >> i), sh = (std::max)(1u, imgH >> i);
         Rect r;
         detail::SampleTexels(sx0, sx1, imgW, sw, p.writtenW[i], r.x0, r.x1);
         detail::SampleTexels(sy0, sy1, imgH, sh, p.writtenH[i], r.y0, r.y1);
@@ -290,8 +290,8 @@ inline MipPlan PlanMips(uint32_t vpW, uint32_t vpH, uint32_t imgW, uint32_t imgH
             else { dst.x0 = 0; dst.x1 = (int32_t)p.writtenW[i + 1]; src.x0 = 0; src.x1 = (int32_t)p.writtenW[i]; }
             if (evenY) { dst.y0 = up.y0; dst.y1 = up.y1; src.y0 = 2 * up.y0; src.y1 = 2 * up.y1; }
             else { dst.y0 = 0; dst.y1 = (int32_t)p.writtenH[i + 1]; src.y0 = 0; src.y1 = (int32_t)p.writtenH[i]; }
-            r.x0 = std::min(r.x0, src.x0); r.x1 = std::max(r.x1, src.x1);
-            r.y0 = std::min(r.y0, src.y0); r.y1 = std::max(r.y1, src.y1);
+            r.x0 = (std::min)(r.x0, src.x0); r.x1 = (std::max)(r.x1, src.x1);
+            r.y0 = (std::min)(r.y0, src.y0); r.y1 = (std::max)(r.y1, src.y1);
         }
         p.need[i] = r;
     }
