@@ -312,7 +312,8 @@ bool bring_up(Hud &hud)
 		return false;
 	}
 	if (!hud.browser.Init(hud.init.physical_device, hud.init.device, kFramesInFlight, hud.provider.get(),
-	                      hud.init.touch ? ModelBrowser::Look::Touch : ModelBrowser::Look::Desktop)) {
+	                      hud.init.touch ? ModelBrowser::Look::Touch : ModelBrowser::Look::Desktop, (float)hud.w,
+	                      (float)hud.h, hud.pxPerDp)) {
 		destroy(hud);
 		return false;
 	}
