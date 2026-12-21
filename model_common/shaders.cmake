@@ -34,6 +34,16 @@ set(MV_SHADER_NAMES
     grid_3d.frag
 )
 
+# Extra builds of a source above with one preprocessor define, as
+# "<output name>|<source name>|<define>". The output name only names the
+# generated header and its array (pbr_opaque.frag -> pbr_opaque.frag.h,
+# pbr_opaque_frag_data), exactly as for a listed shader.
+set(MV_SHADER_VARIANTS
+    # pbr.frag with no discard, no sample-mask write and early fragment tests,
+    # for opaque materials (ModelRenderer::pbrVariant, pbr.frag MV_PBR_OPAQUE).
+    "pbr_opaque.frag|pbr.frag|MV_PBR_OPAQUE"
+)
+
 # Headers pulled in via #include. Listed so a change to one retriggers the
 # compile of every shader that includes it — glslangValidator resolves them via
 # -I regardless, so omitting one here causes stale SPIR-V, not a build error.

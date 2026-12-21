@@ -159,6 +159,28 @@ foreach(GLSL_REL ${SHADER_SOURCES})
     )
     list(APPEND SHADER_HEADERS ${HEADER})
 endforeach()
+foreach(_v ${MV_SHADER_VARIANTS})
+    string(REPLACE "|" ";" _parts "${_v}")
+    list(GET _parts 0 GLSL_NAME)
+    list(GET _parts 1 _src)
+    list(GET _parts 2 _def)
+    string(MAKE_C_IDENTIFIER ${GLSL_NAME} IDENTIFIER)
+    set(HEADER "${CMAKE_CURRENT_BINARY_DIR}/${GLSL_NAME}.h")
+    set(GLSL_SRC "${SHADER_INCLUDE_DIR}/${_src}")
+    add_custom_command(
+        OUTPUT ${HEADER}
+        COMMAND ${GLSLANGVALIDATOR_COMMAND}
+            -V --target-env vulkan1.2
+            -I${SHADER_INCLUDE_DIR}
+            -D${_def}
+            ${GLSL_SRC}
+            --vn ${IDENTIFIER}_data
+            -o ${HEADER}
+        DEPENDS ${GLSL_SRC} ${SHADER_INCLUDES}
+        COMMENT "Compiling SPIR-V: ${GLSL_NAME} (${_src} -D${_def})"
+    )
+    list(APPEND SHADER_HEADERS ${HEADER})
+endforeach()
 
 # ── Rigged hand mesh (embedded) ───────────────────────────────────────────
 # The Ultraleap GenericHand (Apache-2.0, assets/hands/THIRD_PARTY.md),

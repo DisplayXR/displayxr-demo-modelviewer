@@ -780,6 +780,16 @@ private:
     // pixel changes. DXR_MODELVIEWER_TILESTORE=0 / debug.dxr.mv.tilestore 0
     // restores the always-STORE pass (A/B only).
     VkRenderPass renderPassFast_ = VK_NULL_HANDLE;
+    // The same discipline for a frame WITH the transmissive second pass, two
+    // more compatible twins. renderPassP1Fast_ (pass 1) still stores what pass
+    // 2 loads (the multisampled colour and the depth) and the scene-linear
+    // image the capture copies, but not the multisampled scene-linear twin
+    // (only resolved, never loaded) nor the colour resolve (pass 2's resolve
+    // rewrites every pixel of it). renderPassLoadFast_ (pass 2) stores only
+    // colorImage_, like renderPassFast_, and loads nothing into the
+    // multisampled scene-linear twin: after the capture nobody reads it.
+    VkRenderPass renderPassP1Fast_ = VK_NULL_HANDLE;
+    VkRenderPass renderPassLoadFast_ = VK_NULL_HANDLE;
     bool  fastStore_ = true;
     // Material slots without a texture are bound to white (the multiplicative
     // identity), so pbr.frag skips their taps (MatExt.uvRot[].y = bound flag).
@@ -981,6 +991,17 @@ private:
     bool shaderVariants_ = true;
     VkShaderModule pbrVs_ = VK_NULL_HANDLE;
     VkShaderModule pbrFs_ = VK_NULL_HANDLE;
+    // pbr.frag's opaque build (MV_PBR_OPAQUE: no discard, no sample-mask
+    // write, early fragment tests). Drawn for a variant whose features hold
+    // neither ALPHA_MASK nor ALPHA_BLEND while the foreground clip is off, the
+    // two cases where that build is exactly the whole one. The depth test then
+    // runs before the shader, so a fragment the pre-pass already hid is never
+    // shaded. DXR_MODELVIEWER_EARLY_Z=0 / debug.dxr.mv.earlyz 0 turns it off.
+    VkShaderModule pbrFsOpaque_ = VK_NULL_HANDLE;
+    bool earlyZ_ = true;
+    // pbrVariant()'s features argument may carry this bit (above MV_FEAT_ALL)
+    // to ask for the opaque build.
+    static constexpr uint32_t kPbrOpaqueBuild = 1u << 15;
     std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
     // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
     std::vector<uint32_t> materialFeatures_;

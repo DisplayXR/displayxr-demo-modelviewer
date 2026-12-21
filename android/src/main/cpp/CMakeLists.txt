@@ -114,6 +114,22 @@ foreach(S ${MV_SHADERS})
         COMMENT "Compiling SPIR-V: ${S}")
     list(APPEND SHADER_HEADERS ${HDR})
 endforeach()
+foreach(_v ${MV_SHADER_VARIANTS})              # see model_common/shaders.cmake
+    string(REPLACE "|" ";" _parts "${_v}")
+    list(GET _parts 0 S)
+    list(GET _parts 1 _src)
+    list(GET _parts 2 _def)
+    string(REPLACE "." "_" VN "${S}")
+    set(HDR "${CMAKE_CURRENT_BINARY_DIR}/${S}.h")
+    add_custom_command(
+        OUTPUT ${HDR}
+        COMMAND ${GLSLANGVALIDATOR_COMMAND}
+            -V --target-env vulkan1.2 -I${SHADER_DIR} -D${_def}
+            ${SHADER_DIR}/${_src} --vn ${VN}_data -o ${HDR}
+        DEPENDS ${SHADER_DIR}/${_src} ${MV_SHADER_INCLUDE_PATHS}
+        COMMENT "Compiling SPIR-V: ${S} (${_src} -D${_def})")
+    list(APPEND SHADER_HEADERS ${HDR})
+endforeach()
 
 # ── NativeActivity glue (ships with the NDK) ─────────────────────────────
 add_library(native_app_glue STATIC
