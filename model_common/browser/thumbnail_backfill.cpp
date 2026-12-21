@@ -335,6 +335,13 @@ ThumbnailBackfill::EnsureRenderer(ModelRenderer &main)
 	const auto t0 = std::chrono::steady_clock::now();
 	auto r = std::make_unique<ModelRenderer>();
 	r->setDefaultMsaa(main.defaultMsaa());
+	// Its pipelines come through the viewer's pipeline cache and its image-based lighting is
+	// copied from the viewer's renderer: compiled and baked again, they held the render
+	// thread for seconds on a tablet. `main` is the leg's global renderer, which outlives it.
+	r->setShareSource(&main);
+	// Its mode from the start (before init: no bake of its own), so the first bake is the
+	// viewer's environment and copies; MatchLook keeps it in step after.
+	if (main.lightingMode() != ModelRenderer::LightingMode::Scene) r->setLightingMode(main.lightingMode());
 	const uint32_t side = 2 * thumbs_->Shot().viewPx;  // RenderThumbnailPair's image: no target remake
 	if (!r->init(main.vkInstance(), main.physicalDevice(), main.device(), main.queue(), main.queueFamily(), side,
 	             side)) {
