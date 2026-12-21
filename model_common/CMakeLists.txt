@@ -366,11 +366,14 @@ if(MODELVIEWER_BUILD_TESTS)
         browser/thumbnail_cache.cpp
         browser/thumbnail_shot.cpp
         browser/thumbnail_backfill_pick.cpp
+        browser/thumbnail_slots.cpp
     )
     target_include_directories(thumbnail_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/browser
         ${CMAKE_CURRENT_SOURCE_DIR}/browser/from_mediaplayer)   # Log.h
-    target_link_libraries(thumbnail_tests PRIVATE tinygltf)     # stb_image_write.h
+    target_link_libraries(thumbnail_tests PRIVATE
+        tinygltf               # stb_image_write.h
+        displayxr::browser)    # ThumbnailFeeder / ThumbnailCache / the grid layout (thumbnail_slots)
     add_test(NAME thumbnail_tests COMMAND thumbnail_tests)
 
     # The look-around room the framing leaves inside the chrome's safe rect

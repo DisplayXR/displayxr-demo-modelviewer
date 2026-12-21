@@ -11,6 +11,7 @@
 #include "thumbnail_cache.h"
 #include "thumbnail_shot.h"
 #include "thumbnail_backfill_pick.h"
+#include "thumbnail_slots.h"
 
 #include "Log.h"
 
@@ -22,7 +23,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -440,6 +444,185 @@ static void TestBackfillPick(const fs::path &root)
 	CHECK(ClassifyBackfill(c, d, desk, none) == BackfillSkip::HasPicture);
 }
 
+// ── The Library's thumbnail slots (thumbnail_slots.h) ──────────────────────────────────
+
+// A provider that has a picture for every id it is asked for, at once (as one whose
+// pictures are on disk: the case that thrashed), except the ids in `none`.
+class InstantProvider : public dxr::browser::ContentProvider {
+public:
+	std::set<int64_t> none;
+	int made = 0;
+	void Refresh() override {}
+	bool TakeItems(std::vector<dxr::browser::Item> &) override { return false; }
+	void WantThumbnails(const std::vector<dxr::browser::ThumbnailRequest> &wanted) override
+	{
+		queue_.clear();
+		for (const auto &w : wanted) queue_.push_back(w.id);
+	}
+	bool TakeThumbnail(dxr::browser::Thumbnail &out) override
+	{
+		if (queue_.empty()) return false;
+		out = dxr::browser::Thumbnail();
+		out.id = queue_.front();
+		queue_.pop_front();
+		++made;
+		if (none.count(out.id) == 0) {
+			out.width = out.height = 2;
+			out.rgba.assign(16, 255);
+		}
+		return true;
+	}
+	void Open(int64_t) override {}
+
+private:
+	std::deque<int64_t> queue_;
+};
+
+// The browser's frame, in the order model_browser.cpp runs it: NextFrame, the pump (with or
+// without the slot rule), then every visible tile drawn (Use). Counts the uploads, and the
+// slots handed from a tile on screen to another tile on screen.
+struct SlotSim {
+	dxr::browser::ThumbnailFeeder feeder;
+	dxr::browser::ThumbnailCache second;
+	InstantProvider provider;
+	int slots = 16;
+	bool rule = true;
+	std::map<int, int64_t> owner;  // slot -> id uploaded into it
+	// stolenOnScreen: from a tile on screen; stolenFromWindow: from one of the tiles that hold
+	// slots this frame (the first `slots` on screen), which the rule forbids outright.
+	int uploads = 0, stolenOnScreen = 0, stolenFromWindow = 0, takenFromOffScreen = 0;
+	std::vector<int64_t> window;
+
+	explicit SlotSim(int n, bool withRule) : slots(n), rule(withRule)
+	{
+		feeder.Reset(n);
+		second.Reset(n);
+	}
+	void Frame(const std::vector<int64_t> &visible)
+	{
+		feeder.NextFrame();
+		second.NextFrame();
+		if (rule) {
+			mvbrowser::ThumbnailWindow(visible, [this](int64_t id) { return feeder.Missing(id); }, slots, window);
+			mvbrowser::HoldSlots(window, feeder, &second);
+		} else {
+			window = visible;  // the old pump: every visible tile, nothing held
+		}
+		const std::set<int64_t> onScreen(visible.begin(), visible.end());
+		const std::set<int64_t> held(window.begin(), window.end());
+		feeder.Pump(provider, window, 512, 4, [&](int slot, const dxr::browser::Thumbnail &t) {
+			++uploads;
+			auto it = owner.find(slot);
+			if (it != owner.end() && it->second != t.id) {
+				if (onScreen.count(it->second)) ++stolenOnScreen;
+				else ++takenFromOffScreen;
+				if (held.count(it->second)) ++stolenFromWindow;
+			}
+			owner[slot] = t.id;
+			return true;
+		});
+		int slot = -1;
+		for (int64_t id : visible) feeder.Use(id, slot);
+	}
+	bool Has(int64_t id) const { return feeder.Cache().Contains(id); }
+};
+
+static std::vector<int64_t> Ids(int64_t first, int64_t count)
+{
+	std::vector<int64_t> v;
+	for (int64_t i = 0; i < count; ++i) v.push_back(first + i);
+	return v;
+}
+
+static void TestSlotsNoThrash()
+{
+	// A landscape page: 21 tiles on screen (7 x 3), 16 slots, every picture on disk.
+	const std::vector<int64_t> page = Ids(100, 21);
+	SlotSim sim(16, true);
+	for (int f = 0; f < 10; ++f) sim.Frame(page);
+	CHECK(sim.uploads == 16);
+	const int uploadsSettled = sim.uploads, madeSettled = sim.provider.made;
+	const std::map<int, int64_t> settled = sim.owner;
+	for (int f = 0; f < 100; ++f) sim.Frame(page);
+	CHECK(sim.uploads == uploadsSettled);           // no slot handed out again in 100 frames
+	CHECK(sim.provider.made == madeSettled);        // ... and no picture decoded again
+	CHECK(sim.stolenOnScreen == 0 && sim.stolenFromWindow == 0);
+	CHECK(sim.owner == settled);
+	// The pictures are the first 16 tiles (top-left first); the last 5 keep the icon.
+	for (int i = 0; i < 21; ++i) CHECK(sim.Has(page[i]) == (i < 16));
+
+	// The old pump (no window, nothing held) on the same page: slots go round the tiles on
+	// screen. This is the fault the rule removes, and proves the check above can fail.
+	SlotSim old(16, false);
+	for (int f = 0; f < 110; ++f) old.Frame(page);
+	CHECK(old.stolenOnScreen > 100);
+}
+
+static void TestSlotsScroll()
+{
+	// Scrolled down by one row: tiles 0-6 leave, 21-27 come in.
+	SlotSim sim(16, true);
+	for (int f = 0; f < 10; ++f) sim.Frame(Ids(0, 21));
+	const std::map<int, int64_t> before = sim.owner;
+	const std::vector<int64_t> scrolled = Ids(7, 21);
+	for (int f = 0; f < 20; ++f) sim.Frame(scrolled);
+	CHECK(sim.stolenOnScreen == 0);
+	CHECK(sim.takenFromOffScreen == 7);  // the slots of the 7 tiles that left, and only those
+	for (const auto &kv : sim.owner) {
+		auto b = before.find(kv.first);
+		if (b != before.end() && b->second != kv.second) CHECK(b->second < 7);
+	}
+	// The new first 16 on screen (7-22) all have their picture; scrolling brings them in.
+	for (int i = 0; i < 21; ++i) CHECK(sim.Has(scrolled[i]) == (i < 16));
+	// And back up: the top row (0-6) gets the slots of the two tiles now off screen (21, 22)
+	// and, once each, of the five on screen past the first 16 (16-20): top-left first. Then
+	// nothing moves again.
+	for (int f = 0; f < 20; ++f) sim.Frame(Ids(0, 21));
+	CHECK(sim.stolenFromWindow == 0);
+	CHECK(sim.stolenOnScreen == 5);
+	for (int i = 0; i < 21; ++i) CHECK(sim.Has(i) == (i < 16));
+	const int uploads = sim.uploads;
+	for (int f = 0; f < 100; ++f) sim.Frame(Ids(0, 21));
+	CHECK(sim.uploads == uploads && sim.stolenOnScreen == 5);
+}
+
+static void TestSlotsMissing()
+{
+	// Tile 2 has no picture (plain icon for good): its place in the window goes to tile 16.
+	SlotSim sim(16, true);
+	sim.provider.none.insert(2);
+	for (int f = 0; f < 10; ++f) sim.Frame(Ids(0, 21));
+	CHECK(!sim.Has(2) && sim.feeder.Missing(2));
+	for (int i = 0; i < 17; ++i) CHECK(sim.Has(i) == (i != 2));
+	const int uploads = sim.uploads;
+	for (int f = 0; f < 50; ++f) sim.Frame(Ids(0, 21));
+	CHECK(sim.uploads == uploads && sim.stolenOnScreen == 0);
+
+	std::vector<int64_t> w;
+	mvbrowser::ThumbnailWindow({5, 6, 5, 7}, nullptr, 2, w);
+	CHECK((w == std::vector<int64_t>{5, 6}));
+	mvbrowser::ThumbnailWindow({5, 6}, nullptr, 0, w);
+	CHECK(w.empty());
+}
+
+static void TestSlotCount()
+{
+	CHECK(mvbrowser::MaxVisibleTiles(7, 1472.0f, 392.0f) == 35);  // 3.76 rows -> 4, + the cut one
+	CHECK(mvbrowser::MaxVisibleTiles(7, 1176.0f, 392.0f) == 28);  // exactly 3 rows -> 3 + 1
+	CHECK(mvbrowser::MaxVisibleTiles(0, 100.0f, 10.0f) == 0);
+	// A 2560 x 1600 tablet at 2 px/dp: 7 columns of 336 px landscape (35 tiles), 4 of
+	// 366 px portrait (28): 35 slots either way up.
+	const mvbrowser::TouchGrid g = mvbrowser::TouchGridLayout(2560.0f, 2.0f);
+	CHECK(g.columns == 7 && g.tile == 336.0f && g.gutter == 24.0f && g.margin == 32.0f && g.barH == 128.0f);
+	CHECK(mvbrowser::TouchMaxVisibleTiles(2560.0f, 1600.0f, 2.0f, 32.0f) == 35);
+	CHECK(mvbrowser::TouchMaxVisibleTiles(1600.0f, 2560.0f, 2.0f, 32.0f) == 28);
+	CHECK(mvbrowser::TouchThumbnailSlots(2560.0f, 1600.0f, 2.0f, 32.0f, 16, 48) == 35);
+	CHECK(mvbrowser::TouchThumbnailSlots(1600.0f, 2560.0f, 2.0f, 32.0f, 16, 48) == 35);
+	// The bounds: a small phone window gets the floor, a huge one the cap.
+	CHECK(mvbrowser::TouchThumbnailSlots(400.0f, 300.0f, 1.0f, 16.0f, 16, 48) == 16);
+	CHECK(mvbrowser::TouchThumbnailSlots(7680.0f, 4320.0f, 1.0f, 16.0f, 16, 48) == 48);
+}
+
 int main()
 {
 	const fs::path dir = fs::temp_directory_path() / ("mv_thumbnail_tests_" + std::to_string(std::rand()));
@@ -457,6 +640,10 @@ int main()
 	TestWriteLater(dir);
 	TestViews();
 	TestBackfillPick(dir);
+	TestSlotsNoThrash();
+	TestSlotsScroll();
+	TestSlotsMissing();
+	TestSlotCount();
 	fs::remove_all(dir);
 	if (g_failures != 0) {
 		std::printf("thumbnail_tests: %d FAILED\n", g_failures);
