@@ -381,6 +381,23 @@ refit_dt_s()
 	return (dt > 0.1f) ? 0.1f : dt;
 }
 
+//! Seconds since the previous frame, for what plays in real time: the model's
+//! animation and the chrome glide. Its own clock (refit_dt_s keeps one static),
+//! clamped so a resumed app does not jump a clip ahead. At a low frame rate
+//! the animation then keeps its speed and only shows fewer poses.
+inline float
+frame_dt_s()
+{
+	static int64_t prev_ns = 0;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const int64_t now_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+	if (prev_ns == 0) { prev_ns = now_ns; return 1.0f / 60.0f; }
+	const float dt = (float)(now_ns - prev_ns) * 1e-9f;
+	prev_ns = now_ns;
+	return (dt > 0.25f) ? 0.25f : dt;
+}
+
 //! Compile-time CAPACITY of every per-view array, not the live view count.
 //! Under PRIMARY_MULTIVIEW_DXR the runtime reports the device MAX across
 //! rendering modes (4 on sim_display), so a hard 2 is no longer a safe size.
@@ -477,9 +494,10 @@ constexpr float kAutoFitFill = 0.8f;
 constexpr float kFitDepthLimit = 4.0f;
 // Flip the splat vertically (some splats are trained Y-up vs Y-down).
 bool g_flip_y = false;  // glTF is Y-up already (the butterfly point cloud was upside-down)
-// Slow turntable spin about Y (radians/frame). 0 = static. Auto-spin runs until
-// the user first drags with one finger, then they control the orientation.
-float g_spin_speed = 0.01f;  // rad per turntable frame (android_main iteration)
+// Slow turntable spin about Y (radians per 1/60 s, so 0.6 rad/s). 0 = static.
+// Auto-spin runs until the user first drags with one finger, then they control
+// the orientation.
+float g_spin_speed = 0.01f;  // rad per 1/60 s of real time
 // True once the user turned the model: the turntable stops advancing and
 // g_spin_yaw holds where it was.
 std::atomic<bool> g_user_rotated{false};
@@ -2136,8 +2154,11 @@ render_frame()
 				std::lock_guard<std::mutex> lk(g_orbit_mutex);
 				tb = g_tb;
 			}
-			// Advance glTF animation (bind pose if the model has none). ~60 fps dt.
-			g_model.updateAnimation(1.0f / 60.0f);
+			// Advance glTF animation (bind pose if the model has none) by the time
+			// that passed, not by a fixed step: a clip plays at its own speed at
+			// any frame rate.
+			const float frame_dt = frame_dt_s();
+			g_model.updateAnimation(frame_dt);
 			// Pivot: a skinned model turns about its smoothed skeleton centroid
 			// (plus the robust offset), so it stays centred and at the screen
 			// plane while it animates, as on Windows. A static model has no
@@ -2157,7 +2178,7 @@ render_frame()
 				const uint32_t ow = g_win_px_w.load(std::memory_order_relaxed);
 				const uint32_t oh = g_win_px_h.load(std::memory_order_relaxed);
 				if (ow > 0 && oh > 0) {
-					const modelviewer::SafeArea &sa = g_safe_glide.Update(g_fit_safe, 1.0f / 60.0f);
+					const modelviewer::SafeArea &sa = g_safe_glide.Update(g_fit_safe, frame_dt);
 					float dx = 0.0f, dy = 0.0f;
 					modelviewer::SafeOffset(sa, rig_vh, (float)ow / (float)oh, dx, dy);
 					modelviewer::ApplySafeOffset(splat_model.m, dx, dy);
@@ -2312,9 +2333,9 @@ render_frame()
 	}
 
 	g_frame_count++;
-	// Frame PACING, not just the average: the auto-spin advances a fixed angle
-	// per frame, so a stuttering spin is by definition irregular frame delivery,
-	// and a 120-frame mean cannot see it. Keep every dt in the window and report
+	// Frame PACING, not just the average: a stuttering spin is irregular frame
+	// delivery (the spin and the clips advance by real time, so uneven frames
+	// show as uneven steps), and a 120-frame mean cannot see it. Keep every dt in the window and report
 	// the distribution -- max, p95, and how many frames ran long -- so a
 	// "stutters" report can be matched to numbers instead of argued about.
 	{
@@ -3110,12 +3131,13 @@ android_main(struct android_app *app)
 				} else if (!g_auto_rotate) {
 					// The dock's Auto-rotate is off: the turntable holds its angle.
 				} else {
-					// Turntable: 0.01 rad per frame as before, eased in (smoothstep
-					// over ~1.5 s) after a reset glide so it does not lurch off.
+					// Turntable: 0.01 rad per 1/60 s of real time (the same turn
+					// rate at any frame rate), eased in (smoothstep over ~1.5 s)
+					// after a reset glide so it does not lurch off.
 					g_spin_ramp += orbit_dt / 1.5f;
 					if (g_spin_ramp > 1.0f) g_spin_ramp = 1.0f;
 					const float e = g_spin_ramp * g_spin_ramp * (3.0f - 2.0f * g_spin_ramp);
-					g_spin_yaw.store(g_spin_yaw.load(std::memory_order_relaxed) + g_spin_speed * e,
+					g_spin_yaw.store(g_spin_yaw.load(std::memory_order_relaxed) + g_spin_speed * e * (orbit_dt * 60.0f),
 					                 std::memory_order_relaxed);
 				}
 			}
