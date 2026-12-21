@@ -300,11 +300,31 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   unchanged. `DXR_MODELVIEWER_PREPASS=0` / `debug.dxr.mv.prepass 0` turns it
   off (A/B). Not fixed by it: a sub-pixel triangle still shades a whole 2x2
   quad.
+- **pbr.frag variants (default on, every leg).** Each pbr draw binds a pipeline
+  specialised to its material (specialization constant 0, the `MV_FEAT_*` bits
+  in `shaders/pbr_features.glsl`, plus the frame's lighting mode and debug
+  probes), created on first use (`pbrVariant`). A bit may be cleared only
+  where the dynamic branch it removes is never taken or is an exact identity,
+  so the picture does not change; adding a material feature to pbr.frag means
+  adding its bit and setting it in `uploadMaterialExtensions`. A material with
+  neither MASK nor BLEND also takes pbr.frag's opaque build
+  (`pbr_opaque.frag.h`, the same source with `-DMV_PBR_OPAQUE`, listed in
+  `MV_SHADER_VARIANTS`): no discard, no sample-mask write and
+  `early_fragment_tests`, so the depth test runs before the shader. Put every
+  new discard / sample-mask write behind `MV_DISCARD` / `MV_WRITE_SAMPLE_MASK`,
+  or that build stops being exact. Why: the whole uber-shader's register
+  budget is set by its heaviest path, and a shader that can discard is
+  depth-tested after it on a tiled GPU even when the code is dead. A/B:
+  `debug.dxr.mv.shadervariants 0`, `debug.dxr.mv.earlyz 0`
+  (desktop: `DXR_MODELVIEWER_SHADER_VARIANTS` / `_EARLY_Z`).
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that
   stores only `colorImage_`; MSAA colour, depth and scene-linear are
-  `DONT_CARE`. `renderPass_` (all STORE) is used only when the transmissive
-  second pass LOADs them back. Pbr.frag skips `KHR_materials_*` taps for slots
+  `DONT_CARE`. A frame with the transmissive second pass uses two more twins:
+  `renderPassP1Fast_` stores only what pass 2 loads plus the scene-linear image
+  the capture copies, `renderPassLoadFast_` stores only `colorImage_`.
+  `renderPass_` / `renderPassLoad_` (all STORE) remain for
+  `debug.dxr.mv.tilestore 0`. Pbr.frag skips `KHR_materials_*` taps for slots
   bound to white (`MatExt.uvRot[].y` = bound flag). A/B switches:
   `debug.dxr.mv.tilestore 0`, `debug.dxr.mv.exttex 1`, `debug.dxr.mv.msaa <n>`
   (desktop: `DXR_MODELVIEWER_TILESTORE/_EXTTEX/_MSAA`). **Android fps is NOT

@@ -41,6 +41,25 @@ const bool F_SCENE_LIGHTS  = (kFeatures & MV_FEAT_SCENE_LIGHTS) != 0u;
 const bool F_STUDIO        = (kFeatures & MV_FEAT_STUDIO) != 0u;
 const bool F_DEBUG         = (kFeatures & MV_FEAT_DEBUG) != 0u;
 
+// The opaque build (pbr_opaque.frag.h: this file compiled with -DMV_PBR_OPAQUE,
+// see MV_SHADER_VARIANTS in ../shaders.cmake). ModelRenderer uses it only for a
+// pipeline whose features hold neither ALPHA_MASK nor ALPHA_BLEND, and only
+// while the foreground clip is off: then no discard can be reached and the
+// sample mask is always all ones, so removing both is exact. What it buys is
+// the depth test BEFORE the shader. A shader that can discard or that writes
+// gl_SampleMask is depth-tested after it on some tiled GPUs even when the code
+// is dead at run time, so every fragment the pre-pass already hid would still
+// be shaded. Keep every discard and sample-mask write behind MV_DISCARD /
+// MV_WRITE_SAMPLE_MASK, or the opaque build quietly loses its point.
+#ifdef MV_PBR_OPAQUE
+layout(early_fragment_tests) in;
+#define MV_DISCARD
+#define MV_WRITE_SAMPLE_MASK()
+#else
+#define MV_DISCARD discard
+#define MV_WRITE_SAMPLE_MASK() gl_SampleMask[0] = sampleMask
+#endif
+
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
@@ -596,7 +615,7 @@ vec3 srgbToLinear(vec3 c) {
 void main() {
     // Foreground-only clip (transparent mode): drop geometry behind the
     // display plane. 0 = disabled (opaque path unaffected).
-    if (ubo.lightDir.w > 0.0 && inViewZ > ubo.lightDir.w) discard;
+    if (ubo.lightDir.w > 0.0 && inViewZ > ubo.lightDir.w) { MV_DISCARD; }
 
     // Set FIRST because KHR_texture_transform lives in the material row and the
     // five core maps below are sampled before any extension factor is touched.
@@ -633,16 +652,16 @@ void main() {
             // window must keep at 1, so the mask is written directly instead.
             float cov = clamp((matAlpha - cutoff) / max(alphaWidth, 1e-4) + 0.5, 0.0, 1.0);
             int k = int(cov * float(samples) + 0.5);
-            if (k <= 0) discard;
+            if (k <= 0) { MV_DISCARD; }
             sampleMask = (k >= 32) ? -1 : int((1u << uint(k)) - 1u);
         } else if (matAlpha < cutoff) {
-            discard;
+            MV_DISCARD;
         }
         matAlpha = 1.0;
     } else if (F_ALPHA_BLEND && alphaMode == 2) {
         // Invisible fragments cost a blend and nothing else: drop them. Shell
         // fur is mostly this.
-        if (matAlpha < 1.0 / 510.0) discard;
+        if (matAlpha < 1.0 / 510.0) { MV_DISCARD; }
     } else {
         matAlpha = 1.0;
     }
@@ -736,7 +755,7 @@ void main() {
                         0.5 + 0.5 * dot(NgRaw, V),
                         1.0);
         outSceneLinear = outColor;
-        gl_SampleMask[0] = sampleMask;   // every exit writes it (pbr.frag's MASK path)
+        MV_WRITE_SAMPLE_MASK();   // every exit writes it (pbr.frag's MASK path)
         return;
     }
 
@@ -1494,5 +1513,5 @@ void main() {
     // an output written on some paths only is undefined on the others.
     // TRAP: written inside the MASK branch instead, the MoltenVK/Metal shader
     // compiler crashes (XPC_ERROR_CONNECTION_INTERRUPTED, pipeline -3).
-    gl_SampleMask[0] = sampleMask;
+    MV_WRITE_SAMPLE_MASK();
 }
