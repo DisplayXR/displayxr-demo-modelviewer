@@ -4,6 +4,7 @@
 
 #include "desktop_places.h"  // the Source::tag values
 #include "model_provider.h"
+#include "thumbnail_slots.h"
 
 #include "Log.h"
 #include "dxr_ui/icons.h"
@@ -29,11 +30,16 @@ using dxr::ui::Glyph;
 using dxr::ui::Px;
 using dxr::ui::TextStyle;
 
-constexpr int kSlots = 16;           // thumbnails kept in the atlas (touch)
-constexpr int kDeskSlots = 48;       // ... and on desktop, where more tiles fit
+// Thumbnails kept in the atlas. Each slot is a 512 px RGBA page cell (1 MiB), twice over
+// (the second views of the 3D grid). Touch: what the grid can show on the window in either
+// orientation (TouchThumbnailSlots), between kSlots and kMaxSlots (a 2560x1600 tablet: 35
+// slots, 70 MiB); desktop keeps kDeskSlots (96 MiB). Tiles past the slots keep the plain
+// icon steadily (thumbnail_slots.h).
+constexpr int kSlots = 16;
+constexpr int kMaxSlots = 48;
+constexpr int kDeskSlots = 48;
 constexpr uint32_t kTile = 512;      // the committed thumbnails' edge, px
 constexpr size_t kUploadsPerFrame = 4;
-constexpr float kMaxTileDp = 280.0f;  // a few big tiles read better than a row of small ones
 constexpr float kFade3D = 3.0f;       // dp / design px: the 3D tiles' border, faded to the page
 
 // The player's browser palette (MediaBrowser.cpp), opaque page.
@@ -150,11 +156,19 @@ void DrawAnimatedBadge(ImDrawList *dl, float ax, float ay, float d, float inset)
 
 bool
 ModelBrowser::Init(VkPhysicalDevice physicalDevice, VkDevice device, uint32_t framesInFlight,
-                   ModelProvider *provider, Look look)
+                   ModelProvider *provider, Look look, float hudW, float hudH, float pxPerDp)
 {
 	provider_ = provider;
 	look_ = look;
-	const int slots = look_ == Look::Desktop ? kDeskSlots : kSlots;
+	int slots = kDeskSlots;
+	if (look_ == Look::Touch) {
+		// Captions at least 16 dp (their padding alone): never fewer slots than tiles shown.
+		const float dp = pxPerDp > 0.0f ? pxPerDp : 1.0f;
+		slots = hudW > 0.0f && hudH > 0.0f ? TouchThumbnailSlots(hudW, hudH, dp, std::round(16.0f * dp), kSlots, kMaxSlots)
+		                                   : kSlots;
+	}
+	LOG_INFO("browser: %d thumbnail slots (%ux%u HUD), atlas %d MiB", slots, (unsigned)hudW, (unsigned)hudH,
+	         (int)((uint64_t)slots * 2 * kTile * kTile * 4 >> 20));
 	// Twice the slots: the second half holds the pairs' second views, for the 3D grid.
 	if (!atlas_.Initialize(physicalDevice, device, kTile, (uint32_t)slots * 2, framesInFlight)) {
 		LOG_ERROR("browser: thumbnail atlas init failed");
@@ -244,13 +258,17 @@ ModelBrowser::Build(float hudW, float hudH, double now)
 void
 ModelBrowser::PumpThumbnails(size_t uploads)
 {
+	// Only the first slots_ tiles on screen (top-left first, those with a picture to make)
+	// are asked for, and their slots are held before the feeder hands one out: a picture on
+	// screen never loses its slot to another tile on screen (thumbnail_slots.h).
+	visibleIds_.clear();
+	for (const dxr::browser::VisibleTile &t : tiles_) {
+		if (t.position < shown_.size()) visibleIds_.push_back(library_.Items()[shown_[t.position]].id);
+	}
+	ThumbnailWindow(visibleIds_, [this](int64_t id) { return feeder_.Missing(id); }, slots_, window_);
+	HoldSlots(window_, feeder_, &second_);
 	feeder_.Pump(
-	    *provider_, tiles_,
-	    [this](size_t position, int64_t &id) {
-		    if (position >= shown_.size()) return false;
-		    id = library_.Items()[shown_[position]].id;
-		    return true;
-	    },
+	    *provider_, window_,
 	    kTile, uploads,
 	    [this](int slot, const dxr::browser::Thumbnail &t) {
 		    if (!atlas_.Upload(slot, t.rgba.data(), t.width, t.height)) return false;  // next frame
@@ -270,9 +288,7 @@ ModelBrowser::PumpThumbnails(size_t uploads)
 void
 ModelBrowser::PumpSecondViews()
 {
-	for (const dxr::browser::VisibleTile &t : tiles_) {
-		if (t.position >= shown_.size()) continue;
-		const int64_t id = library_.Items()[shown_[t.position]].id;
+	for (const int64_t id : window_) {  // the tiles that may hold a slot (PumpThumbnails)
 		if (second_.Contains(id)) continue;
 		auto it = secondData_.find(id);
 		if (it == secondData_.end()) continue;
@@ -461,10 +477,10 @@ ModelBrowser::BuildTouch(float hudW, float hudH, double now)
 	};
 
 	// The grid: the player's column rule, then capped so five models make big tiles.
-	const float dp = Dp(1.0f);
-	const float widthDp = (hudW - 2.0f * margin) / dp;
-	const int columns = dxr::browser::GridColumns(widthDp);
-	const float tile = dxr::browser::GridView::TileWidth(hudW - 2.0f * margin, columns, gutter, std::round(Dp(kMaxTileDp)));
+	// TouchGridLayout (thumbnail_slots.h) also sizes the thumbnail atlas: one rule for both.
+	const TouchGrid touchGrid = TouchGridLayout(hudW, Dp(1.0f));
+	const int columns = touchGrid.columns;
+	const float tile = touchGrid.tile;
 	float captionH = 0.0f;
 	{
 		FontScope f(TextStyle::Row);

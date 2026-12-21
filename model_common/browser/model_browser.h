@@ -60,9 +60,11 @@ public:
 	// Toggle3D: the user flipped the "2D | 3D" switch (the HUD keeps the state).
 	enum class Action { None, Close, OtherFiles, Picked, AddFolder, RemoveFolder, Toggle3D };
 
-	// After ImGuiLayer::Init (the atlas registers its pages as ImGui textures).
+	// After ImGuiLayer::Init (the atlas registers its pages as ImGui textures). `hudW` x
+	// `hudH` (px) and `pxPerDp`: the window it opens on, which sizes the touch atlas to the
+	// tiles the grid can show in either orientation (thumbnail_slots.h).
 	bool Init(VkPhysicalDevice physicalDevice, VkDevice device, uint32_t framesInFlight,
-	          ModelProvider *provider, Look look);
+	          ModelProvider *provider, Look look, float hudW = 0.0f, float hudH = 0.0f, float pxPerDp = 0.0f);
 	void Shutdown();
 
 	// The browser is about to show: back to the top, and re-read the sources.
@@ -137,6 +139,7 @@ private:
 	size_t source_ = 0;          // index into library_.Sources()
 	std::vector<size_t> shown_;  // the source's items, in order (indices into the library)
 	std::vector<dxr::browser::VisibleTile> tiles_;
+	std::vector<int64_t> visibleIds_, window_;  // PumpThumbnails' scratch (thumbnail_slots.h)
 	bool wasDown_ = false;
 	Target pressed_ = Target::None;
 	bool havePressTile_ = false;  // desktop: the tile a press started on
