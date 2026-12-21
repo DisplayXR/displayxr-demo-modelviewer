@@ -359,6 +359,10 @@ bool ModelRenderer::init(VkInstance instance,
         if (!k.empty()) earlyZ_ = k[0] != '0';
         MV_LOG("ModelRenderer: opaque build of pbr.frag (early depth test) %s\n",
                earlyZ_ ? "on" : "OFF (earlyz=0)");
+        k = mvKnob("DXR_MODELVIEWER_TRANS_BOUNDS", "debug.dxr.mv.transbounds");
+        if (!k.empty()) transBounds_ = k[0] != '0';
+        MV_LOG("ModelRenderer: transmission bounds (pass 2 + scene copy limited to the glass) %s\n",
+               transBounds_ ? "on" : "OFF (transbounds=0)");
         // Backdrop (docs/backdrop.md): wall (default) or sky. No "off".
         k = mvKnob("DXR_MODELVIEWER_BACKDROP", "debug.dxr.mv.backdrop");
         if (k == "sky") backdropMode_ = BackdropMode::Sky;
@@ -632,6 +636,10 @@ bool ModelRenderer::createRenderTargets() {
             f[3].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         }
         if (vkCreateRenderPass(device_, &fci, nullptr, &renderPassP1Fast_) != VK_SUCCESS) return false;
+        // renderPassP1Bound_: renderPassP1Fast_ that also stores the colour
+        // resolve, for a pass 2 that covers only part of the view.
+        if (msaa) f[3].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (vkCreateRenderPass(device_, &fci, nullptr, &renderPassP1Bound_) != VK_SUCCESS) return false;
     }
 
     // The transmissive pass runs after the scene-colour capture, so it must LOAD
@@ -671,6 +679,9 @@ bool ModelRenderer::createRenderTargets() {
         VkRenderPassCreateInfo fci = rpci;
         fci.pAttachments = f;
         if (vkCreateRenderPass(device_, &fci, nullptr, &renderPassLoadFast_) != VK_SUCCESS) return false;
+        vkGetRenderAreaGranularity(device_, renderPassLoadFast_, &pass2Granularity_);
+        if (pass2Granularity_.width == 0) pass2Granularity_.width = 1;
+        if (pass2Granularity_.height == 0) pass2Granularity_.height = 1;
     }
 
     return ensureTargets(width_, height_);
@@ -797,7 +808,8 @@ bool ModelRenderer::createTransmissionTarget(uint32_t w, uint32_t h) {
 // went through both again — the washed-out glass. The source is now the
 // pre-tone-map attachment, so the sample and the surface it is composited into
 // are in the same space and the tail of pbr.frag runs exactly once.
-void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
+void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t h,
+                                      const transbounds::MipPlan* plan) {
     auto barrier = [&](uint32_t mip, uint32_t count, VkImageLayout oldL, VkImageLayout newL,
                        VkAccessFlags srcA, VkAccessFlags dstA,
                        VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
@@ -814,6 +826,11 @@ void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t 
     // undefined. That is fine because the shader scales its UVs into the same
     // sub-rect (ubo.viewport) — but it is exactly why sampling the full [0,1]
     // range returned uninitialized memory before that scaling existed.
+    // With a plan (transmission bounds) only plan->need[0] is copied and only
+    // levels [0, plan->levels) are filtered, each over its planned rects; the
+    // texels transmission can read hold exactly what the full chain holds
+    // (transmission_bounds.h), the rest stays undefined like the area outside
+    // the viewport always was.
     barrier(0, transmissionMips_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             0, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -822,11 +839,18 @@ void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t 
     cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.extent = {w, h, 1};
+    if (plan) {
+        const transbounds::Rect& r = plan->need[0];
+        cp.srcOffset = {r.x0, r.y0, 0};
+        cp.dstOffset = {r.x0, r.y0, 0};
+        cp.extent = {(uint32_t)(r.x1 - r.x0), (uint32_t)(r.y1 - r.y0), 1};
+    }
     vkCmdCopyImage(cmd, sceneLinearImage_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    transmissionImage_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
 
+    const uint32_t built = plan ? std::max(1u, std::min(plan->levels, transmissionMips_)) : transmissionMips_;
     int32_t mw = (int32_t)w, mh = (int32_t)h;
-    for (uint32_t i = 1; i < transmissionMips_; ++i) {
+    for (uint32_t i = 1; i < built; ++i) {
         barrier(i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -836,6 +860,14 @@ void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t 
         bl.srcOffsets[1] = {mw, mh, 1};
         bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
         bl.dstOffsets[1] = {nw, nh, 1};
+        if (plan) {
+            const transbounds::Rect& s = plan->blitSrc[i];
+            const transbounds::Rect& d = plan->blitDst[i];
+            bl.srcOffsets[0] = {s.x0, s.y0, 0};
+            bl.srcOffsets[1] = {s.x1, s.y1, 1};
+            bl.dstOffsets[0] = {d.x0, d.y0, 0};
+            bl.dstOffsets[1] = {d.x1, d.y1, 1};
+        }
         vkCmdBlitImage(cmd, transmissionImage_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        transmissionImage_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        1, &bl, VK_FILTER_LINEAR);
@@ -844,10 +876,194 @@ void ModelRenderer::captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t 
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         mw = nw; mh = nh;
     }
-    barrier(transmissionMips_ - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    // The last level built, plus (with a plan) the levels never built: those
+    // are never sampled, but the view covers them, so they need the layout.
+    barrier(built - 1, transmissionMips_ - built + 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+// Load time: the local boxes each transmissive / BLEND primitive's screen
+// bound is made from (transmission_bounds.h). Rigid: one box over the vertices
+// it draws. Skinned: one box per influencing joint. Morphed: plus, per target,
+// the box of that target's deltas over the same vertices.
+void ModelRenderer::buildTransBounds(const std::vector<ModelVertex>& verts,
+                                     const std::vector<uint32_t>& indices) {
+    tbPrims_.clear();
+    if (!hasTransmissive_) return;   // only a two-pass frame uses them
+    size_t nPrims = 0, nOk = 0, nGroups = 0;
+    std::unordered_map<int, size_t> groupOf;
+    for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+        const ModelPrimitive& p = primitives_[pi];
+        const uint8_t dc = drawClassOf(p);
+        if (dc != (uint8_t)modelalpha::DrawClass::Transmissive && dc != (uint8_t)modelalpha::DrawClass::Blend)
+            continue;
+        ++nPrims;
+        TbPrim t;
+        t.prim = (uint32_t)pi;
+        t.ok = true;
+        const bool hasMat = p.material >= 0 && p.material < (int)materials_.size();
+        // A BLEND material that also transmits samples the copy too.
+        t.samples = hasMat && materials_[(size_t)p.material].transmissionFactor > 0.0f;
+        const ModelMorph* mm = (p.morph >= 0 && p.morph < (int)morphs_.size()) ? &morphs_[(size_t)p.morph] : nullptr;
+        const uint32_t nt = mm ? mm->targetCount : 0;
+        const bool skinned = p.skin >= 0;
+        float sMin = 1e30f, sMax = -1e30f;
+        groupOf.clear();
+        auto groupFor = [&](int joint) -> TbGroup& {
+            auto it = groupOf.find(joint);
+            if (it != groupOf.end()) return t.groups[it->second];
+            groupOf[joint] = t.groups.size();
+            t.groups.emplace_back();
+            TbGroup& g = t.groups.back();
+            g.joint = joint;
+            g.dlo.assign((size_t)nt * 3, 0.0f);   // 0 in both: a vertex a target does
+            g.dhi.assign((size_t)nt * 3, 0.0f);   // not move is a zero delta
+            return g;
+        };
+        for (uint32_t k = 0; k < p.indexCount && t.ok; ++k) {
+            const size_t ii = (size_t)p.firstIndex + k;
+            if (ii >= indices.size() || indices[ii] >= verts.size()) { t.ok = false; break; }
+            const uint32_t vi = indices[ii];
+            const ModelVertex& v = verts[vi];
+            // blendMorphs moves vertices [firstVertex, firstVertex + vertexCount)
+            // by posDeltas[(t * mm.vertexCount + local) * 3].
+            const uint32_t lv = vi - p.firstVertex;
+            const bool morphed = mm && vi >= p.firstVertex && lv < p.vertexCount &&
+                                 ((size_t)(nt ? nt - 1 : 0) * mm->vertexCount + lv) * 3 + 2 < mm->posDeltas.size();
+            auto addTo = [&](TbGroup& g) {
+                transbounds::BoxAdd(g.base, v.pos);
+                if (!morphed) return;
+                for (uint32_t tt = 0; tt < nt; ++tt) {
+                    const float* d = &mm->posDeltas[((size_t)tt * mm->vertexCount + lv) * 3];
+                    for (int a = 0; a < 3; ++a) {
+                        g.dlo[tt * 3 + a] = std::min(g.dlo[tt * 3 + a], d[a]);
+                        g.dhi[tt * 3 + a] = std::max(g.dhi[tt * 3 + a], d[a]);
+                    }
+                }
+            };
+            if (!skinned) {
+                addTo(groupFor(-1));
+            } else {
+                float sum = 0.0f;
+                for (int c = 0; c < 4; ++c) {
+                    const float w = v.weights0[c];
+                    if (!(w >= 0.0f) || !std::isfinite(w)) { t.ok = false; break; }   // negative / NaN: no bound
+                    if (w > 0.0f) { sum += w; addTo(groupFor((int)v.joints0[c])); }
+                }
+                sMin = std::min(sMin, sum);
+                sMax = std::max(sMax, sum);
+            }
+        }
+        if (skinned && sMin <= sMax) {
+            // The sum the shader forms is in float; widen the range a little.
+            t.sMin = std::max(0.0f, sMin - 1e-5f);
+            t.sMax = sMax + 1e-5f;
+        }
+        for (const TbGroup& g : t.groups)
+            for (int a = 0; a < 3; ++a)
+                if (!std::isfinite(g.base.lo[a]) || !std::isfinite(g.base.hi[a])) t.ok = false;
+        if (t.ok) ++nOk;
+        nGroups += t.groups.size();
+        tbPrims_.push_back(std::move(t));
+    }
+    MV_LOG("ModelRenderer: transmission bounds: %zu primitive(s) in the second pass, %zu bounded, %zu local box(es)\n",
+           nPrims, nOk, nGroups);
+}
+
+// Per view: the render area of pass 2 and the region plan of the scene copy.
+// False = no bound; the caller then covers the whole view, as before.
+bool ModelRenderer::transmissionBounds(const float viewModel[16], const float proj[16], uint32_t vpW,
+                                       uint32_t vpH, transbounds::Rect& draw, transbounds::MipPlan& plan) {
+    using namespace transbounds;
+    if (tbPrims_.empty() || vpW == 0 || vpH == 0) return false;
+    // Must match what the shaders see: clip = proj * viewModel (= ubo.viewProj),
+    // world = ubo.scene * (push model | sum w J) * pos.
+    float clip[16];
+    mat4Mul(proj, viewModel, clip);
+    static const float kIdent[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const float* scene = turntableGeometry() ? sceneXf_ : kIdent;
+    const float sceneScale = std::sqrt(scene[0] * scene[0] + scene[1] * scene[1] + scene[2] * scene[2]);
+    const bool identityJoints = jointMatsCpu_.empty();   // the identity SSBO (bind pose)
+    if (!identityJoints && jointMatsCpu_.size() < (size_t)jointCount_ * 16) return false;
+
+    ScreenExtent drawExt, sampleExt;
+    bool anyDraw = false, anySample = false;
+    float maxRough = 0.0f;
+    std::vector<float> wbuf;
+    for (const TbPrim& t : tbPrims_) {
+        if (!t.ok) return false;
+        if (t.prim >= primitives_.size()) return false;
+        const ModelPrimitive& p = primitives_[t.prim];
+        if (t.groups.empty()) continue;   // draws nothing
+        // The morph weights the vertex buffer holds.
+        const float* w = nullptr;
+        uint32_t nw = 0;
+        if (p.morph >= 0 && p.morph < (int)morphs_.size() && morphs_[(size_t)p.morph].targetCount > 0) {
+            if (t.prim >= morphWUsed_.size() || morphWUsed_[t.prim].empty()) return false;
+            w = morphWUsed_[t.prim].data();
+            nw = std::min((uint32_t)morphWUsed_[t.prim].size(), morphs_[(size_t)p.morph].targetCount);
+        }
+        Box3 world;
+        if (p.skin < 0) {
+            float m[16];
+            mat4Mul(scene, p.modelMatrix, m);
+            for (const TbGroup& g : t.groups) {
+                const Box3 local = w ? BoxMorphed(g.base, g.dlo.data(), g.dhi.data(), w, nw) : g.base;
+                BoxUnion(world, BoxTransform(m, local));
+            }
+        } else {
+            Box3 skin;
+            for (const TbGroup& g : t.groups) {
+                const Box3 local = w ? BoxMorphed(g.base, g.dlo.data(), g.dhi.data(), w, nw) : g.base;
+                if (identityJoints) { BoxUnion(skin, local); continue; }
+                const size_t ji = (size_t)p.jointBase + (size_t)g.joint;
+                if (g.joint < 0 || ji >= jointCount_) return false;
+                BoxUnion(skin, BoxTransform(&jointMatsCpu_[ji * 16], local));
+            }
+            world = BoxTransform(scene, BoxScaleRange(skin, t.sMin, t.sMax));
+        }
+        if (!world.valid()) continue;
+        ScreenExtent e;
+        if (!ProjectBox(clip, world, vpW, vpH, e)) return false;
+        ExtentUnion(drawExt, e, anyDraw);
+        if (t.samples) {
+            // pbr.frag: exit = surface + unit dir * volumeThickness * max model
+            // column length (identity push model when skinned) * scene scale.
+            const ModelMaterial& m = materials_[(size_t)p.material];
+            float colMax = 1.0f;
+            if (p.skin < 0) {
+                const float* M = p.modelMatrix;
+                colMax = std::max({std::sqrt(M[0] * M[0] + M[1] * M[1] + M[2] * M[2]),
+                                   std::sqrt(M[4] * M[4] + M[5] * M[5] + M[6] * M[6]),
+                                   std::sqrt(M[8] * M[8] + M[9] * M[9] + M[10] * M[10])});
+            }
+            Box3 reach = world;
+            if (!transmissionProbe_) BoxExpand(reach, std::fabs(m.volumeThickness) * colMax * sceneScale * 1.001f);
+            ScreenExtent se;
+            if (!ProjectBox(clip, reach, vpW, vpH, se)) return false;
+            ExtentUnion(sampleExt, se, anySample);
+            // pbr.frag: roughness = clamp(texture.g * factor, 0.04, 1), lod =
+            // (levels - 1) * roughness; the texture is UNORM (<= 1).
+            maxRough = std::max(maxRough, std::min(std::max(m.roughness, 0.04f), 1.0f));
+        }
+    }
+    if (!anyDraw) { draw = Rect{}; }
+    else {
+        draw = DrawRect(drawExt, vpW, vpH, 2);
+        // Outward to the render-area granularity (cheaper, never smaller).
+        const int32_t gw = (int32_t)pass2Granularity_.width, gh = (int32_t)pass2Granularity_.height;
+        if (!draw.empty() && (gw > 1 || gh > 1)) {
+            draw.x0 = (draw.x0 / gw) * gw; draw.y0 = (draw.y0 / gh) * gh;
+            draw.x1 = std::min((int32_t)vpW, ((draw.x1 + gw - 1) / gw) * gw);
+            draw.y1 = std::min((int32_t)vpH, ((draw.y1 + gh - 1) / gh) * gh);
+        }
+    }
+    if (!anySample) sampleExt = anyDraw ? drawExt : ScreenExtent{};
+    const float maxLod = transmissionProbe_ ? 0.0f : (float)(transmissionMips_ - 1) * maxRough + 1e-3f;
+    plan = PlanMips(vpW, vpH, width_, height_, transmissionMips_, maxLod, SampleExtent(sampleExt, vpW, vpH, 2.0f));
+    return true;
 }
 
 // One pbr.vert + pbr.frag pipeline. kind: kPbrOpaque (depth LESS + write),
@@ -2474,6 +2690,11 @@ void ModelRenderer::prepareCpu(ModelData& md) {
     skins_ = std::move(md.skins);
     jointCount_ = md.totalJoints > 0 ? md.totalJoints : 1;
 
+    // Per transmissive / BLEND primitive: the local boxes its screen bound is
+    // made from each frame (transmission_bounds.h). Needs primitives_,
+    // materials_, morphs_ and the still-intact CPU verts + indices.
+    buildTransBounds(md.vertices, md.indices);
+
     std::memcpy(bboxMin_, md.bboxMin, sizeof(bboxMin_));
     std::memcpy(bboxMax_, md.bboxMax, sizeof(bboxMax_));
     hasBBox_ = md.hasBBox;
@@ -2764,6 +2985,8 @@ bool ModelRenderer::commitAdopt() {
     primCentre_ = std::move(c.primCentre_);
     blendPrims_ = std::move(c.blendPrims_);
     blendOrder_ = std::move(c.blendOrder_);
+    tbPrims_ = std::move(c.tbPrims_);
+    morphWUsed_.clear();   // blendMorphs records them once the new buffer is blended
     nodes_ = std::move(c.nodes_);
     animations_ = std::move(c.animations_);
     rootNodes_ = std::move(c.rootNodes_);
@@ -4056,11 +4279,17 @@ void ModelRenderer::blendMorphs(bool trackAnchor) {
     ModelVertex* dst = static_cast<ModelVertex*>(mapped);
     glm::dvec3 sum(0.0);   // morphed-vertex world centroid for the rig bind
     uint64_t   cnt = 0;
-    for (const ModelPrimitive& p : primitives_) {
+    morphWUsed_.resize(primitives_.size());
+    for (size_t pi = 0; pi < primitives_.size(); ++pi) {
+        const ModelPrimitive& p = primitives_[pi];
         if (p.morph < 0 || p.morph >= (int)morphs_.size()) continue;
         const ModelMorph& mm = morphs_[p.morph];
         const std::vector<float>* w = (p.node >= 0 && p.node < (int)nodes_.size())
             ? &nodes_[p.node].weights : nullptr;
+        // What this blend writes, for the transmission bounds (no weights =
+        // the base shape, recorded as all-zero).
+        if (w) morphWUsed_[pi] = *w;
+        else morphWUsed_[pi].assign(mm.targetCount, 0.0f);
         // World transform of the owning node (nodeWorld_ is fresh from the walk
         // when trackAnchor; identity otherwise / at finalize).
         const glm::mat4 nodeW = (trackAnchor && p.node >= 0 && p.node < (int)nodes_.size())
@@ -5031,8 +5260,31 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     clears[2].depthStencil = {1.0f, 0};
 
     const bool twoPass = hasTransmissive_ && !transparentBg;
+    // Transmission bounds (transmission_bounds.h): pass 2 and the scene copy
+    // cover only the part of the view the transmissive / BLEND primitives can
+    // touch. The hand overlay draws in pass 2 and has no bound here, so it
+    // keeps the whole view.
+    transbounds::Rect tbDraw;
+    transbounds::MipPlan tbPlan;
+    const bool overlayInPass = overlayDraw_ && overlayEnabled_ && !facingProbe_;
+    const bool tbUse = twoPass && transBounds_ && !overlayInPass &&
+                       transmissionBounds(viewModel, projMatrix, viewportWidth, viewportHeight, tbDraw, tbPlan);
+    if (twoPass && transBounds_) {
+        const double full = (double)viewportWidth * viewportHeight;
+        tbStatDraw_ += tbUse ? (double)tbDraw.area() / full : 1.0;
+        tbStatCopy_ += tbUse ? (tbDraw.empty() ? 0.0 : (double)tbPlan.need[0].area() / full) : 1.0;
+        if (!tbUse) ++tbStatFull_;
+        if (++tbStatFrames_ == 600) {
+            MV_LOG("ModelRenderer: transmission bounds over %u views: pass 2 covers %.1f%% of the view, scene copy "
+                   "%.1f%% (levels built %u of %u), whole view %u time(s)\n",
+                   tbStatFrames_, 100.0 * tbStatDraw_ / tbStatFrames_, 100.0 * tbStatCopy_ / tbStatFrames_,
+                   tbUse ? tbPlan.levels : transmissionMips_, transmissionMips_, tbStatFull_);
+            tbStatFrames_ = 0; tbStatDraw_ = tbStatCopy_ = 0.0; tbStatFull_ = 0;
+        }
+    }
     VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rpbi.renderPass = !fastStore_ ? renderPass_ : twoPass ? renderPassP1Fast_ : renderPassFast_;
+    rpbi.renderPass = !fastStore_ ? renderPass_
+                    : twoPass ? (tbUse ? renderPassP1Bound_ : renderPassP1Fast_) : renderPassFast_;
     rpbi.framebuffer = framebuffer_;
     rpbi.renderArea.offset = {0, 0};
     rpbi.renderArea.extent = {viewportWidth, viewportHeight};
@@ -5226,11 +5478,17 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         for (const auto& p : primitives_) if (!transmits(p) && !blends(p)) drawPrimitive(p);
     }
 
-    if (twoPass) {
+    bool passOpen = true;
+    if (twoPass && tbUse && tbDraw.empty()) {
+        // No transmissive or BLEND pixel on screen in this view: pass 1 is the
+        // final image (renderPassP1Bound_ stored the colour resolve).
+        vkCmdEndRenderPass(cmd);
+        passOpen = false;
+    } else if (twoPass) {
         vkCmdEndRenderPass(cmd);
         // sceneLinearImage_ is in TRANSFER_SRC_OPTIMAL here (pass-1
         // finalLayout), which is exactly what the copy wants.
-        captureSceneColor(cmd, viewportWidth, viewportHeight);
+        captureSceneColor(cmd, viewportWidth, viewportHeight, tbUse ? &tbPlan : nullptr);
 
         // Both colour attachments back to COLOR_ATTACHMENT_OPTIMAL for pass 2 —
         // renderPassLoad_ declares that as the initialLayout of each, and the
@@ -5257,9 +5515,17 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         rp2.framebuffer = framebuffer_;
         rp2.renderArea.offset = {0, 0};
         rp2.renderArea.extent = {viewportWidth, viewportHeight};
+        VkRect2D scissor2 = scissor;
+        if (tbUse) {
+            // Outside this area the attachments keep what pass 1 stored, and
+            // every draw below lies inside it (the scissor makes that a rule).
+            rp2.renderArea.offset = {tbDraw.x0, tbDraw.y0};
+            rp2.renderArea.extent = {(uint32_t)(tbDraw.x1 - tbDraw.x0), (uint32_t)(tbDraw.y1 - tbDraw.y0)};
+            scissor2 = rp2.renderArea;
+        }
         vkCmdBeginRenderPass(cmd, &rp2, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdSetViewport(cmd, 0, 1, &vpRect);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        vkCmdSetScissor(cmd, 0, 1, &scissor2);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &viewSet, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 2, 1, &iblSet_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 3, 1, &jointSet_, 0, nullptr);
@@ -5278,9 +5544,9 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Overlay (translucent hand mesh): last draw of the pass, after every
     // model primitive. Skipped under the facing probe, which measures the
     // model's own pixels.
-    if (overlayDraw_ && overlayEnabled_ && !facingProbe_) overlayDraw_(cmd, viewMatrix, projMatrix, !swapchainIsSrgb_);
+    if (passOpen && overlayInPass) overlayDraw_(cmd, viewMatrix, projMatrix, !swapchainIsSrgb_);
 
-    vkCmdEndRenderPass(cmd);
+    if (passOpen) vkCmdEndRenderPass(cmd);
     // colorImage_ is now in TRANSFER_SRC_OPTIMAL (render-pass finalLayout).
 
     // Facing probe (#98): copy the WHOLE first tile back, on the throttled
@@ -5962,6 +6228,8 @@ void ModelRenderer::cleanupModel() {
     morphCentroidValid_ = false;
     materials_.clear();
     primitives_.clear();
+    tbPrims_.clear();
+    morphWUsed_.clear();
     nodes_.clear();
     animations_.clear();
     rootNodes_.clear();
@@ -6041,6 +6309,7 @@ void ModelRenderer::cleanup() {
     if (renderPassLoad_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassLoad_, nullptr); renderPassLoad_ = VK_NULL_HANDLE; }
     if (renderPassFast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassFast_, nullptr); renderPassFast_ = VK_NULL_HANDLE; }
     if (renderPassP1Fast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassP1Fast_, nullptr); renderPassP1Fast_ = VK_NULL_HANDLE; }
+    if (renderPassP1Bound_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassP1Bound_, nullptr); renderPassP1Bound_ = VK_NULL_HANDLE; }
     if (renderPassLoadFast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassLoadFast_, nullptr); renderPassLoadFast_ = VK_NULL_HANDLE; }
     if (transmissionImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, transmissionImage_);
     if (transmissionSampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, transmissionSampler_, nullptr); transmissionSampler_ = VK_NULL_HANDLE; }

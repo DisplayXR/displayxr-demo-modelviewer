@@ -317,6 +317,29 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   depth-tested after it on a tiled GPU even when the code is dead. A/B:
   `debug.dxr.mv.shadervariants 0`, `debug.dxr.mv.earlyz 0`
   (desktop: `DXR_MODELVIEWER_SHADER_VARIANTS` / `_EARLY_Z`).
+- **Transmission bounds (default on, every leg).** A frame with a
+  transmissive primitive copies + mips the opaque scene colour and runs a
+  second render pass that reloads colour and depth. Per view, `renderEye`
+  bounds the transmissive and BLEND primitives on screen
+  (`model_common/transmission_bounds.h`, pure, `tests/transmission_bounds_tests.cpp`)
+  and gives pass 2 that render area + scissor (pass 1 then also stores the
+  colour resolve, `renderPassP1Bound_`), and `captureSceneColor` copies and
+  filters only the texels transmission can read: the bound grown by the
+  refraction reach (thickness factor x model scale), up to the mip level the
+  largest roughness factor reaches. Exact, not approximate: a 2:1 blit of an
+  even-sized level reads texels 2x and 2x+1 only, so a sub-rect blit equals the
+  full one there (odd-sized levels are blitted whole); the test models the
+  copy, the blits and `sampleSceneColor` on the CPU and compares bit for bit.
+  Geometry bounds: rigid = local box (+ signed morph delta boxes at the weights
+  `blendMorphs` last wrote) through the model matrix; skinned = one box per
+  influencing joint through that joint's matrix (a linear-blend vertex is a
+  convex combination of them; weight sums off 1 are covered). Whole view when a
+  bound is unknown (a box reaching the eye plane, negative skin weights, the
+  hand overlay, which draws in pass 2). If you change the refraction, the mip
+  choice or the uv clamp in `pbr.frag`, change `transmissionBounds()` and
+  `PlanMips` with it. `DXR_MODELVIEWER_TRANS_BOUNDS=0` /
+  `debug.dxr.mv.transbounds 0` turns it off (A/B); the log reports the
+  covered share every 600 views.
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that
   stores only `colorImage_`; MSAA colour, depth and scene-linear are

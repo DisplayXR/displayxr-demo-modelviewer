@@ -204,6 +204,7 @@ add_library(model_renderer STATIC
     model_raycast.cpp          # CPU ray cast (per-cluster BVH) for the depth-aware cursor
     model_alpha.h
     model_alpha.cpp            # glTF alphaMode: pass classification + BLEND sort (pure; tests/model_alpha_tests.cpp)
+    transmission_bounds.h      # screen bounds of the transmissive pass (pure; tests/transmission_bounds_tests.cpp)
     model_loader.h
     model_loader_backends.h
     model_loader.cpp           # format dispatcher + path helpers
@@ -388,6 +389,16 @@ if(MODELVIEWER_BUILD_TESTS)
     )
     target_include_directories(model_alpha_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME model_alpha_tests COMMAND model_alpha_tests)
+
+    # Transmission bounds: conservative boxes (rigid, morphed, skinned,
+    # refracted) and screen rects, and a CPU model of the scene copy showing the
+    # region-limited mip chain samples bit-identically to the full one.
+    # Header-only, pure C++.
+    add_executable(transmission_bounds_tests
+        tests/transmission_bounds_tests.cpp
+    )
+    target_include_directories(transmission_bounds_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME transmission_bounds_tests COMMAND transmission_bounds_tests)
 
     # The skinned ghost hand: bone-name -> XR joint map, bone frames, and the
     # blend, run against the embedded asset itself. Pure C++ + tinygltf (its

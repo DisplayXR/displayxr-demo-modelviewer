@@ -30,6 +30,7 @@
 #include "model_loader.h"
 #include "model_raycast.h"
 #include "robust_frame.h"  // displayxr-common v2.35.0+: dxr::RobustFrameSampler (#92)
+#include "transmission_bounds.h"
 // MV_TEX_SLOTS / MV_MAT_VEC4S. A GLSL file, included here on purpose: it holds
 // nothing but #defines, and shaders/pbr.frag includes the same bytes. The
 // material SSBO's stride is a function of both numbers, so they cannot be
@@ -790,6 +791,12 @@ private:
     // multisampled scene-linear twin: after the capture nobody reads it.
     VkRenderPass renderPassP1Fast_ = VK_NULL_HANDLE;
     VkRenderPass renderPassLoadFast_ = VK_NULL_HANDLE;
+    // Pass 1 of a two-pass frame whose pass 2 covers only part of the view
+    // (transmission bounds, below): renderPassP1Fast_ plus the colour resolve,
+    // because outside pass 2's render area nothing rewrites colorImage_. The
+    // same as renderPassP1Fast_ without MSAA.
+    VkRenderPass renderPassP1Bound_ = VK_NULL_HANDLE;
+    VkExtent2D   pass2Granularity_ = {1, 1};
     bool  fastStore_ = true;
     // Material slots without a texture are bound to white (the multiplicative
     // identity), so pbr.frag skips their taps (MatExt.uvRot[].y = bound flag).
@@ -931,7 +938,44 @@ private:
     static constexpr uint32_t kFacingProbeEvery = 120;
     void readFacingProbe();                // after renderEye's queue idle
     bool createTransmissionTarget(uint32_t w, uint32_t h);
-    void captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t h);
+    // plan = nullptr copies and filters the whole view; otherwise only the
+    // regions of transbounds::PlanMips (identical values there).
+    void captureSceneColor(VkCommandBuffer cmd, uint32_t w, uint32_t h,
+                           const transbounds::MipPlan* plan = nullptr);
+
+    // ── Transmission bounds (transmission_bounds.h) ───────────────────────
+    // A frame with a transmissive primitive copies + mips the opaque colour
+    // and runs a second render pass that reloads the colour and depth
+    // attachments. Both used to cover the whole view, so a single small
+    // transmissive part (an eye) cost as much as a full-screen glass. Per view,
+    // renderEye now bounds the transmissive and BLEND primitives on screen and
+    // gives pass 2 that render area + scissor, and copies + filters only the
+    // texels transmission can read (refraction reach and roughness mip
+    // included). Exact: inside the regions every value is the full path's.
+    // Falls back to the whole view when a bound is unknown (a box reaching the
+    // eye plane, a skinned primitive with negative weights or no CPU joint
+    // matrices, the hand overlay, which draws in pass 2).
+    // DXR_MODELVIEWER_TRANS_BOUNDS=0 / debug.dxr.mv.transbounds 0 = whole view.
+    struct TbGroup {
+        int joint = -1;                    // skin-local joint index; -1 = rigid
+        transbounds::Box3 base;            // local box of the vertices it moves
+        std::vector<float> dlo, dhi;       // per morph target: delta box (3 each)
+    };
+    struct TbPrim {
+        uint32_t prim = 0;
+        bool ok = false;                   // false: no bound (whole view)
+        bool samples = false;              // reads the scene copy (transmits)
+        float sMin = 1.0f, sMax = 1.0f;    // range of the skin weights' sum
+        std::vector<TbGroup> groups;
+    };
+    bool transBounds_ = true;
+    std::vector<TbPrim> tbPrims_;
+    uint32_t tbStatFrames_ = 0;            // throttles the coverage log
+    double   tbStatDraw_ = 0.0, tbStatCopy_ = 0.0;
+    uint32_t tbStatFull_ = 0;
+    void buildTransBounds(const std::vector<ModelVertex>& verts, const std::vector<uint32_t>& indices);
+    bool transmissionBounds(const float viewModel[16], const float proj[16], uint32_t vpW, uint32_t vpH,
+                            transbounds::Rect& draw, transbounds::MipPlan& plan);
     void writeIblSet();                    // (re)write set 2, incl. the transmission image
 
     // ── Pipeline ──────────────────────────────────────────────────────────
@@ -1260,6 +1304,10 @@ private:
     // matrices (jointMatsCpu_, empty = the identity bind pose).
     ModelRaycaster     raycaster_;
     std::vector<float> jointMatsCpu_;
+    // Per primitive: the morph weights blendMorphs last wrote into the vertex
+    // buffer (what the GPU draws; nodes_ weights can run ahead of it after a
+    // clip switch). Empty = not blended yet. Read by the transmission bounds.
+    std::vector<std::vector<float>> morphWUsed_;
 };
 
 // A model read and prepared off the render thread (ModelRenderer::prepareModel), waiting
