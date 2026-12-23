@@ -23,7 +23,7 @@
 # - DXR_DP_SIM_DISPLAY_NOMINAL_Z_M=1.2: the viewer twice as far from the panel as sim_display's
 #   default 0.6 m, which halves the disparity for the same framing;
 # - DXR_MODELVIEWER_SHIFT_ANGLE=0.05: 5 % of the model's depth in front of the glass instead of
-#   a third (model_orbit.h, ScreenPlaneShiftForTurn). A row's last field overrides it: Ollo
+#   a third (model_orbit.h, ScreenPlaneShiftForTurn). A row's last field overrides it: Dexi
 #   keeps the viewer's third.
 # Measured on the committed set (2nd to 98th percentile per model): disparity between
 # -1.7 % and +2.2 % of the thumbnail's width (make_thumbs.py --measure: + = behind). The
@@ -56,7 +56,7 @@ monster_hunter_jagernaut|monster_hunter_jagernaut.glb|-20,-15,0.6|0:1.0
 sneaker|sneaker.glb|0,0,0.75|-
 jetpack_cat|jetpack_cat.glb|30,-10,0.8|0:1.0
 sea_turtle|sea_turtle.glb|20,-25,0.7|0:1.0
-Ollo|Ollo.glb|20,-8,0.95|1:1.0|0.3333
+Dexi|Dexi.glb|20,-8,0.95|1:1.0|0.3333
 "
 
 TMP="$(mktemp -d)"

@@ -101,7 +101,7 @@ if [ -f "$ARTIFACT_DIR/assets/sample.glb" ]; then
     cp "$ARTIFACT_DIR/assets/sample.glb" "$APP_BUNDLE/Contents/Resources/"
 fi
 # The in-app browser's other samples and their thumbnails (Resources/thumbs/).
-for m in CesiumMan Ollo; do
+for m in CesiumMan Dexi; do
     if [ -f "$ARTIFACT_DIR/assets/$m.glb" ]; then cp "$ARTIFACT_DIR/assets/$m.glb" "$APP_BUNDLE/Contents/Resources/"; fi
 done
 # The samples fetched at build time (assets/remote_samples.json), staged by build_macos.sh.
