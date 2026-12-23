@@ -76,6 +76,7 @@
 #include "hand_gestures.h"      // pinch gestures -> rig deltas (pure math, unit-tested)
 #include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
+#include "model_auto_animation.h"  // modelviewer::AutoAnimation: the clip picker (Auto, or one looping clip)
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "launch_args.h"        // dxr::ParseLaunchArgs — the shared launch contract (--transparent, path, --vh)
@@ -158,7 +159,7 @@ struct AppInputState {
     bool animateToggleRequested = false;     // set by UI button
 
     // glTF clip playback (Phase 4): one-shot, set by 'N' / 'K', cleared by the
-    // render loop after it drives ModelRenderer::cycleAnimation()/togglePaused().
+    // render loop after it drives AutoAnimation::cycle() / ModelRenderer::togglePaused().
     bool cycleClipRequested = false;         // 'N' → next animation clip
     bool playPauseRequested = false;         // 'K' → toggle play/pause
 
@@ -297,6 +298,7 @@ static NSPoint g_rmbFrameStart = {};
 
 // Model-viewer state
 static ModelRenderer g_modelRenderer;
+static modelviewer::AutoAnimation g_autoAnimation;   // the clip picker's state (render thread, like the renderer)
 
 // Hand tracking (XR_EXT_hand_tracking): joints -> pinch gestures -> rig
 // deltas, plus a translucent hand mesh drawn through the renderer's overlay
@@ -1632,14 +1634,16 @@ static void UpdateMcpAnimationTools() {
         XrMCPToolInfoDXR playTool = {XR_TYPE_MCP_TOOL_INFO_DXR};
         playTool.name = "play_animation";
         playTool.description =
-            "Play an animation clip, selected by 'index' or 'name' (see "
-            "list_animations). Omit both to resume the active clip. Selecting a "
-            "different clip restarts it from t=0. Returns the now-playing clip; "
+            "Loop an animation clip, selected by 'index' or 'name' (see "
+            "list_animations), or set 'auto' to play the clips in random order "
+            "(two or more clips; how such a model opens). Omit all to resume. "
+            "A different clip starts from t=0. Returns the now-playing clip; "
             "verify visually with capture_frame.";
         playTool.inputSchemaJson =
             "{\"type\":\"object\",\"properties\":{"
             "\"index\":{\"type\":\"integer\",\"description\":\"Clip index from list_animations.\"},"
-            "\"name\":{\"type\":\"string\",\"description\":\"Clip name from list_animations.\"}}}";
+            "\"name\":{\"type\":\"string\",\"description\":\"Clip name from list_animations, or auto.\"},"
+            "\"auto\":{\"type\":\"boolean\",\"description\":\"true: random clips, with the idle clip in between when there is one. false: loop the active clip.\"}}}";
         XrResult r2 = xr->pfnRegisterMCPTool(xr->session, &playTool);
 
         XrMCPToolInfoDXR stopTool = {XR_TYPE_MCP_TOOL_INFO_DXR};
@@ -2305,6 +2309,20 @@ static bool JsonGetNumber(const char* json, const char* key, double& out) {
     return true;
 }
 
+// Extract "key": true|false. False when absent or not a JSON boolean.
+static bool JsonGetBool(const char* json, const char* key, bool& out) {
+    std::string pat = "\"" + std::string(key) + "\"";
+    const char* k = strstr(json, pat.c_str());
+    if (!k) return false;
+    const char* c = strchr(k + pat.size(), ':');
+    if (!c) return false;
+    c++;
+    while (*c == ' ' || *c == '\t' || *c == '\n' || *c == '\r') c++;
+    if (strncmp(c, "true", 4) == 0)  { out = true;  return true; }
+    if (strncmp(c, "false", 5) == 0) { out = false; return true; }
+    return false;
+}
+
 // Dispatch one agent tool call. Runs on the main loop (called from
 // PollEvents), where app state is naturally consistent — no locking. EVERY
 // call is answered — success=XR_FALSE + {"error":…} for bad args — because an
@@ -2360,7 +2378,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
         snprintf(buf, sizeof(buf),
                  "{\"file\":\"%s\",\"loaded\":%s,\"primitives\":%u,"
                  "\"animation_count\":%d,\"active_animation\":%d,"
-                 "\"active_animation_name\":%s,\"animation_playing\":%s,"
+                 "\"active_animation_name\":%s,\"animation_playing\":%s,\"animation_auto\":%s,"
                  "\"camera\":{\"azimuth_deg\":%.1f,\"elevation_deg\":%.1f,"
                  "\"position\":[%.3f,%.3f,%.3f],\"zoom\":%.2f},"
                  "\"rendering_mode\":%u,\"session_running\":%s}",
@@ -2370,6 +2388,7 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
                  g_modelRenderer.animationCount(),
                  hasClip ? ci : -1, clipJson.c_str(),
                  (hasClip && playing) ? "true" : "false",
+                 g_autoAnimation.on() ? "true" : "false",
                  azDeg, elDeg,
                  g_input.cameraPosX, g_input.cameraPosY, g_input.cameraPosZ,
                  g_input.viewParams.scaleFactor,
@@ -2427,16 +2446,22 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
             clips += buf;
         }
         clips += "]";
-        snprintf(buf, sizeof(buf), ",\"active_index\":%d,\"playing\":%s}",
+        snprintf(buf, sizeof(buf), ",\"active_index\":%d,\"playing\":%s,\"animation_auto\":%s}",
                  g_modelRenderer.activeAnimation(),
-                 (g_modelRenderer.hasAnimations() && !g_modelRenderer.isPaused()) ? "true" : "false");
+                 (g_modelRenderer.hasAnimations() && !g_modelRenderer.isPaused()) ? "true" : "false",
+                 g_autoAnimation.on() ? "true" : "false");
         result = "{\"animations\":" + clips + buf;
     } else if (strcmp(call->toolName, "play_animation") == 0) {
         const int n = g_modelRenderer.animationCount();
         int target = -1;
         double idx; std::string nm;
-        if (JsonGetNumber(a, "index", idx)) {
+        bool wantAuto = false, clipGiven = false;
+        const bool autoGiven = JsonGetBool(a, "auto", wantAuto);
+        if (wantAuto) {
+            // turned on below, once the model is known to have clips for it
+        } else if (JsonGetNumber(a, "index", idx)) {
             target = (int)idx;
+            clipGiven = true;
             if (target < 0 || target >= n) {
                 ok = XR_FALSE;
                 snprintf(buf, sizeof(buf), "{\"error\":\"index out of range (0..%d)\"}", n - 1);
@@ -2448,29 +2473,42 @@ static void HandleMcpToolCall(AppXrSession& xr, const XrEventDataMCPToolCallDXR*
                 g_modelRenderer.getAnimationInfo(i, c, d);
                 if (c == nm) target = i;
             }
-            if (target < 0) {
+            clipGiven = target >= 0;
+            if (target < 0 && modelviewer::IsAutoClipName(nm)) {
+                wantAuto = true;
+            } else if (target < 0) {
                 ok = XR_FALSE;
                 result = "{\"error\":\"no clip named '" + JsonEscape(nm) +
                          "' — see list_animations\"}";
             }
         } else {
-            target = g_modelRenderer.activeAnimation();  // resume the active clip
+            target = g_modelRenderer.activeAnimation();  // resume, in Auto or not
             if (target < 0) target = 0;
+            if (autoGiven) g_autoAnimation.turnOff();
         }
         if (ok == XR_TRUE) {
             if (n == 0) {
                 ok = XR_FALSE;
                 result = "{\"error\":\"the loaded model has no animation clips\"}";
+            } else if (wantAuto && !g_autoAnimation.available()) {
+                ok = XR_FALSE;
+                result = "{\"error\":\"auto needs a model with two or more clips\"}";
             } else {
-                if (target != g_modelRenderer.activeAnimation())
-                    g_modelRenderer.setActiveAnimation(target);
                 g_modelRenderer.setPaused(false);
+                if (wantAuto) {
+                    g_autoAnimation.turnOn(g_modelRenderer);
+                    target = g_modelRenderer.activeAnimation();
+                } else if (target != g_modelRenderer.activeAnimation()) {
+                    g_autoAnimation.select(g_modelRenderer, target);
+                } else if (clipGiven) {
+                    g_autoAnimation.turnOff();   // it is playing already: let it loop
+                }
                 UpdateAnimButton();
                 std::string c; float d = 0;
                 g_modelRenderer.getAnimationInfo(target, c, d);
                 snprintf(buf, sizeof(buf),
-                         "{\"playing\":\"%s\",\"index\":%d,\"duration_s\":%.2f}",
-                         JsonEscape(c).c_str(), target, d);
+                         "{\"playing\":\"%s\",\"index\":%d,\"duration_s\":%.2f,\"animation_auto\":%s}",
+                         JsonEscape(c).c_str(), target, d, g_autoAnimation.on() ? "true" : "false");
                 result = buf;
             }
         }
@@ -2742,6 +2780,9 @@ static void ApplyAutoFitForLoadedScene() {
         modelviewer::AutoRotateAtLoad(g_modelRenderer.hasAnimations(), DeterministicCaptureRequested());
     LOG_INFO("Auto-rotate: %s at load (%s model)", g_input.animateEnabled ? "on" : "off",
              g_modelRenderer.hasAnimations() ? "animated" : "static");
+    // Two or more clips: Auto (common/model_clip_sequencer.h), off for a capture run.
+    g_autoAnimation.modelLoaded(g_modelRenderer, DeterministicCaptureRequested());
+    if (g_autoAnimation.on()) LOG_INFO("Auto animation: on at load");
     float center[3], extent[3];
     // Scene AABB (getRobustSceneBounds returns the full box despite its name):
     // the box centre/extent (FULL sizes) the centring rule below starts from.
@@ -2924,6 +2965,7 @@ static void ApplyAutoFitForLoadedScene() {
     if (const char* ah = getenv("DXR_MODELVIEWER_ANIM_HOLD"); ah && ah[0] && g_modelRenderer.hasAnimations()) {
         int clip = 0; float t = 0.0f;
         if (sscanf(ah, "%d:%f", &clip, &t) == 2) {
+            g_autoAnimation.turnOff();
             g_modelRenderer.setActiveAnimation(clip);
             g_modelRenderer.setPaused(false);
             g_modelRenderer.updateAnimation(t);
@@ -3056,6 +3098,8 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
         v.clip_details.push_back(d);
     }
     v.clip = g_modelRenderer.activeAnimation();
+    v.clip_auto = g_autoAnimation.on();
+    v.clip_auto_idle = g_autoAnimation.hasIdle();
     v.auto_rotate = g_input.animateEnabled;
     v.see_through_available = g_transparentCapable;
     v.see_through = g_transparentBg;
@@ -3101,9 +3145,13 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
     case mvbrowser::ViewerAction::PlayPause: g_input.playPauseRequested = true; break;
     case mvbrowser::ViewerAction::Clip:
         if (p.option >= 0 && p.option < g_modelRenderer.animationCount()) {
-            g_modelRenderer.setActiveAnimation(p.option);
-            if (g_modelRenderer.isPaused()) g_modelRenderer.togglePaused();
+            g_modelRenderer.setPaused(false);
+            g_autoAnimation.select(g_modelRenderer, p.option);
         }
+        break;
+    case mvbrowser::ViewerAction::ClipAuto:
+        g_modelRenderer.setPaused(false);
+        g_autoAnimation.turnOn(g_modelRenderer);
         break;
     case mvbrowser::ViewerAction::AutoRotate: g_input.animateToggleRequested = true; break;
     case mvbrowser::ViewerAction::Reset: g_input.resetViewRequested = true; break;
@@ -3634,11 +3682,15 @@ int main(int argc, char** argv) {
         // Clip playback (N=next, K=play/pause), applied before the per-frame
         // advance so this frame reflects it.
         if (g_input.cycleClipRequested || g_input.playPauseRequested) {
-            if (g_input.cycleClipRequested) { g_input.cycleClipRequested = false; g_modelRenderer.cycleAnimation(); }
+            if (g_input.cycleClipRequested) { g_input.cycleClipRequested = false; g_autoAnimation.cycle(g_modelRenderer); }
             if (g_input.playPauseRequested) { g_input.playPauseRequested = false; g_modelRenderer.togglePaused(); }
             UpdateAnimButton();   // refresh label (clip name ↔ "Paused")
         }
         // Advance node/TRS animation once per frame (no-op for static models).
+        {
+            std::string autoClip;
+            if (g_autoAnimation.step(g_modelRenderer, deltaTime, autoClip)) LOG_INFO("Auto animation: %s", autoClip.c_str());
+        }
         g_modelRenderer.updateAnimation(deltaTime);
 
         // Handle rendering mode change (Ctrl+Shift+3=toggle, Ctrl+Shift+2/1=2D/3D, 2-3=direct, Mode button, or the

@@ -130,6 +130,15 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   `animateEnabled` on Space). A playing clip no longer HOLDS the turntable, so
   turning it on for an animated model turns it. `DXR_MODELVIEWER_DETERMINISTIC`
   still pins it off.
+- **Auto animation — `common/model_clip_sequencer.h` + `model_common/model_auto_animation.h`.**
+  A model with two or more clips opens on Auto: idle, one random action played
+  once, idle again (no idle clip: a shuffle). The sequencer is pure logic
+  (`model_clip_sequencer_tests`); `AutoAnimation` is the picker state every leg
+  shares. Per frame, `step(dt)` goes right before `updateAnimation(dt)` with the
+  same dt. Picker, N and Auto switch through `crossfadeToAnimation`;
+  `setActiveAnimation` / `poseAnimation` stay hard cuts (thumbnails, held poses).
+  Off at load under `DXR_MODELVIEWER_DETERMINISTIC`, and `DXR_MODELVIEWER_ANIM_HOLD`
+  turns it off.
 - **Turntable, not camera orbit — `common/model_orbit.h`.** Every leg still keeps
   the familiar orbit state (`cameraPos` = the point under the display centre,
   yaw/pitch (+ the two-hand roll), `viewParams.scaleFactor`), but it is

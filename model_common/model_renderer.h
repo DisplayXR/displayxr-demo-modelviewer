@@ -253,8 +253,11 @@ struct ModelRenderer {
     void updateAnimation(float dtSeconds);
 
     // ── Playback control (Phase 4). All no-op without animations. ────────────
-    void setActiveAnimation(int index);   // clamps/wraps; resets time + bind pose
-    void cycleAnimation();                 // → next clip (wraps); no-op if <2 clips
+    void setActiveAnimation(int index);   // clamps/wraps; resets time + bind pose; a hard cut
+    //! setActiveAnimation, but the pose eases from the one on screen to the new
+    //! clip over `seconds` of playback, and the rig anchor eases with it instead
+    //! of snapping. While paused nothing would play the blend: a hard cut.
+    void crossfadeToAnimation(int index, float seconds);
     void togglePaused();
     bool isPaused() const { return paused_; }
     bool hasAnimations() const { return !animations_.empty(); }
@@ -1268,6 +1271,10 @@ private:
     float animTime_   = 0.0f;            // playhead within the active clip (seconds)
     bool  paused_     = false;           // freeze the playhead (Phase 4 play/pause)
     std::vector<ModelNode> bindNodes_;   // bind-pose TRS snapshot; restored on clip switch
+    // crossfadeToAnimation: the pose left behind, and how far the blend is.
+    std::vector<ModelNode> blendFrom_;
+    float blendTime_    = 0.0f;
+    float blendSeconds_ = 0.0f;          // 0 = no blend running
 
     // Display-rig bind: smoothed mean joint position (world space). Valid only
     // while a skinned model is animating; snaps on the first frame then eases.

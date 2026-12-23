@@ -58,6 +58,7 @@
 #include "sample_models.h"   // the bundled models, shared with desktop
 #include "model_renderer.h"
 #include "model_load_queue.h"  // models load in the background (common/)
+#include "model_auto_animation.h"  // modelviewer::AutoAnimation: the clip picker (Auto, or one looping clip)
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
@@ -422,6 +423,7 @@ VkFormat g_swapchain_format = VK_FORMAT_UNDEFINED;
 // The 3DGS compute renderer (8 compute shaders). Renders sample.glb to
 // each eye's swapchain image; the runtime's Leia DP weaves them.
 ModelRenderer g_model;
+modelviewer::AutoAnimation g_auto_animation;  // the clip picker's state (render thread, like g_model)
 bool g_model_ready = false;
 std::atomic<bool> g_scene_loaded{false};
 
@@ -1448,6 +1450,9 @@ frame_loaded_model(const char *path)
 	g_auto_rotate = modelviewer::AutoRotateAtLoad(g_model.hasAnimations(), false);
 	LOGI("auto-rotate %s at load (%s model)", g_auto_rotate ? "on" : "off",
 	     g_model.hasAnimations() ? "animated" : "static");
+	// Two or more clips: Auto (common/model_clip_sequencer.h).
+	g_auto_animation.modelLoaded(g_model, false);
+	if (g_auto_animation.on()) LOGI("Auto animation: on at load");
 	{
 		const char *slash = std::strrchr(path, '/');
 		g_model_title = slash != nullptr ? slash + 1 : path;
@@ -1808,6 +1813,8 @@ build_viewer_state(float hud_w, float hud_h)
 		v.clip_details.push_back(d);
 	}
 	v.clip = g_model.activeAnimation();
+	v.clip_auto = g_auto_animation.on();
+	v.clip_auto_idle = g_auto_animation.hasIdle();
 	v.auto_rotate = g_auto_rotate;
 	v.see_through_available = false;  // the Android window has no see-through mode
 	v.lighting = g_model.lightingModeName();
@@ -1860,9 +1867,13 @@ handle_viewer_press(const mvbrowser::ViewerPress &p)
 	case mvbrowser::ViewerAction::PlayPause: g_model.setPaused(!g_model.isPaused()); break;
 	case mvbrowser::ViewerAction::Clip:
 		if (p.option >= 0 && p.option < g_model.animationCount()) {
-			g_model.setActiveAnimation(p.option);
 			g_model.setPaused(false);
+			g_auto_animation.select(g_model, p.option);
 		}
+		break;
+	case mvbrowser::ViewerAction::ClipAuto:
+		g_model.setPaused(false);
+		g_auto_animation.turnOn(g_model);
 		break;
 	case mvbrowser::ViewerAction::AutoRotate:
 		g_auto_rotate = !g_auto_rotate;
@@ -2158,6 +2169,10 @@ render_frame()
 			// that passed, not by a fixed step: a clip plays at its own speed at
 			// any frame rate.
 			const float frame_dt = frame_dt_s();
+			{
+				std::string auto_clip;
+				if (g_auto_animation.step(g_model, frame_dt, auto_clip)) LOGI("Auto animation: %s", auto_clip.c_str());
+			}
 			g_model.updateAnimation(frame_dt);
 			// Pivot: a skinned model turns about its smoothed skeleton centroid
 			// (plus the robust offset), so it stays centred and at the screen
