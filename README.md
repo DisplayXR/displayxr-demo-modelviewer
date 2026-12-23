@@ -875,7 +875,7 @@ gallery. The renderer draws on techniques from the MIT-licensed
 
 Sample model and icon: "Battle Damaged Sci-fi Helmet - PBR" (DamagedHelmet), (c) 2018 ctxwing, CC BY 4.0; based on an earlier version (c) 2016 theblueturtle_, CC BY-NC 4.0. From the Khronos glTF Sample Assets.
 Browser samples (every platform), also from the Khronos glTF Sample Assets: Cesium Man ((c) 2017 Cesium, CC BY 4.0).
-Browser sample Ollo: an original DisplayXR character made in-house, (c) 2026 The DisplayXR Project and its contributors, Apache-2.0.
+Browser sample Ollo: an original furry DisplayXR character made in-house, (c) 2026 The DisplayXR Project and its contributors, Apache-2.0.
 Full credits: [docs/CREDITS.md](docs/CREDITS.md).
 
 ## License
