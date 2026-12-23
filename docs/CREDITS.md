@@ -21,7 +21,7 @@ the browser itself shows none, since it browses whatever is on disk.
 
 One more bundled sample is our own:
 
-- **Ollo** (`Ollo.glb`): an original animated character made for DisplayXR (concept, mesh, rig, morph-target face and its eight clips made in-house; no existing character or brand was used as a reference), (c) 2026 The DisplayXR Project and its contributors, licensed under the **Apache License 2.0** like the rest of this repository. Repackaged for this viewer (glTF-Transform: 1024 px textures, colour and ORM maps as JPEG, normals, tangents and skin weights quantized with KHR_mesh_quantization).
+- **Ollo** (`Ollo.glb`): an original furry animated character made for DisplayXR (made in-house: our own concept images, a body mesh and textures generated from them, and our own rig, fur, morph-target face and five clips, Idle, Wave, Talk, Happy and Boop; no existing character or brand was used as a reference), (c) 2026 The DisplayXR Project and its contributors, licensed under the **Apache License 2.0** like the rest of this repository.
 
 CC BY 4.0: <https://creativecommons.org/licenses/by/4.0/>. CC0 1.0: <https://creativecommons.org/publicdomain/zero/1.0/>.
 
