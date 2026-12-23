@@ -200,7 +200,9 @@ Section "DXR Model Viewer" SecDemo
     ; copies an earlier version installed.
     ; The in-app model browser's other samples, and every sample's thumbnail.
     File "${BIN_DIR}\CesiumMan.glb"
-    File "${BIN_DIR}\Ollo.glb"
+    File "${BIN_DIR}\Dexi.glb"
+    ; The same sample under its earlier file name, from an earlier version.
+    Delete "$INSTDIR\Ollo.glb"
     ; Fetched at build time (assets/remote_samples.json), copied next to the exe by CMake.
     File "${BIN_DIR}\red_sentinel_robot.glb"
     File "${BIN_DIR}\horse_head.glb"
@@ -362,6 +364,7 @@ Section "Uninstall"
     Delete "$INSTDIR\diffuse_fuzz_test.glb"
     Delete "$INSTDIR\Fox.glb"
     Delete "$INSTDIR\CesiumMan.glb"
+    Delete "$INSTDIR\Dexi.glb"
     Delete "$INSTDIR\Ollo.glb"
     Delete "$INSTDIR\BoxAnimated.glb"
     Delete "$INSTDIR\AnimatedMorphCube.glb"
