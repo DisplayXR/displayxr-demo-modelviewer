@@ -685,7 +685,7 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	    {"Tab", "Info"},
 	    {"", "Animation"},
 	    {"K", "Play / pause"},
-	    {"N", "Next clip"},
+	    {"N", "Next clip (Auto comes first)"},
 	    {"", "Look"},
 	    {"L", "Lighting"},
 	    {"[  ]", "Exposure down / up"},
@@ -729,10 +729,16 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	play.separatorBefore = true;
 	Control clip = MakeControl("clip", Glyph::Video, "Animation", "N", 3, ControlKind::Menu);
 	clip.visible = v.has_animations && v.clips.size() > 1;
-	clip.options = v.clips;
-	clip.optionDetails = v.clip_details;
-	clip.selected = v.clip;
-	if (v.clip >= 0 && v.clip < (int)v.clips.size()) {
+	// "Auto" is option 0, clip i is option i + 1 (MapPresses undoes it).
+	clip.options = {"Auto"};
+	clip.options.insert(clip.options.end(), v.clips.begin(), v.clips.end());
+	clip.optionDetails = {v.clip_auto_idle ? "Random, idle between" : "Random order"};
+	clip.optionDetails.insert(clip.optionDetails.end(), v.clip_details.begin(), v.clip_details.end());
+	clip.selected = v.clip_auto ? 0 : v.clip + 1;
+	if (v.clip_auto) {
+		clip.value = "Auto";
+		if (v.clip >= 0 && v.clip < (int)v.clips.size()) clip.detail = v.clips[v.clip];
+	} else if (v.clip >= 0 && v.clip < (int)v.clips.size()) {
 		clip.value = v.clips[v.clip];
 		clip.detail = std::to_string(v.clip + 1) + " of " + std::to_string(v.clips.size());
 	}
@@ -798,6 +804,7 @@ struct ChipBaseline {
 	std::string title;
 	bool is3D = false, autoRotate = false, playing = false, seeThrough = false, hasAnim = false;
 	int clip = -1;
+	bool clipAuto = false;
 	std::string lighting, exposure, tone;
 	double quietUntil = 0.0;
 };
@@ -823,6 +830,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.seeThrough = v.see_through;
 		b.hasAnim = v.has_animations;
 		b.clip = v.clip;
+		b.clipAuto = v.clip_auto;
 		b.lighting = v.lighting;
 		b.exposure = v.exposure;
 		b.tone = v.tone;
@@ -855,7 +863,11 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	else if (v.tone != b.tone && !v.tone.empty()) chip(Glyph::Lighting, "Tone" + dot + cap(v.tone));
 	const std::string clipName = v.clip >= 0 && v.clip < (int)v.clips.size() ? v.clips[v.clip] : std::string();
 	if (v.has_animations && b.hasAnim) {
-		if (v.clip != b.clip && !clipName.empty()) chip(Glyph::Video, "Clip" + dot + clipName);
+		// Auto changes the clip every few seconds: a chip only when Auto itself turns
+		// on, or when a clip is picked (also the one Auto was playing).
+		const bool picked = !v.clip_auto && (v.clip != b.clip || b.clipAuto);
+		if (v.clip_auto && !b.clipAuto) chip(Glyph::Video, "Animation" + dot + "Auto");
+		else if (picked && !clipName.empty()) chip(Glyph::Video, "Clip" + dot + clipName);
 		else if (v.playing != b.playing)
 			chip(v.playing ? Glyph::Play : Glyph::Pause,
 			     std::string(v.playing ? "Playing" : "Paused") + (v.clips.size() > 1 && !clipName.empty() ? dot + clipName : ""));
@@ -868,6 +880,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.seeThrough = v.see_through;
 	b.hasAnim = v.has_animations;
 	b.clip = v.clip;
+	b.clipAuto = v.clip_auto;
 	b.lighting = v.lighting;
 	b.exposure = v.exposure;
 	b.tone = v.tone;
@@ -884,7 +897,10 @@ void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> 
 			if (r == dxr::ui::ModeRequest::To2D) out.push_back({ViewerAction::Mode2D});
 			if (r == dxr::ui::ModeRequest::To3D) out.push_back({ViewerAction::Mode3D});
 		} else if (id == "play") out.push_back({ViewerAction::PlayPause});
-		else if (id == "clip") out.push_back({ViewerAction::Clip, p.option});
+		else if (id == "clip") {  // option 0 is Auto (ViewerFrame)
+			if (p.option == 0) out.push_back({ViewerAction::ClipAuto});
+			else if (p.option > 0) out.push_back({ViewerAction::Clip, p.option - 1});
+		}
 		else if (id == "autorotate") out.push_back({ViewerAction::AutoRotate});
 		else if (id == "reset") out.push_back({ViewerAction::Reset});
 		else if (id == "lighting") out.push_back({ViewerAction::Lighting});

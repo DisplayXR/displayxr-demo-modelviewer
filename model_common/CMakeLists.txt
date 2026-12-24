@@ -200,6 +200,7 @@ add_library(model_renderer STATIC
     model_renderer.h
     model_renderer.cpp
     model_load_queue.cpp       # models load in the background (worker parse + per-frame upload)
+    model_auto_animation.h     # the clip picker's state on every leg: Auto or one looping clip
     model_raycast.h
     model_raycast.cpp          # CPU ray cast (per-cluster BVH) for the depth-aware cursor
     model_alpha.h
@@ -346,6 +347,14 @@ if(MODELVIEWER_BUILD_TESTS)
     target_include_directories(model_fit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     target_link_libraries(model_fit_tests PRIVATE displayxr::rules)
     add_test(NAME model_fit_tests COMMAND model_fit_tests)
+
+    # "Auto" animation (common/model_clip_sequencer.h): which clip plays next, and
+    # when. Header-only, pure C++.
+    add_executable(model_clip_sequencer_tests
+        tests/model_clip_sequencer_tests.cpp
+    )
+    target_include_directories(model_clip_sequencer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+    add_test(NAME model_clip_sequencer_tests COMMAND model_clip_sequencer_tests)
 
     # The depth cursor's CPU ray cast (model_raycast.h): the nearest hit, and a
     # build that stops when told to (a cancelled background load). Pure C++.

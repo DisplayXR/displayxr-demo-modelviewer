@@ -112,8 +112,8 @@ the kit's `dxr::ui::Chrome` from controls passed as data (`browser_hud.cpp`,
 
 - **Top bar:** Back to Library (when the Library is available), the model's name, Open,
   Help, More.
-- **Dock:** 2D | 3D, play / pause and the clip picker (animated models), auto-rotate,
-  reset, lighting.
+- **Dock:** 2D | 3D, play / pause and the clip picker (animated models; its first entry,
+  Auto, plays the clips in random order), auto-rotate, reset, lighting.
 - **More:** see-through (desktop), lighting, exposure, tone curve, info, the shortcuts.
 - **Sheets:** More, the clip list and the shortcuts (Gestures on touch); bottom sheets on
   a narrow touch window.

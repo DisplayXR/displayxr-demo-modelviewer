@@ -2827,6 +2827,7 @@ void ModelRenderer::prepareCpu(ModelData& md) {
     activeAnim_ = animations_.empty() ? -1 : 0;
     animTime_ = 0.0f;
     paused_ = false;
+    blendSeconds_ = 0.0f;
 
     // Skinning: the joint-matrix SSBO is sized to all skins' joints concatenated
     // (>= 1 matrix so static models still bind a valid set 3); made at commit.
@@ -3139,6 +3140,7 @@ bool ModelRenderer::commitAdopt() {
     activeAnim_ = c.activeAnim_;
     animTime_ = c.animTime_;
     paused_ = c.paused_;
+    blendSeconds_ = 0.0f;   // the outgoing model's pose is not one to blend from
     skins_ = std::move(c.skins_);
     jointCount_ = c.jointCount_;
     std::memcpy(bboxMin_, c.bboxMin_, sizeof(bboxMin_));
@@ -4201,6 +4203,20 @@ bool sampleQuat(const AnimSampler& s, float t, glm::quat& q) {
     return true;
 }
 
+// Ease node `n` (the target pose) back towards `from`: u = 0 is `from`, 1 is `n`.
+void blendNode(const ModelNode& from, float u, ModelNode& n) {
+    auto mix = [u](float a, float b) { return a + (b - a) * u; };
+    auto quat = [](const float r[4]) { return glm::quat(r[3], r[0], r[1], r[2]); };
+    for (int k = 0; k < 3; ++k) {
+        n.translation[k] = mix(from.translation[k], n.translation[k]);
+        n.scale[k] = mix(from.scale[k], n.scale[k]);
+    }
+    const glm::quat q = glm::normalize(glm::slerp(quat(from.rotation), quat(n.rotation), u));
+    n.rotation[0] = q.x; n.rotation[1] = q.y; n.rotation[2] = q.z; n.rotation[3] = q.w;
+    for (size_t k = 0; k < n.weights.size() && k < from.weights.size(); ++k)
+        n.weights[k] = mix(from.weights[k], n.weights[k]);
+}
+
 // Compose a node's local matrix from its (possibly animated) TRS, or its
 // explicit matrix.
 glm::mat4 nodeLocal(const ModelNode& n) {
@@ -4234,6 +4250,21 @@ void ModelRenderer::updateAnimation(float dtSeconds) {
             animTime_ = std::fmod(animTime_, anim.duration);
             if (animTime_ < 0.0f) animTime_ += anim.duration;
         }
+        blendTime_ += dtSeconds;
+    }
+
+    // A crossfade writes blended values into nodes_, also where this clip has no
+    // channel: start every blended frame (and the one that ends it) from the bind.
+    const bool blending = blendSeconds_ > 0.0f;
+    if (blending) {
+        for (size_t i = 0; i < nodes_.size(); ++i) {
+            ModelNode& n = nodes_[i];
+            const ModelNode& b = bindNodes_[i];
+            std::memcpy(n.translation, b.translation, sizeof(n.translation));
+            std::memcpy(n.rotation, b.rotation, sizeof(n.rotation));
+            std::memcpy(n.scale, b.scale, sizeof(n.scale));
+            n.weights = b.weights;
+        }
     }
 
     // 1) Sample each channel → write the ABSOLUTE TRS value into its target
@@ -4259,6 +4290,17 @@ void ModelRenderer::updateAnimation(float dtSeconds) {
                 if (!node.weights.empty())
                     sampleVec(s, (int)node.weights.size(), animTime_, node.weights.data());
                 break;
+        }
+    }
+
+    // 1b) Crossfade: ease from the pose the last clip left to the one just sampled.
+    if (blending) {
+        const float x = blendTime_ / blendSeconds_;
+        if (x >= 1.0f) {
+            blendSeconds_ = 0.0f;
+        } else {
+            const float u = x * x * (3.0f - 2.0f * x);
+            for (size_t i = 0; i < nodes_.size(); ++i) blendNode(blendFrom_[i], u, nodes_[i]);
         }
     }
 
@@ -4382,6 +4424,19 @@ void ModelRenderer::setActiveAnimation(int index) {
     // so a node the new clip doesn't target can't keep the old clip's value.
     if (bindNodes_.size() == nodes_.size()) nodes_ = bindNodes_;
     animAnchorValid_ = false;              // re-snap the rig bind to the new clip
+    blendSeconds_ = 0.0f;                  // a hard cut ends a running crossfade
+}
+
+void ModelRenderer::crossfadeToAnimation(int index, float seconds) {
+    if (animations_.empty()) return;
+    const bool blend = seconds > 0.0f && !paused_ && bindNodes_.size() == nodes_.size();
+    if (blend) blendFrom_ = nodes_;        // as posed now, mid-blend included
+    const bool anchorValid = animAnchorValid_;
+    setActiveAnimation(index);
+    if (!blend) return;
+    animAnchorValid_ = anchorValid;        // it eases by itself; a re-snap would jerk the frame
+    blendTime_ = 0.0f;
+    blendSeconds_ = seconds;
 }
 
 void ModelRenderer::poseAnimation(int clip, float time) {
@@ -4391,11 +4446,6 @@ void ModelRenderer::poseAnimation(int clip, float time) {
     paused_ = false;
     updateAnimation(time);
     paused_ = wasPaused;
-}
-
-void ModelRenderer::cycleAnimation() {
-    if (animations_.size() < 2) return;
-    setActiveAnimation(activeAnim_ + 1);
 }
 
 void ModelRenderer::togglePaused() {
@@ -6381,6 +6431,8 @@ void ModelRenderer::cleanupModel() {
     animTime_ = 0.0f;
     paused_ = false;
     bindNodes_.clear();
+    blendFrom_.clear();
+    blendSeconds_ = 0.0f;
     animAnchorValid_ = false;
     hasBBox_ = false;
     numPrimitives_ = 0;

@@ -182,7 +182,9 @@ struct ViewerState {
 	bool playing = false;
 	std::vector<std::string> clips;         // names (two or more: the clip picker shows)
 	std::vector<std::string> clip_details;  // per clip, e.g. "2.4 s"
-	int clip = -1;
+	int clip = -1;                  // the clip now playing
+	bool clip_auto = false;         // Auto picks the clips (the picker's first entry)
+	bool clip_auto_idle = false;    // ... and has an idle clip to return to in between
 	bool auto_rotate = false;
 	// Background
 	bool see_through_available = false;
@@ -210,7 +212,8 @@ enum class ViewerAction {
 	Mode2D,        // the switch asked for 2D (raise the app's 2D request, mode_keys.h)
 	Mode3D,        // ... for 3D
 	PlayPause,
-	Clip,          // option = the clip index
+	Clip,          // option = the clip index: loop it (Auto off)
+	ClipAuto,      // the clip picker's Auto entry: Auto on
 	AutoRotate,
 	Reset,
 	Lighting,      // cycle the lighting mode (L)

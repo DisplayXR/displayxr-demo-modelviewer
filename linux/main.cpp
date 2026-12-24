@@ -164,6 +164,7 @@
 #include "hand_gestures.h"      // pinch gestures -> orbit deltas (pure math, unit-tested)
 #include "orbit_motion.h"       // fling inertia + reset glide (docs/orbit-motion.md)
 #include "hand_renderer.h"      // translucent hand mesh via ModelRenderer's overlay hook
+#include "model_auto_animation.h"  // modelviewer::AutoAnimation: the clip picker (Auto, or one looping clip)
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off
 #include "model_orbit.h"        // turntable: orbit state -> model transform, rig stays fixed
 #include "model_loader.h"
@@ -203,6 +204,7 @@
 
 static volatile bool g_running = true;
 static ModelRenderer g_modelRenderer;
+static modelviewer::AutoAnimation g_autoAnimation;   // the clip picker's state (render thread, like the renderer)
 
 // Hand tracking (XR_EXT_hand_tracking): joints -> pinch gestures -> orbit
 // deltas, plus a translucent hand mesh drawn through the renderer's overlay
@@ -1611,6 +1613,9 @@ static void ApplyAutoFitForLoadedScene() {
     g_input.animateEnabled = modelviewer::AutoRotateAtLoad(g_modelRenderer.hasAnimations(), false);
     LOG_INFO("Auto-rotate: %s at load (%s model)", g_input.animateEnabled ? "on" : "off",
              g_modelRenderer.hasAnimations() ? "animated" : "static");
+    // Two or more clips: Auto (common/model_clip_sequencer.h).
+    g_autoAnimation.modelLoaded(g_modelRenderer, false);
+    if (g_autoAnimation.on()) LOG_INFO("Auto animation: on at load");
     float center[3], extent[3];
     const bool ok = g_modelRenderer.getRobustSceneBounds(0.05f, 0.95f, center, extent);
     // Robust centring (#192, the default; common/model_fit.h): area-weighted
@@ -2830,6 +2835,8 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
         v.clip_details.push_back(d);
     }
     v.clip = g_modelRenderer.activeAnimation();
+    v.clip_auto = g_autoAnimation.on();
+    v.clip_auto_idle = g_autoAnimation.hasIdle();
     v.auto_rotate = g_input.animateEnabled;
     v.see_through_available = g_transparentCapable;
     v.see_through = g_transparentBg;
@@ -2888,9 +2895,13 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
     case mvbrowser::ViewerAction::PlayPause: g_input.playPauseRequested = true; break;
     case mvbrowser::ViewerAction::Clip:
         if (p.option >= 0 && p.option < g_modelRenderer.animationCount()) {
-            g_modelRenderer.setActiveAnimation(p.option);
-            if (g_modelRenderer.isPaused()) g_modelRenderer.togglePaused();
+            g_modelRenderer.setPaused(false);
+            g_autoAnimation.select(g_modelRenderer, p.option);
         }
+        break;
+    case mvbrowser::ViewerAction::ClipAuto:
+        g_modelRenderer.setPaused(false);
+        g_autoAnimation.turnOn(g_modelRenderer);
         break;
     case mvbrowser::ViewerAction::AutoRotate: g_input.animateToggleRequested = true; break;
     case mvbrowser::ViewerAction::Reset: g_input.resetViewRequested = true; break;
@@ -3299,12 +3310,13 @@ int main(int argc, char** argv) {
         const bool playPause = g_input.playPauseRequested;
         g_input.cycleClipRequested = false;
         g_input.playPauseRequested = false;
-        if (cycleClip) g_modelRenderer.cycleAnimation();
+        if (cycleClip) g_autoAnimation.cycle(g_modelRenderer);
         if (playPause) g_modelRenderer.togglePaused();
         if (cycleClip || playPause) {
             std::string clip; int ci = 0, cn = 0; float ct = 0, cd = 0; bool playing = false;
             if (g_modelRenderer.getPlaybackInfo(clip, ci, cn, ct, cd, playing)) {
-                if (cycleClip) LOG_INFO("Clip: %s (%d/%d)", clip.c_str(), ci + 1, cn);
+                if (cycleClip) LOG_INFO("Clip: %s (%d/%d)%s", clip.c_str(), ci + 1, cn,
+                                        g_autoAnimation.on() ? ", Auto" : "");
                 else           LOG_INFO("%s: %s", playing ? "Playing" : "Paused", clip.c_str());
             } else {
                 LOG_INFO("No animation in this model");
@@ -3371,6 +3383,10 @@ int main(int argc, char** argv) {
                 std::fabs(g_input.pitch) > 3.14159265f) {
                 g_input.pitch = std::remainder(g_input.pitch, 6.28318531f);
             }
+        }
+        {
+            std::string autoClip;
+            if (g_autoAnimation.step(g_modelRenderer, dt, autoClip)) LOG_INFO("Auto animation: %s", autoClip.c_str());
         }
         g_modelRenderer.updateAnimation(dt);
 
