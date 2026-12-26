@@ -89,6 +89,8 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 	modelviewer::BuildSceneTransform(scene, pose, 1.0f, shift);
 	renderer.setSceneTransform(scene);
 	renderer.setOverlayEnabled(false);
+	const bool wasHidden = renderer.modelHidden();  // another model is loading (model_load_queue.h)
+	renderer.setModelHidden(false);
 	renderer.beginContentMaskFrame(false);  // a capture adds nothing to the frame's mask
 
 	// One image: the opaque views in the top row, the see-through ones (for the
@@ -181,6 +183,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 
 	// The viewer as it was.
 	renderer.setOverlayEnabled(true);
+	renderer.setModelHidden(wasHidden);
 	if (saved.sceneSet) {
 		renderer.setSceneTransform(saved.scene);
 	} else {

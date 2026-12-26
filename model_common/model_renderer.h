@@ -321,6 +321,7 @@ struct ModelRenderer {
     //! not at all (model_raycast.h). The depth source of the depth-aware
     //! cursor (XR_DXR_cursor_depth). Cheap: per-cluster BVH, no allocation.
     bool raycast(const float origin[3], const float dir[3], float& tOut) const {
+        if (modelHidden_) return false;  // the cursor must not rest on what is not drawn
         if (!sceneXfSet_) return raycaster_.raycast(origin, dir, tOut);
         // Locate space -> model space through S⁻¹. `dir` is not renormalised,
         // so t stays in the caller's (locate-space) units.
@@ -490,6 +491,12 @@ struct ModelRenderer {
     void targetExtent(uint32_t& w, uint32_t& h) const { w = width_; h = height_; }
     //! Draw the overlay hook (hands) or not; a capture shows the model alone.
     void setOverlayEnabled(bool on) { overlayEnabled_ = on; }
+    //! Leave the loaded model out of the picture: renderEye() still draws the
+    //! backdrop, the lighting's sky and the overlay, but no primitive, no shadow and
+    //! no coverage, and raycast() hits nothing. The model stays loaded, so showing it
+    //! again costs nothing. ModelLoadQueue sets it while another model loads.
+    void setModelHidden(bool hidden) { modelHidden_ = hidden; }
+    bool modelHidden() const { return modelHidden_; }
     //! The playhead, and a pose at any clip and time: sets the clip, poses it
     //! at `time` and keeps the paused state. A capture poses clip 0 at 0 s
     //! (the opening pose), renders, and poses the saved state back.
@@ -733,6 +740,7 @@ private:
     uint32_t vpHeight_ = 0;
     bool initialized_ = false;
     bool modelLoaded_ = false;
+    bool modelHidden_ = false;   // setModelHidden()
     std::string loadedModelPath_;
     uint32_t numPrimitives_ = 0;
 

@@ -5013,6 +5013,7 @@ void ModelRenderer::recordMaskPass(VkCommandBuffer cmd, VkDescriptorSet set0) {
     // geometry, not about opacity. Only the fields pbr.vert actually reads are
     // filled — the material factors exist for pbr.frag, which is not here.
     for (const auto& p : primitives_) {
+        if (modelHidden_) break;  // not drawn, so it covers nothing
         PushBlock pb{};
         if (p.skin >= 0) {
             const glm::mat4 ident(1.0f);
@@ -5347,7 +5348,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Created after it, the first eye after a load packed "unshadowed" and drew
     // one frame with the other eye shadowed.
     const bool shadowPass = lightingMode_ == LightingMode::Scene && !sceneLights_.empty() &&
-                            shadowsDirty_ && modelLoaded_ && ensureShadowResources();
+                            shadowsDirty_ && modelLoaded_ && !modelHidden_ && ensureShadowResources();
 
     // #168: record into the frame ring. Outside beginFrame()/endFrame() this
     // view opens its own slot and submits + waits at the end — the original
@@ -5452,7 +5453,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     clears[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     clears[2].depthStencil = {1.0f, 0};
 
-    const bool twoPass = hasTransmissive_ && !transparentBg;
+    const bool twoPass = hasTransmissive_ && !transparentBg && !modelHidden_;
     // Transmission bounds (transmission_bounds.h): pass 2 and the scene copy
     // cover only the part of the view the transmissive / BLEND primitives can
     // touch. The hand overlay draws in pass 2 and has no bound here, so it
@@ -5536,6 +5537,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     const bool clipOn = clipFarViewSpace > 0.0f;
     const uint32_t frameFeatures = globalFeatures();
     auto drawPrimitive = [&](const ModelPrimitive& p, int blendCull = -1, int depthMode = 0) {
+        if (modelHidden_) return;  // every model draw of the view goes through here
         PushBlock pb{};
         ModelMaterial m;  // defaults if material == -1
         if (p.material >= 0 && p.material < (int)materials_.size()) m = materials_[p.material];
@@ -6444,6 +6446,7 @@ void ModelRenderer::cleanup() {
     if (!initialized_ && cmdPool_ == VK_NULL_HANDLE) return;
     if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
     abortAdopt();  // a half-uploaded model goes with the device
+    modelHidden_ = false;
 
     cleanupModel();
 

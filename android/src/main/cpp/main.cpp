@@ -438,8 +438,8 @@ constexpr int kModelCount = mvbrowser::kSampleModelCount;
 std::atomic<int> g_model_index{0};    // which model is loaded
 std::atomic<int> g_load_request{-1};  // a switch request from Java (-1 = none)
 // Models load in the background (model_load_queue.h): read and parsed on its worker,
-// uploaded and swapped in between frames by g_loads.Pump on android_main. The model on
-// screen stays, and usable, until then; Home during a long parse no longer waits for it.
+// uploaded and swapped in between frames by g_loads.Pump on android_main. A wait animation
+// takes the old model's place until then; Home during a long parse no longer waits for it.
 modelviewer::ModelLoadQueue g_loads;
 // Double-tap = reset the viewpoint to the initial framing (pitch 0, fit zoom,
 // turntable restarting from yaw 0). Lightweight — no model reload. Model
@@ -1786,10 +1786,8 @@ build_viewer_state(float hud_w, float hud_h)
 	v.title = g_model_title;
 	v.library = mvbrowser::available();
 	v.touch = true;
-	if (g_loads.ShowLoading()) {  // a load taking a while: say so where the toasts go
-		v.toast = "Loading...";
-		v.toast_alpha = 1.0f;
-	}
+	// A model is loading: the wait animation in place of the old model.
+	v.loading = g_loads.UpdateWait(g_model, mvbrowser::available());
 	bool any3d = false, requestable3d = false;
 	for (const XrDisplayRenderingModeInfoDXR &m : g_mode_table.modes()) {
 		if (!m.hardwareDisplay3D) continue;

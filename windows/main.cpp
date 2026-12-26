@@ -513,15 +513,15 @@ static std::mutex g_sceneMutex;
 // thread, under g_sceneMutex too.
 static mvbrowser::ThumbnailOnOpen g_thumbs;
 
-// Models load in the background (model_load_queue.h): the model on screen stays, and
-// usable, until the new one is ready. Every call holds g_sceneMutex; Pump runs on the
-// render thread between frames. g_loadingShown is what the chrome reads (no lock).
+// Models load in the background (model_load_queue.h): a wait animation takes the old
+// model's place until the new one is ready. Every call holds g_sceneMutex; Pump runs on the
+// render thread between frames. g_loadingAlpha is what the chrome reads (no lock).
 static modelviewer::ModelLoadQueue g_loads;
 // While the Library shows, the missing pictures of the user's models in it are made
 // without opening them (thumbnail_backfill.h). Ticked on the render thread between
 // frames, under g_sceneMutex like g_loads.
 static mvbrowser::ThumbnailBackfill g_backfill;
-static std::atomic<bool> g_loadingShown{false};
+static std::atomic<float> g_loadingAlpha{0.0f};
 static bool DeterministicCaptureRequested();
 
 // The folder this executable is in (the bundled samples sit beside it).
@@ -2654,11 +2654,8 @@ static mvbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
             v.toast = ChromeUtf8(text);
             v.toast_alpha = alpha;
         }
-        if (g_loadingShown.load()) {  // a load taking a while: say so where the toasts go
-            v.toast = "Loading...";
-            v.toast_alpha = 1.0f;
-        }
     }
+    v.loading = g_loadingAlpha.load();  // a model is loading: the wait animation in its place
     return v;
 }
 
@@ -3395,7 +3392,8 @@ static void RenderThreadFunc(
         {
             std::lock_guard<std::mutex> lock(g_sceneMutex);
             g_loads.Pump(g_modelRenderer);
-            g_loadingShown.store(g_loads.ShowLoading());
+            // See-through draws no HUD, so there the old model stays until the new one is in.
+            g_loadingAlpha.store(g_loads.UpdateWait(g_modelRenderer, mvbrowser::available() && !g_transparentBg.load()));
         }
 
         // Rendering mode requests (Ctrl+Shift+3/mode-button=cycle, Ctrl+Shift+2/1 and 2-8=absolute) through the
