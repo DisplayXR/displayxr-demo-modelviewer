@@ -88,11 +88,10 @@ FetchContent_Declare(
     #   stay retired.
     # feat/ui-kit (displayxr-common#106): displayxr::ui, the viewers' responsive
     #   control kit (top bar, dock, More, sheets, help, the 2D|3D switch, auto-hide);
-    #   the viewer chrome and the browser draw with it. Pinned by sha until it is tagged.
-    # TODO: back to a tag once displayxr-common#107 (RobustScreenPlaneShiftForView and
-    #   samplePoints, the per-orientation screen plane) is merged and released. This is
-    #   that pull request's head commit, on top of v2.43.0.
-    GIT_TAG 34c9e90618c1074e7ce2d8b27a16be2d466bfba4
+    #   the viewer chrome and the browser draw with it.
+    # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
+    #   screen plane (displayxr-common#107).
+    GIT_TAG v2.44.0
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)
