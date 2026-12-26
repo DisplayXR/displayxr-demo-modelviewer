@@ -27,6 +27,15 @@ Creases, straps and undersides get darker where the model blocks the light.
 - Transmissive surfaces are left out: they take their own diffuse light back out, and
   dimming one side of that difference made it negative (white patches on Dexi's eyes).
 
+Off by default on Android. Measured on a phone (1080x2400, two views, ms of GPU time per
+frame, one run with `GPUTIME=2`):
+
+| Model | Plain | Materials | + contact, maps frozen | + contact, maps redrawn |
+|---|---|---|---|---|
+| Dexi | 21.0 | 22.0 | 29.6 | 34.1 |
+| Jetpack Cat | 11.0 | 11.4 | 16.8 | 18.4 |
+| Monster Hunter | 10.8 | 11.6 | 16.4 | 17.0 |
+
 ## Textures
 
 Anisotropic filtering (up to 8x) and a -0.5 mip bias, where the GPU supports it.
@@ -43,7 +52,7 @@ system memory each read crossed PCIe: Dexi took about 17 ms per frame, now about
 
 | Desktop variable | Android property | Values |
 |---|---|---|
-| `DXR_MODELVIEWER_NATURAL` | `debug.dxr.mv.natural` | 0 old look, 1 materials only, 2 materials and contact shading (default) |
+| `DXR_MODELVIEWER_NATURAL` | `debug.dxr.mv.natural` | 0 old look, 1 materials only, 2 materials and contact shading. Default: 2 on desktop, 1 on Android |
 | `DXR_MODELVIEWER_TEXSHARP` | `debug.dxr.mv.texsharp` | 0 turns the sharper filtering off |
 | `DXR_MODELVIEWER_GPUTIME` | `debug.dxr.mv.gputime` | 1 logs the mean GPU time per frame; 2 switches between the variants every 30 frames in one run and logs each one's time (`GPUAB`) |
 
