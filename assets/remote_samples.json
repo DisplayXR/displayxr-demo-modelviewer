@@ -1,5 +1,5 @@
 {
-  "comment": "Sample models too large for git, published as assets of the sample-models-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_MV_SAMPLE_CACHE). To change a model: upload it under a NEW asset name (e.g. <stem>_v2.glb; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file, the name in the app, may stay.",
+  "comment": "Sample models too large for git, published as assets of the sample-models-v1 GitHub release (a pre-release, never Latest). Fetched + sha256-verified by scripts/fetch_samples.cmake into the gitignored .sample-cache/ (or $DXR_MV_SAMPLE_CACHE). To change a model: upload it under a NEW asset name (e.g. <stem>_v2.glb; never replace an asset in place: older builds pin its sha256), then update url, sha256 and size here; file, the name in the app, may stay. An optional android block replaces url, sha256 and size in the Android app: full-size textures take too much memory on a phone.",
   "files": [
     {
       "file": "red_sentinel_robot.glb",
@@ -21,9 +21,14 @@
     },
     {
       "file": "monster_hunter_jagernaut.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut_v2.glb",
-      "sha256": "0e7b3fdbf659e41e67d93ff18d8b46132b48facc739d469a37d956b60bb85a05",
-      "size": 19703828
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut_v3.glb",
+      "sha256": "291b094611037e5589458cc3e4d605e8e31b6f3bb21c5105eee14d98c0e413b0",
+      "size": 55422656,
+      "android": {
+        "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/monster_hunter_jagernaut_v2.glb",
+        "sha256": "0e7b3fdbf659e41e67d93ff18d8b46132b48facc739d469a37d956b60bb85a05",
+        "size": 19703828
+      }
     },
     {
       "file": "sneaker.glb",
@@ -33,9 +38,14 @@
     },
     {
       "file": "jetpack_cat.glb",
-      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/jetpack_cat.glb",
-      "sha256": "461fe2be9606fcb00e87e42ddce22b95b5cc3a96152d49305170f570819acab0",
-      "size": 6311340
+      "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/jetpack_cat_v2.glb",
+      "sha256": "68eeae59a6c9d9b33e1b9c683d448c6181556aa00d8131031a20f4296b17faa1",
+      "size": 15926172,
+      "android": {
+        "url": "https://github.com/DisplayXR/displayxr-demo-modelviewer/releases/download/sample-models-v1/jetpack_cat.glb",
+        "sha256": "461fe2be9606fcb00e87e42ddce22b95b5cc3a96152d49305170f570819acab0",
+        "size": 6311340
+      }
     },
     {
       "file": "sea_turtle.glb",

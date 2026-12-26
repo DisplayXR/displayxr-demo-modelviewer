@@ -275,9 +275,10 @@ android {
 def sampleCacheDir() {
     // A relative override is relative to the repository root, as in scripts/fetch_samples.cmake.
     def env = System.getenv('DXR_MV_SAMPLE_CACHE')
-    if (env == null || env.isEmpty()) return new File(rootDir, '.sample-cache')
+    // android/ inside the cache: this app's set has smaller textures than the desktop one.
+    if (env == null || env.isEmpty()) return new File(rootDir, '.sample-cache/android')
     def f = new File(env)
-    return f.isAbsolute() ? f : new File(rootDir, env)
+    return new File(f.isAbsolute() ? f : new File(rootDir, env), 'android')
 }
 
 // CMake runs the fetcher: the SDK's CMake (the one the native build uses) when it is
@@ -295,7 +296,7 @@ tasks.register('fetchSampleModels', Exec) {
     inputs.file(new File(rootDir, 'scripts/fetch_samples.cmake'))
     workingDir rootDir
     doFirst {
-        commandLine cmakeForSampleFetch(), "-DCACHE_DIR=${sampleCacheDir().absolutePath}",
+        commandLine cmakeForSampleFetch(), "-DCACHE_DIR=${sampleCacheDir().absolutePath}", '-DVARIANT=android',
                     '-P', new File(rootDir, 'scripts/fetch_samples.cmake').absolutePath
     }
 }

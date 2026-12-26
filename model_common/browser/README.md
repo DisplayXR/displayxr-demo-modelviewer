@@ -81,6 +81,9 @@ verified copy, so a warm cache builds offline. The desktop CMake configure runs 
 runs it before every Android build (the cache is an extra assets folder), the macOS `.pkg`
 and Linux `.deb` scripts run it before staging, and every CI workflow restores the cache with
 `actions/cache` keyed on the manifest's hash first. By hand: `cmake -P scripts/fetch_samples.cmake`.
+An entry's optional `android` block names a smaller file for the Android app (Monster Hunter
+needs about 690 MB of texture memory at full size); that set lives in `.sample-cache/android/`
+(`cmake -DVARIANT=android -P scripts/fetch_samples.cmake`).
 Offline with a cold cache: drop verified copies into the cache folder. To change a model,
 upload it to a NEW `sample-models-vN` release (never replace an asset in place) and update
 the manifest. Not Git LFS: the org's LFS budget is a $0 hard stop.
