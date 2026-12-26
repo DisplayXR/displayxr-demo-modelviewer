@@ -34,10 +34,10 @@ repo's `sample-models-v1` release (`assets/remote_samples.json`,
 - **Roman Bust** (`marble_bust.glb`): "Marble Bust 01" by Rico Cilliers, from Poly Haven (<https://polyhaven.com/a/marble_bust_01>), **CC0 1.0**. Repackaged for this viewer (glTF-Transform).
 
 - **Monster Hunter** (`monster_hunter_jagernaut.glb`, release assets `monster_hunter_jagernaut_v3.glb`, and `_v2` with smaller textures on Android: its emission removed, which washed the model out): source: converted from the Leia Viewer app's bundled samples; publication rights confirmed by the project owner in December 2026; author and licence text still to be recorded.
-- **Sneaker** (`sneaker.glb`, release asset `sneaker_v2.glb`: turned 40° about the vertical and tipped 10° toward the viewer so it opens at a three-quarter view, toe to the right, a parent node only): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
+- **Sneaker** (`sneaker.glb`, release asset `sneaker_v2.glb`: turned 40° about the vertical and tipped 10° toward the viewer so it opens at a three-quarter view, toe to the right, a parent node only): source: converted from the Leia Viewer app's bundled samples; publication rights confirmed by the project owner in December 2026; author and licence text still to be recorded.
 - **Jetpack Cat** (`jetpack_cat.glb`, release assets `jetpack_cat_v2.glb`, and `jetpack_cat.glb` with smaller textures on Android): source: converted from the Leia Viewer app's bundled samples; publication rights confirmed by the project owner in December 2026; author and licence text still to be recorded.
-- **Sea Turtle** (`sea_turtle.glb`, release asset `sea_turtle_v2.glb`: turned 180° about the vertical so it opens facing the viewer, a parent node only): source: converted from the Leia Viewer app's bundled samples; licence to be confirmed.
-- TODO (legal): confirm the licence of the Sneaker and the Sea Turtle, and record author and licence of the Monster Hunter and the Jetpack Cat.
+- **Sea Turtle** (`sea_turtle.glb`, release asset `sea_turtle_v2.glb`: turned 180° about the vertical so it opens facing the viewer, a parent node only): source: converted from the Leia Viewer app's bundled samples; publication rights confirmed by the project owner in December 2026; author and licence text still to be recorded.
+- TODO (legal): record the author and licence of these four Leia Viewer samples.
 
 ## About-screen text
 
