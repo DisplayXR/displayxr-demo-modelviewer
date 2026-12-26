@@ -15,6 +15,9 @@
 # Inputs (all optional, as -D before -P):
 #   MANIFEST   the manifest            [<repo>/assets/remote_samples.json]
 #   CACHE_DIR  where the models go     [$DXR_MV_SAMPLE_CACHE, else <repo>/.sample-cache]
+#   VARIANT    "android": use an entry's android block where it has one (smaller textures),
+#              default CACHE_DIR then is the android/ folder inside the cache, so the two
+#              sets never replace each other.
 # A relative CACHE_DIR or DXR_MV_SAMPLE_CACHE is relative to the repository root (every
 # consumer uses that rule: browser.cmake, android/build.gradle, the packaging scripts).
 #
@@ -39,6 +42,9 @@ if(NOT CACHE_DIR)
     else()
         set(CACHE_DIR "${_root}/.sample-cache")
     endif()
+    if(VARIANT)
+        string(APPEND CACHE_DIR "/${VARIANT}")
+    endif()
 endif()
 file(TO_CMAKE_PATH "${CACHE_DIR}" CACHE_DIR)
 get_filename_component(CACHE_DIR "${CACHE_DIR}" ABSOLUTE BASE_DIR "${_root}")
@@ -57,9 +63,16 @@ set(_listed "")
 math(EXPR _last "${_n} - 1")
 foreach(_i RANGE ${_last})
     string(JSON _file GET "${_json}" files ${_i} file)
-    string(JSON _url GET "${_json}" files ${_i} url)
-    string(JSON _sha GET "${_json}" files ${_i} sha256)
-    string(JSON _size GET "${_json}" files ${_i} size)
+    set(_at_variant "")
+    if(VARIANT)
+        string(JSON _type ERROR_VARIABLE _err TYPE "${_json}" files ${_i} ${VARIANT})
+        if(_type STREQUAL "OBJECT")
+            set(_at_variant ${VARIANT})
+        endif()
+    endif()
+    string(JSON _url GET "${_json}" files ${_i} ${_at_variant} url)
+    string(JSON _sha GET "${_json}" files ${_i} ${_at_variant} sha256)
+    string(JSON _size GET "${_json}" files ${_i} ${_at_variant} size)
     string(TOLOWER "${_sha}" _sha)
     list(APPEND _listed "${_file}")
     set(_dst "${CACHE_DIR}/${_file}")

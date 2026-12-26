@@ -126,12 +126,12 @@ jobs:
         if: needs.DetectChanges.outputs.docs_only != 'true'
         uses: actions/cache@v4
         with:
-          path: .sample-cache
-          key: sample-models-${{ hashFiles('assets/remote_samples.json') }}
+          path: .sample-cache/android
+          key: sample-models-android-${{ hashFiles('assets/remote_samples.json') }}
 
       - name: Fetch the sample models (sha256-verified)
         if: needs.DetectChanges.outputs.docs_only != 'true'
-        run: cmake -P scripts/fetch_samples.cmake
+        run: cmake -DVARIANT=android -P scripts/fetch_samples.cmake
 
       - name: Build release APK
         if: needs.DetectChanges.outputs.docs_only != 'true'
