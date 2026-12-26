@@ -97,7 +97,7 @@ Transparent mode draws nothing, as before.
 | `DXR_MODELVIEWER_BACKDROP` | `debug.dxr.mv.backdrop` | `wall` | `wall` or `sky`. There is no off. |
 | `DXR_MODELVIEWER_BACKDROP_DEPTH` | `debug.dxr.mv.backdrop_depth` | 1.08 | rest depth behind the glass, vH (0.3 to 2.0) |
 | `DXR_MODELVIEWER_BACKDROP_CONTRAST` | `debug.dxr.mv.backdrop_contrast` | 0.05 | grain amplitude (0 to 0.3) |
-| `DXR_MODELVIEWER_BACKDROP_TINT` | `debug.dxr.mv.backdrop_tint` | `model` | `model` or `neutral` (a dark grey wall: reference only, more crosstalk) |
+| `DXR_MODELVIEWER_BACKDROP_TINT` | `debug.dxr.mv.backdrop_tint` | `model` | `model`, `neutral` (a dark grey wall: reference only, more crosstalk) or, desktop only, `key` (a plain green wall for cutting the model out of a capture) |
 
 Each load logs one `Backdrop: wall|sky - model average ... -> wall ...` line.
 

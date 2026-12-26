@@ -9,7 +9,7 @@
 #
 # For each stem it reads <capture_dir>/<stem>.png (the atlas, two views side by side, the
 # model on its tinted backdrop wall: the frame the viewer shows) and <stem>_mask.png (the
-# same frame with DXR_MODELVIEWER_BACKDROP_TINT=neutral; only the wall differs, so the two
+# same frame with DXR_MODELVIEWER_BACKDROP_TINT=key; only the wall differs, so the two
 # give the silhouette exactly). It crops both views with ONE square box (the union of the
 # two silhouettes x MARGIN, so the model fills about 90 % and the display plane stays at
 # zero disparity), applies a mild grade (SATURATION, CONTRAST), and writes
