@@ -376,7 +376,7 @@ bool ModelRenderer::init(VkInstance instance,
         k = mvKnob("DXR_MODELVIEWER_BACKDROP_TINT", "debug.dxr.mv.backdrop_tint");
         if (k == "model") backdropModelTint_ = true;
         else if (k == "neutral") backdropModelTint_ = false;
-        else if (!k.empty()) MV_LOG("ModelRenderer: BACKDROP_TINT=%s is not model|neutral, keeping the model tint\n", k.c_str());
+        else if (!k.empty() && k != "key") MV_LOG("ModelRenderer: BACKDROP_TINT=%s is not model|neutral, keeping the model tint\n", k.c_str());
         skyLook_ = resolveSkyLook();
         if (!fastStore_ || extTexAll_)
             MV_LOG("ModelRenderer: A/B override — tile stores %s, material taps %s\n",
@@ -3775,7 +3775,17 @@ void ModelRenderer::computeBackdropPalette(const std::vector<ModelVertex>& verts
     // model's hue, so the model is what carries the colour. The centre of the
     // pool lands at about sRGB 0.25 (#404040), the far edge at 0.15. Never
     // black: the far edge is the darkest the wall gets.
-    if (!backdropModelTint_) {
+    // DXR_MODELVIEWER_BACKDROP_TINT=key: a plain green wall, for captures only. The sample
+    // thumbnails cut the model out by comparing a frame as shipped with one where only the
+    // wall differs (scripts/sample_thumbs); a grey model's own tint is too close to the
+    // neutral wall for that, so the second frame uses this one.
+    static const bool keyWall = [] {
+        const char *e = std::getenv("DXR_MODELVIEWER_BACKDROP_TINT");
+        return e && std::string(e) == "key";
+    }();
+    if (keyWall) {
+        lab[0] = 0.10f; lab[1] = 0.45f; lab[2] = 0.10f;
+    } else if (!backdropModelTint_) {
         const float grey = 0.25f, hue = 0.12f;
         const float mean = (lab[0] + lab[1] + lab[2]) / 3.0f;
         for (int k = 0; k < 3; ++k) lab[k] = bdClamp(grey + hue * (lab[k] - mean), 0.18f, 0.32f);

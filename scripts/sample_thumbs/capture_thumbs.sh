@@ -15,7 +15,7 @@
 #
 # Per model it launches ./scripts/run_macos_dev.sh twice and file-triggers the vk_native
 # atlas capture ($TMPDIR/displayxr_atlas_trigger) each time: once as shipped, once with
-# DXR_MODELVIEWER_BACKDROP_TINT=neutral, where only the wall differs, which gives
+# DXR_MODELVIEWER_BACKDROP_TINT=key (a plain green wall), where only the wall differs, which gives
 # make_thumbs.py the exact silhouette. Writes <capture_dir>/<stem>.png + <stem>_mask.png.
 #
 # THE RIG. sim_display in its 3D mode renders the viewer's two views (the atlas, 2x1), with
@@ -103,5 +103,5 @@ echo "$TABLE" | while IFS='|' read -r stem file pose hold front; do
     knobs=(DXR_MODELVIEWER_START_POSE="$pose" DXR_MODELVIEWER_SHIFT_ANGLE="${front:-0.3333}")
     [ "$hold" != "-" ] && knobs+=(DXR_MODELVIEWER_ANIM_HOLD="$hold")
     capture "$model" "$OUT/$stem.png" "${knobs[@]}" DXR_MODELVIEWER_BACKDROP_TINT=model
-    capture "$model" "$OUT/${stem}_mask.png" "${knobs[@]}" DXR_MODELVIEWER_BACKDROP_TINT=neutral
+    capture "$model" "$OUT/${stem}_mask.png" "${knobs[@]}" DXR_MODELVIEWER_BACKDROP_TINT=key
 done
