@@ -1195,8 +1195,13 @@ private:
     bool        unityReference_ = false;
     // Natural materials, the default Sky look (docs/natural-look.md):
     // DXR_MODELVIEWER_NATURAL / debug.dxr.mv.natural = 0 off, 1 materials only,
-    // 2 materials + contact shading.
+    // 2 materials + contact shading. Android stays at 1: contact shading costs a
+    // phone GPU 5 to 13 ms per frame, the materials about 1 ms.
+#if defined(__ANDROID__)
+    int         natural_ = 1;
+#else
     int         natural_ = 2;
+#endif
     bool naturalOn() const { return natural_ > 0 && !unityReference_ && !envIsHdri_ && lightingMode_ == LightingMode::Sky; }
     bool contactOn() const { return natural_ > 1 && naturalOn(); }
     bool contactLightMatrix(int i, float vp[16], float dir[3]) const;
