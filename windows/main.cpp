@@ -2723,6 +2723,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const bool orbitDrag = msg == WM_MOUSEMOVE && g_inputState.dragging;
         if (orbitDrag) g_inputState.pitch = 0.0f;
         UpdateInputState(g_inputState, msg, wParam, lParam);
+        // The shared C key swaps the display rig for a camera rig. This viewer only
+        // submits a display rig, and the request was never cleared here, so one
+        // press converted every later frame and the model left the picture.
+        g_inputState.rigModeToggleRequested = false;
         float dYaw = 0.0f, dPitch = 0.0f;
         if (orbitDrag) {
             dYaw = g_inputState.yaw - yawBefore;
