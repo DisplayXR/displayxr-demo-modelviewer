@@ -3987,6 +3987,37 @@ static void RenderThreadFunc(
                         cursor.chain(locateInfo, viewState);
                         xrLocateViews(xr->session, &locateInfo, &viewState, 8, &viewCount, rawViews);
 
+                        // RIGDIAG (test build only): what goes to the runtime and what
+                        // comes back, every 0.5 s and at each see-through toggle.
+                        {
+                            static double s_last = -1.0;
+                            static bool s_bg = false;
+                            const double nowD = OrbitNowSec();
+                            const bool bgD = g_transparentBg.load();
+                            if (nowD - s_last >= 0.5 || bgD != s_bg) {
+                                s_last = nowD;
+                                s_bg = bgD;
+                                LOG_INFO("RIGDIAG t=%d rig=%d sent: vH=%.5f (vdh=%.5f scale=%.5f fitVH=%.5f) ipd=%.5f par=%.5f persp=%.5f "
+                                         "pose=(%.4f %.4f %.4f | %.4f %.4f %.4f %.4f) dt=%.4f win=%dx%d yaw=%.4f pitch=%.4f cam=(%.4f %.4f %.4f)",
+                                         bgD ? 1 : 0, useRig ? 1 : 0, rigVH,
+                                         inputSnapshot.viewParams.virtualDisplayHeight,
+                                         inputSnapshot.viewParams.scaleFactor, g_fitVHeight,
+                                         inputSnapshot.viewParams.ipdFactor, inputSnapshot.viewParams.parallaxFactor,
+                                         inputSnapshot.viewParams.perspectiveFactor,
+                                         cameraPose.position.x, cameraPose.position.y, cameraPose.position.z,
+                                         cameraPose.orientation.x, cameraPose.orientation.y, cameraPose.orientation.z,
+                                         cameraPose.orientation.w, perfStats.deltaTime, (int)windowW, (int)windowH,
+                                         inputSnapshot.yaw, inputSnapshot.pitch, inputSnapshot.cameraPosX,
+                                         inputSnapshot.cameraPosY, inputSnapshot.cameraPosZ);
+                                for (uint32_t i = 0; i < viewCount && i < 2; i++) {
+                                    LOG_INFO("RIGDIAG   got view%u: pos=(%.4f %.4f %.4f) fov=(%.4f %.4f %.4f %.4f)", i,
+                                             rawViews[i].pose.position.x, rawViews[i].pose.position.y,
+                                             rawViews[i].pose.position.z, rawViews[i].fov.angleLeft,
+                                             rawViews[i].fov.angleRight, rawViews[i].fov.angleUp, rawViews[i].fov.angleDown);
+                                }
+                            }
+                        }
+
                         // A runtime that recognizes the chained struct always overwrites
                         // `type` with XR_TYPE_REAR_DEPTH_BUDGET_DXR — that's how an
                         // untouched ChainRearDepthBudget() zero-init (pre-extension
