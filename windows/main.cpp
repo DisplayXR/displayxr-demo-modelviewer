@@ -3905,6 +3905,25 @@ static void RenderThreadFunc(
                                 modelviewer::ApplySafeOffset(sceneXf, dx, dy);
                             }
                             g_modelRenderer.setSceneTransform(sceneXf);
+                            {   // RIGDIAG (test build only)
+                                static double s_lastX = -1.0;
+                                static bool s_bgX = false;
+                                const double nowX = OrbitNowSec();
+                                const bool bgX = g_transparentBg.load();
+                                if (nowX - s_lastX >= 0.5 || bgX != s_bgX) {
+                                    s_lastX = nowX;
+                                    s_bgX = bgX;
+                                    const modelviewer::SafeArea saT = ViewSafeArea();
+                                    LOG_INFO("RIGDIAG   sceneXf: [%.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f] "
+                                             "planeShift=%.5f safe=(%.4f %.4f %.4f %.4f) glide=(%.4f %.4f %.4f %.4f) client=%dx%d",
+                                             sceneXf[0], sceneXf[1], sceneXf[2], sceneXf[3], sceneXf[4], sceneXf[5],
+                                             sceneXf[6], sceneXf[7], sceneXf[8], sceneXf[9], sceneXf[10], sceneXf[11],
+                                             sceneXf[12], sceneXf[13], sceneXf[14], sceneXf[15],
+                                             ScreenPlaneShiftNow(orbitPose.orientation), saT.x0, saT.y0, saT.x1, saT.y1,
+                                             g_safeGlide.cur.x0, g_safeGlide.cur.y0, g_safeGlide.cur.x1, g_safeGlide.cur.y1,
+                                             (int)(cr.right - cr.left), (int)(cr.bottom - cr.top));
+                                }
+                            }
                         } else {
                             g_modelRenderer.clearSceneTransform();
                         }
