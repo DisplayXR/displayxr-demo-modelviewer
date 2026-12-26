@@ -2328,6 +2328,32 @@ static void ChooseBrowserFolder(HWND hwnd) {
     }).detach();
 }
 
+// The app is closing with the picker still open: dismiss it, and wait for its thread while
+// this thread keeps answering messages (the dialog talks to its owner as it goes away).
+// Without this the window is destroyed under a live dialog, and the two threads can wait
+// for each other. Asked repeatedly: a message box of the picker's comes first, and the
+// dialog may still be on its way up. Returns false if the picker outlives the wait.
+static bool CloseFolderPicker(HWND hwnd, DWORD timeoutMs) {
+    const ULONGLONG start = GetTickCount64();
+    ULONGLONG nextAsk = start;
+    while (g_folderPickerOpen.load()) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - start >= timeoutMs) return false;
+        if (now >= nextAsk) {
+            nextAsk = now + 200;
+            HWND popup = GetWindow(hwnd, GW_ENABLEDPOPUP);
+            if (popup != nullptr && popup != hwnd) PostMessage(popup, WM_CLOSE, 0, 0);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+    }
+    return true;
+}
+
 // The system's file dialog: the workspace's picker when under one (Path A), else
 // GetOpenFileNameA (Path B).
 static void OpenSystemLoadDialog(HWND hwnd) {
@@ -5654,6 +5680,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     g_running.store(false);
+    const bool pickerClosed = CloseFolderPicker(hwnd, 2000);
+    if (!pickerClosed) LOG_WARN("Folder picker did not close in 2 s");
     LOG_INFO("Main thread: waiting for render thread...");
     renderThread.join();
     // A load still being read is not waited for (model_load_queue.h).
@@ -5702,7 +5730,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     vkDestroyInstance(vkInstance, nullptr);
 
     g_appHwnd = nullptr;
-    DestroyWindow(hwnd);
+    if (pickerClosed) DestroyWindow(hwnd);  // it waits for the picker thread otherwise
     UnregisterClass(WINDOW_CLASS, hInstance);
 
     // Held for the process lifetime so a second protocol launch forwards here
@@ -5715,6 +5743,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     LOG_INFO("Application shutdown complete");
     ShutdownLogging();
+
+    // A picker that would not close still owns a thread and has our window as its owner:
+    // the normal exit could wait for it for ever. Everything of ours is released by now.
+    if (!pickerClosed) TerminateProcess(GetCurrentProcess(), 0);
     if (!loaderEnded) modelviewer::QuitWithoutWaiting(0);
 
     return 0;
