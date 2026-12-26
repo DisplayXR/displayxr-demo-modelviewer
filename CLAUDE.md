@@ -375,6 +375,10 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   the msm-adreno-tz governor drop the clock (it targets ~80% busy), which slows
   the runtime's own GPU work and can cost 2-4% fps. Measure GPU cost at a
   pinned clock (busy% x frame time at min_freq=max), never by fps.
+- **Natural look (docs/natural-look.md).** The default Sky look: natural materials,
+  contact shading from model-fixed shadow maps, anisotropic textures. Buffers the CPU
+  rewrites per frame go through `modelCreateDynamicBuffer` (GPU memory), never plain
+  host-visible memory: every view and shadow map reads them again.
 - **Backdrop wall (docs/backdrop.md).** In opaque mode the sky pass draws a
   soft display-fixed wall about 1 display height behind the glass
   (`skybox.frag` `backdropWall`, a ray/plane intersection per view, never depth

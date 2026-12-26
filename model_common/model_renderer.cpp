@@ -462,6 +462,9 @@ bool ModelRenderer::init(VkInstance instance,
             setLightingMode(m);
         } else MV_LOG("ModelRenderer: DXR_MODELVIEWER_LIGHTING=%s not understood (ignored)\n", lm);
     }
+    if (const std::string k = mvKnob("DXR_MODELVIEWER_NATURAL", "debug.dxr.mv.natural"); !k.empty())
+        natural_ = std::clamp(std::atoi(k.c_str()), 0, 2);
+    MV_LOG("ModelRenderer: natural materials %s, contact shading %s\n", natural_ > 0 ? "on" : "OFF", natural_ > 1 ? "on" : "OFF");
     if (const char* ref = std::getenv("DXR_MODELVIEWER_UNITY_REFERENCE"); ref && ref[0] == '1') {
         unityReference_ = true;
         MV_LOG("ModelRenderer: Leia Viewer reference shading ON (debug)\n");
@@ -1242,6 +1245,7 @@ VkPipeline ModelRenderer::pbrVariant(int kind, int cull, bool mirror, uint32_t f
 uint32_t ModelRenderer::globalFeatures() const {
     uint32_t f = 0;
     if (lightingMode_ == LightingMode::Scene && !sceneLights_.empty()) f |= MV_FEAT_SCENE_LIGHTS;
+    if (naturalOn()) f |= MV_FEAT_NATURAL;
     if (lightingMode_ == LightingMode::Studio) f |= MV_FEAT_STUDIO;
     if (facingProbe_ || transmissionProbe_ || unityReference_) f |= MV_FEAT_DEBUG;
     if (extTexAll_) f |= MV_FEAT_EXT_TEX;   // DXR_MODELVIEWER_EXTTEX=1 forces every tap
@@ -1911,6 +1915,18 @@ bool ModelRenderer::createSamplerAndDefaults() {
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     sci.maxLod = VK_LOD_CLAMP_NONE;
     sci.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    // Sharper textures on slanted surfaces (cloth, leather grain). The app legs enable
+    // samplerAnisotropy at device creation wherever the GPU has it.
+    VkPhysicalDeviceFeatures feat{};
+    vkGetPhysicalDeviceFeatures(physDevice_, &feat);
+    const std::string sharp = mvKnob("DXR_MODELVIEWER_TEXSHARP", "debug.dxr.mv.texsharp");
+    if (feat.samplerAnisotropy && (sharp.empty() || sharp[0] != '0')) {
+        VkPhysicalDeviceProperties pr{};
+        vkGetPhysicalDeviceProperties(physDevice_, &pr);
+        sci.anisotropyEnable = VK_TRUE;
+        sci.maxAnisotropy = std::min(8.0f, pr.limits.maxSamplerAnisotropy);
+        sci.mipLodBias = -0.5f;           // the 4x MSAA pass keeps this stable
+    }
     if (vkCreateSampler(device_, &sci, nullptr, &sampler_) != VK_SUCCESS) return false;
 
     ModelTexture white; white.width = 1; white.height = 1; white.rgba = {255, 255, 255, 255};
@@ -3002,10 +3018,9 @@ int ModelRenderer::adoptStep(uint64_t byteBudget) {
     if (!a.buffersMade) {
         const VkDeviceSize vbSize = md.vertices.size() * sizeof(ModelVertex);
         const VkDeviceSize ibSize = md.indices.size() * sizeof(uint32_t);
-        a.vb = modelCreateBuffer(device_, physDevice_, vbSize,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            c.hasMorph_ ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                        : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const VkBufferUsageFlags vbUse = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        a.vb = c.hasMorph_ ? modelCreateDynamicBuffer(device_, physDevice_, vbSize, vbUse)
+                           : modelCreateBuffer(device_, physDevice_, vbSize, vbUse, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         a.ib = modelCreateBuffer(device_, physDevice_, ibSize,
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -3176,10 +3191,8 @@ bool ModelRenderer::commitAdopt() {
     // ── Skinning: joint-matrix SSBO (set = 3) ────────────────────────────────
     // Host-visible: updateAnimation memcpy's it each frame. Initialized to
     // identity — the static fast-path then leaves it untouched.
-    jointBuffer_ = modelCreateBuffer(device_, physDevice_,
-        (VkDeviceSize)jointCount_ * 16 * sizeof(float),
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    jointBuffer_ = modelCreateDynamicBuffer(device_, physDevice_,
+        (VkDeviceSize)jointCount_ * 16 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if (jointBuffer_.buffer == VK_NULL_HANDLE) return false;
     {
         void* mapped = nullptr;
@@ -3867,6 +3880,9 @@ void ModelRenderer::fillBackdropUniforms(UniformBlock& ub, const float invViewPr
 }
 
 void ModelRenderer::setSceneTransform(const float m[16]) {
+    if (std::memcmp(sceneXf_, m, sizeof(sceneXf_)) != 0) {
+        if (contactOn()) keyShadowDirty_ = true;
+    }
     std::memcpy(sceneXf_, m, sizeof(sceneXf_));
     const glm::mat4 inv = glm::inverse(glm::make_mat4(m));
     std::memcpy(sceneInv_, glm::value_ptr(inv), sizeof(sceneInv_));
@@ -3999,7 +4015,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     ub.skyRig[0] = skyRig ? skyLook_.iblDiffuse  : 1.0f;
     ub.skyRig[1] = skyRig ? skyLook_.iblSpecular : 1.0f;
     ub.skyRig[2] = skyRig ? skyLook_.hemiI       : 0.0f;
-    ub.skyRig[3] = unityReference_ ? 1.0f : 0.0f;
+    ub.skyRig[3] = unityReference_ ? 1.0f : (naturalOn() ? 2.0f : 0.0f);
     ub.skyRig2[0] = skyLook_.headSpec;
     ub.skyRig2[1] = skyRig ? skyLook_.aoPow    : 1.0f;
     ub.skyRig2[2] = skyRig ? skyLook_.fillDir  : 0.0f;
@@ -4033,6 +4049,14 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
             v[13] = kShadowNear;
             v[14] = shadowFar_;
             v[15] = L.radius;
+        }
+    }
+    if (contactOn() && shadowLayers_ == 8 && !shadowFailed_) {
+        ub.sceneInfo[1] = 3.0f;
+        ub.sceneInfo[2] = 0.8f;
+        for (int i = 0; i < 8; ++i) {
+            float* v = ub.sceneLights + i * 16;
+            if (!packShadowMap(i, v)) { ub.sceneInfo[1] = 0.0f; break; }
         }
     }
     // DXR_MODELVIEWER_KULLA_CONTY=1 switches the scatter lobe to the spec's
@@ -4215,7 +4239,8 @@ void ModelRenderer::updateAnimation(float dtSeconds) {
     // Advance + loop the playhead within the clip duration (frozen when paused;
     // the pose below is still recomputed so the held frame stays correct).
     if (!paused_) {
-        shadowsDirty_ = true;   // a moving pose moves its shadows
+        if (contactOn()) animShadowFrames_ = 24;   // spread over 24 frames, see recordShadowPass
+        else shadowsDirty_ = true;                 // a moving pose moves its shadows
         animTime_ += dtSeconds;
         if (anim.duration > 0.0f) {
             animTime_ = std::fmod(animTime_, anim.duration);
@@ -5116,10 +5141,19 @@ bool ModelRenderer::createFrameRing() {
         if (vkCreateFence(device_, &fci, nullptr, &s.fence) != VK_SUCCESS) return false;
         s.pending = false;
     }
+    if (const std::string g = mvKnob("DXR_MODELVIEWER_GPUTIME", "debug.dxr.mv.gputime"); g == "1" || g == "2") {
+        gpuAb_ = g == "2";
+        VkPhysicalDeviceProperties pp; vkGetPhysicalDeviceProperties(physDevice_, &pp);
+        gpuTimePeriod_ = pp.limits.timestampPeriod;
+        VkQueryPoolCreateInfo q = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        q.queryType = VK_QUERY_TYPE_TIMESTAMP; q.queryCount = 2 * kFramesInFlight;
+        if (vkCreateQueryPool(device_, &q, nullptr, &gpuTimePool_) != VK_SUCCESS) gpuTimePool_ = VK_NULL_HANDLE;
+    }
     return true;
 }
 
 void ModelRenderer::destroyFrameRing() {
+    if (gpuTimePool_ != VK_NULL_HANDLE) { vkDestroyQueryPool(device_, gpuTimePool_, nullptr); gpuTimePool_ = VK_NULL_HANDLE; }
     for (FrameSlot& s : slots_) {
         for (ViewUbo& v : s.views) {
             if (v.buf.buffer != VK_NULL_HANDLE) modelDestroyBuffer(device_, v.buf);
@@ -5147,6 +5181,35 @@ bool ModelRenderer::openSlot() {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(s.cmd, &bi) != VK_SUCCESS) return false;
+    if (gpuTimePool_ != VK_NULL_HANDLE) {
+        uint64_t t[2] = {0, 0};
+        if (gpuTimeValid_[slotIdx_] &&
+            vkGetQueryPoolResults(device_, gpuTimePool_, slotIdx_ * 2, 2, sizeof(t), t, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const double ms = (double)(t[1] - t[0]) * gpuTimePeriod_ * 1.0e-6;
+            gpuTimeSumMs_ += ms;
+            if (gpuAb_ && gpuAbSlot_[slotIdx_] >= 0) { gpuAbSum_[gpuAbSlot_[slotIdx_]] += ms; ++gpuAbN_[gpuAbSlot_[slotIdx_]]; }
+            if (++gpuTimeCount_ == 120) {
+                MV_LOG("ModelRenderer: GPU %.2f ms per frame (120 frames)\n", gpuTimeSumMs_ / 120.0);
+                gpuTimeSumMs_ = 0.0; gpuTimeCount_ = 0;
+            }
+        }
+        gpuTimeValid_[slotIdx_] = false;
+        gpuAbSlot_[slotIdx_] = -1;
+        if (gpuAb_ && modelLoaded_) {
+            const uint32_t f = gpuAbFrame_++, arm = (f / 30) % 4;
+            static const int kLook[4] = {0, 1, 2, 2};
+            natural_ = kLook[arm];
+            gpuAbFreeze_ = arm == 2;
+            gpuAbSlot_[slotIdx_] = (f >= 240 && f % 30 >= 6) ? (int)arm : -1;   // skip compiles and switches
+            if (f >= 360 && f % 120 == 0)
+                MV_LOG("GPUAB plain %.2f natural %.2f contact-sample %.2f contact-redraw %.2f ms (%u frames)\n",
+                       gpuAbSum_[0] / std::max(gpuAbN_[0], 1u), gpuAbSum_[1] / std::max(gpuAbN_[1], 1u),
+                       gpuAbSum_[2] / std::max(gpuAbN_[2], 1u), gpuAbSum_[3] / std::max(gpuAbN_[3], 1u), f);
+        }
+        vkCmdResetQueryPool(s.cmd, gpuTimePool_, slotIdx_ * 2, 2);
+        vkCmdWriteTimestamp(s.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuTimePool_, slotIdx_ * 2);
+    }
     slotOpen_ = true;
     slotView_ = 0;
     slotRecorded_ = false;
@@ -5156,6 +5219,10 @@ bool ModelRenderer::openSlot() {
 void ModelRenderer::submitSlot(bool wait) {
     if (!slotOpen_) return;
     FrameSlot& s = slots_[slotIdx_];
+    if (gpuTimePool_ != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp(s.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuTimePool_, slotIdx_ * 2 + 1);
+        gpuTimeValid_[slotIdx_] = true;
+    }
     vkEndCommandBuffer(s.cmd);
     slotOpen_ = false;
     vkResetFences(device_, 1, &s.fence);
@@ -5318,8 +5385,17 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // "shadowed" flag from shadowLayers_, which ensureShadowResources() sets.
     // Created after it, the first eye after a load packed "unshadowed" and drew
     // one frame with the other eye shadowed.
-    const bool shadowPass = lightingMode_ == LightingMode::Scene && !sceneLights_.empty() &&
-                            shadowsDirty_ && modelLoaded_ && !modelHidden_ && ensureShadowResources();
+    const bool shadowPass = (contactOn() || (lightingMode_ == LightingMode::Scene && !sceneLights_.empty())) &&
+                            !(gpuAbFreeze_ && shadowLayers_ == 8) && (shadowsDirty_ || (contactOn() && (keyShadowDirty_ || animShadowFrames_ > 0))) && modelLoaded_ && !modelHidden_ && ensureShadowResources();
+    uint32_t shadowMask = 0xFFFFFFFFu;   // layers to redraw
+    if (shadowPass && !shadowsDirty_) {
+        shadowMask = keyShadowDirty_ ? 1u : 0u;
+        if (animShadowFrames_ > 0) {
+            const uint32_t st = animShadowStep_++ % 24u;   // every second frame: key, open 1, key, open 2 ...
+            if (!(st & 1u)) shadowMask |= (st & 2u) ? 1u << (2u + st / 4u) : 1u;
+            --animShadowFrames_;
+        }
+    }
 
     // #168: record into the frame ring. Outside beginFrame()/endFrame() this
     // view opens its own slot and submits + waits at the end — the original
@@ -5337,7 +5413,9 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     }
     // The shadow pass rewrites the per-light shadow UBOs from the host while
     // recording; an earlier frame still on the GPU may be reading them.
-    if (shadowPass) waitAllInFlight();
+    // Partial updates need no wait: the key layer has one UBO per frame slot, and an
+    // open-sky layer's UBO is reused only after 24 frames (more than the ring holds).
+    if (shadowPass && shadowMask == 0xFFFFFFFFu) waitAllInFlight();
 
     // Turntable orbit (common/model_orbit.h): the scene transform S moves the
     // GEOMETRY (UniformBlock::scene, applied in pbr.vert); the camera, sky, IBL
@@ -5386,8 +5464,8 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Scene-light shadow maps, before the first eye that needs them: on load, on
     // a lighting change, and per frame only while an animation plays.
     if (shadowPass) {
-        recordShadowPass(cmd);
-        shadowsDirty_ = false;
+        recordShadowPass(cmd, shadowMask);
+        shadowsDirty_ = keyShadowDirty_ = false;
     }
 
     VkClearValue clears[3];
@@ -6134,8 +6212,9 @@ void ModelRenderer::destroyShadowResources(bool keepPipeline) {
 bool ModelRenderer::ensureShadowResources() {
     if (shadowFailed_) return false;
     const uint32_t n = (uint32_t)std::min<size_t>(sceneLights_.size(), MV_MAX_SCENE_LIGHTS);
-    if (n == 0) return false;
-    const uint32_t layers = n * 6;
+    const bool ortho = contactOn();
+    if (n == 0 && !ortho) return false;
+    const uint32_t layers = ortho ? 8u : n * 6;
     if (shadowRes_ == kShadowRes && shadowLayers_ == layers && shadowPipeline_ != VK_NULL_HANDLE) return true;
 
     auto fail = [&](const char* what) {
@@ -6253,11 +6332,13 @@ bool ModelRenderer::ensureShadowResources() {
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, layers},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, layers}};
     VkDescriptorPoolCreateInfo dpci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpci.maxSets = layers; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
+    const uint32_t sets = layers + (ortho ? kFramesInFlight : 0u);   // + the key layer, one per frame slot
+    ps[0].descriptorCount = ps[1].descriptorCount = sets;
+    dpci.maxSets = sets; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
     if (vkCreateDescriptorPool(device_, &dpci, nullptr, &shadowDescPool_) != VK_SUCCESS) return fail("descriptor pool");
-    shadowUbos_.resize(layers);
-    shadowSets_.assign(layers, VK_NULL_HANDLE);
-    for (uint32_t l = 0; l < layers; ++l) {
+    shadowUbos_.resize(sets);
+    shadowSets_.assign(sets, VK_NULL_HANDLE);
+    for (uint32_t l = 0; l < sets; ++l) {
         VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         dsai.descriptorPool = shadowDescPool_; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &dsLayout_;
         if (vkAllocateDescriptorSets(device_, &dsai, &shadowSets_[l]) != VK_SUCCESS) return fail("descriptor set");
@@ -6280,16 +6361,63 @@ bool ModelRenderer::ensureShadowResources() {
     return true;
 }
 
-void ModelRenderer::recordShadowPass(VkCommandBuffer cmd) {
-    const uint32_t n = shadowLayers_ / 6;
+// Orthographic light i of the contact shading, fitted to the model's bounding sphere
+// in world space (turntable applied). +Z is towards the viewer.
+bool ModelRenderer::contactLightMatrix(int i, float out[16], float dir[3]) const {
+    static const float kKey[3] = {-0.52f, 0.50f, 0.70f};
+    float mn[3], mx[3];
+    if (!getSceneBBox(mn, mx)) return false;
+    // Contact shading's open-sky directions: six, evenly spread, fixed to the model.
+    static const float kOpen[6][3] = {{0.707f, 0.577f, 0.408f}, {-0.707f, 0.577f, 0.408f}, {0.0f, 0.577f, -0.816f},
+                                      {0.0f, -0.577f, 0.816f}, {-0.707f, -0.577f, -0.408f}, {0.707f, -0.577f, -0.408f}};
+    const bool modelFixed = i >= 2;
+    const float* kd = modelFixed ? kOpen[i - 2] : kKey;
+    const glm::mat4 Sx = turntableGeometry() ? glm::make_mat4(sceneXf_) : glm::mat4(1.0f);
+    const glm::mat4 S = modelFixed ? glm::mat4(1.0f) : Sx;
+    const glm::vec3 lo(mn[0], mn[1], mn[2]), hi(mx[0], mx[1], mx[2]);
+    const glm::vec3 c = glm::vec3(S * glm::vec4(0.5f * (lo + hi), 1.0f));
+    const float scale = glm::length(glm::vec3(S[0]));
+    const float r = std::max(0.5f * glm::length(hi - lo) * scale * 1.08f, 1.0e-5f);
+    const glm::vec3 L = glm::normalize(glm::vec3(kd[0], kd[1], kd[2]));
+    const glm::vec3 up = std::fabs(L.y) > 0.95f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+    glm::mat4 vp = glm::orthoRH_ZO(-r, r, -r, r, 0.0f, 2.0f * r) * glm::lookAt(c + L * r, c, up);
+    glm::vec3 d = L;
+    if (modelFixed) {   // world -> model -> light, so the map's content does not depend on the turn
+        vp = vp * glm::inverse(Sx);
+        d = glm::normalize(glm::mat3(Sx) * L);
+    }
+    std::memcpy(out, glm::value_ptr(vp), 16 * sizeof(float));
+    dir[0] = d.x; dir[1] = d.y; dir[2] = d.z;
+    return true;
+}
+
+bool ModelRenderer::packShadowMap(int i, float* v) const {
+    float vp[16], dir[3];
+    if (!contactLightMatrix(i, vp, dir)) return false;
+    for (int c = 0; c < 4; ++c) {
+        v[c]     = 0.5f * vp[c * 4 + 0] + (c == 3 ? 0.5f : 0.0f);
+        v[4 + c] = 0.5f * vp[c * 4 + 1] + (c == 3 ? 0.5f : 0.0f);
+        v[8 + c] = vp[c * 4 + 2];
+    }
+    v[12] = dir[0]; v[13] = dir[1]; v[14] = dir[2]; v[15] = 0.012f /* softness, uv */;
+    return true;
+}
+
+void ModelRenderer::recordShadowPass(VkCommandBuffer cmd, uint32_t layerMask) {
+    const bool contact = contactOn();
+    const uint32_t n = contact ? 8u : shadowLayers_ / 6;
     VkDeviceSize voff = 0;
-    for (uint32_t li = 0; li < n && li < sceneLights_.size(); ++li) {
-        const ModelLight& L = sceneLights_[li];
+    for (uint32_t li = 0; li < n && (contact || li < sceneLights_.size()); ++li) {
+        static const ModelLight kNoLight;
+        if (contact && !(layerMask & (1u << li))) continue;
+        if (contact && li == 1) continue;   // unused
+        const ModelLight& L = contact ? kNoLight : sceneLights_[li];
         if (L.type == ModelLight::Type::Directional) continue;   // no cube for a distant light
         const glm::vec3 pos(L.position[0], L.position[1], L.position[2]);
         const glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(90.0f), 1.0f, kShadowNear, shadowFar_);
-        for (uint32_t f = 0; f < 6; ++f) {
-            const uint32_t layer = li * 6 + f;
+        for (uint32_t f = 0; f < (contact ? 1u : 6u); ++f) {
+            const uint32_t layer = contact ? li : li * 6 + f;
+            const uint32_t us = contact && li == 0 ? shadowLayers_ + slotIdx_ : layer;   // UBO / set
             const glm::vec3 fwd(kShadowFaceFwd[f][0], kShadowFaceFwd[f][1], kShadowFaceFwd[f][2]);
             const glm::vec3 up(kShadowFaceUp[f][0], kShadowFaceUp[f][1], kShadowFaceUp[f][2]);
             const glm::mat4 view = glm::lookAt(pos, pos + fwd, up);
@@ -6298,13 +6426,19 @@ void ModelRenderer::recordShadowPass(VkCommandBuffer cmd) {
                 static const float kIdent[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
                 std::memcpy(ub.scene, kIdent, sizeof(ub.scene)); // Scene-mode lights live in model space
             }
-            const glm::mat4 vp = proj * view;
+            glm::mat4 vp = proj * view;
+            if (contact) {
+                float m[16], d[3];
+                if (!contactLightMatrix((int)li, m, d)) return;
+                vp = glm::make_mat4(m);
+                if (turntableGeometry()) std::memcpy(ub.scene, sceneXf_, sizeof(ub.scene));
+            }
             std::memcpy(ub.viewProj, glm::value_ptr(vp), sizeof(ub.viewProj));
             std::memcpy(ub.view, glm::value_ptr(view), sizeof(ub.view));
             void* mapped = nullptr;
-            vkMapMemory(device_, shadowUbos_[layer].memory, 0, sizeof(UniformBlock), 0, &mapped);
+            vkMapMemory(device_, shadowUbos_[us].memory, 0, sizeof(UniformBlock), 0, &mapped);
             std::memcpy(mapped, &ub, sizeof(UniformBlock));
-            vkUnmapMemory(device_, shadowUbos_[layer].memory);
+            vkUnmapMemory(device_, shadowUbos_[us].memory);
 
             VkClearValue clear; clear.depthStencil = {1.0f, 0};
             VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -6316,7 +6450,7 @@ void ModelRenderer::recordShadowPass(VkCommandBuffer cmd) {
             VkRect2D sc = {{0, 0}, {kShadowRes, kShadowRes}};
             vkCmdSetViewport(cmd, 0, 1, &v);
             vkCmdSetScissor(cmd, 0, 1, &sc);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &shadowSets_[layer], 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &shadowSets_[us], 0, nullptr);
             if (defaultMatSet_ != VK_NULL_HANDLE)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 1, 1, &defaultMatSet_, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 2, 1, &iblSet_, 0, nullptr);

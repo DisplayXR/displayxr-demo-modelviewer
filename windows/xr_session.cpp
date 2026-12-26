@@ -499,6 +499,7 @@ bool CreateVulkanDevice(XrSessionManager& xr, VkPhysicalDevice physDevice, uint3
     // Enable features required by 3DGS compute shaders (only if available)
     VkPhysicalDeviceFeatures features = {};
     features.shaderInt64 = supportedFeatures2.features.shaderInt64;
+    features.samplerAnisotropy = supportedFeatures2.features.samplerAnisotropy;
     features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
 
     // 64-bit atomics are optional — sort.comp uses CAS fallback when

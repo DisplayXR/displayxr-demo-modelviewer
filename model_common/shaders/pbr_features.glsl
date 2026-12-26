@@ -38,4 +38,5 @@
 #define MV_FEAT_SCENE_LIGHTS   0x1000u  // LightingMode::Scene with lights
 #define MV_FEAT_STUDIO         0x2000u  // LightingMode::Studio rig
 #define MV_FEAT_DEBUG          0x4000u  // facing / transmission probe, Leia Viewer reference
-#define MV_FEAT_ALL            0x7FFFu
+#define MV_FEAT_NATURAL        0x8000u  // Sky mode: natural materials + contact shading
+#define MV_FEAT_ALL            0xFFFFu

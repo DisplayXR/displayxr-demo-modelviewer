@@ -29,6 +29,12 @@ ModelBuffer modelCreateBuffer(VkDevice device,
                         VkMemoryPropertyFlags memProps);
 
 // Destroy a buffer and free its memory.
+// A buffer the CPU rewrites per frame and the GPU reads several times per frame (moving
+// vertices, joints): GPU memory the CPU can write when there is any, else system memory.
+// Write-combined: write it in order, never read it back.
+ModelBuffer modelCreateDynamicBuffer(VkDevice device, VkPhysicalDevice physDevice,
+                                     VkDeviceSize size, VkBufferUsageFlags usage);
+
 void modelDestroyBuffer(VkDevice device, ModelBuffer& buf);
 
 struct ModelImage {

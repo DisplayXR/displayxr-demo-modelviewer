@@ -1034,6 +1034,7 @@ create_vulkan_device()
 
 	VkPhysicalDeviceFeatures features = {};
 	features.shaderInt64 = supported.shaderInt64;
+	features.samplerAnisotropy = supported.samplerAnisotropy;
 
 	VkDeviceCreateInfo dci = {};
 	dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

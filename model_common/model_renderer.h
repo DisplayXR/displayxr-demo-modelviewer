@@ -1074,7 +1074,7 @@ private:
     bool earlyZ_ = true;
     // pbrVariant()'s features argument may carry this bit (above MV_FEAT_ALL)
     // to ask for the opaque build.
-    static constexpr uint32_t kPbrOpaqueBuild = 1u << 15;
+    static constexpr uint32_t kPbrOpaqueBuild = 1u << 24;   // clear of the key fields above
     std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
     // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
     std::vector<uint32_t> materialFeatures_;
@@ -1193,6 +1193,14 @@ private:
     // DXR_MODELVIEWER_UNITY_REFERENCE=1: shade with the Unity Leia Viewer
     // emulation the Sky rig was fitted to (pbr.frag unityGammaRig), for A/B.
     bool        unityReference_ = false;
+    // Natural materials, the default Sky look (docs/natural-look.md):
+    // DXR_MODELVIEWER_NATURAL / debug.dxr.mv.natural = 0 off, 1 materials only,
+    // 2 materials + contact shading.
+    int         natural_ = 2;
+    bool naturalOn() const { return natural_ > 0 && !unityReference_ && !envIsHdri_ && lightingMode_ == LightingMode::Sky; }
+    bool contactOn() const { return natural_ > 1 && naturalOn(); }
+    bool contactLightMatrix(int i, float vp[16], float dir[3]) const;
+    bool packShadowMap(int i, float* v) const;
     // The Sky rig's weights (kSkyLooks in model_renderer.cpp).
     MvSkyLook   skyLook_{};
     std::string envName_ = "analytic sky";
@@ -1227,7 +1235,7 @@ private:
     // agree. Rendered on load / lighting change, per frame only while animating.
     bool createShadowImage(uint32_t res, uint32_t layers);   // image + views (+ clear)
     bool ensureShadowResources();                            // size for sceneLights_
-    void recordShadowPass(VkCommandBuffer cmd);
+    void recordShadowPass(VkCommandBuffer cmd, uint32_t layerMask);
     void destroyShadowResources(bool keepPipeline);
     VkImage        shadowImage_ = VK_NULL_HANDLE;
     VkDeviceMemory shadowMem_ = VK_NULL_HANDLE;
@@ -1243,6 +1251,25 @@ private:
     VkSampler        shadowSampler_ = VK_NULL_HANDLE;
     uint32_t shadowRes_ = 0, shadowLayers_ = 0;   // current image (1x1x1 = the placeholder)
     bool  shadowsDirty_ = true;
+    // Contact shading: layer 0 is the key light (world-fixed), layers 2-7 are open-sky
+    // directions fixed to the MODEL, so turning the model redraws layer 0 only.
+    bool  keyShadowDirty_ = false;
+    // A moving pose refreshes one layer every second frame (key and open-sky layers in turn):
+    // the light is soft, so the lag does not show.
+    uint32_t animShadowFrames_ = 0, animShadowStep_ = 0;
+    // DXR_MODELVIEWER_GPUTIME / debug.dxr.mv.gputime = 1: average GPU time per submitted frame, logged every 120.
+    VkQueryPool gpuTimePool_ = VK_NULL_HANDLE;
+    float  gpuTimePeriod_ = 1.0f;
+    double gpuTimeSumMs_ = 0.0;
+    uint32_t gpuTimeCount_ = 0;
+    bool   gpuTimeValid_[kFramesInFlight] = {};
+    // = 2: A/B inside one run. Every 30 frames the look changes:
+    // plain sky, natural materials, + contact shading with frozen shadow maps, + redraw.
+    bool   gpuAb_ = false, gpuAbFreeze_ = false;
+    uint32_t gpuAbFrame_ = 0;
+    int    gpuAbSlot_[kFramesInFlight] = {};
+    double gpuAbSum_[4] = {0, 0, 0, 0};
+    uint32_t gpuAbN_[4] = {0, 0, 0, 0};
     bool  shadowFailed_ = false;
     float shadowFar_ = 10.0f;                      // metres, set per model
     std::vector<char> matNoShadow_;                // per material: transmissive, casts none

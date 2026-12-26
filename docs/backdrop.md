@@ -19,13 +19,12 @@ physical depth and the glow the same physical size when the device is turned.
   zoom with the model.
 - **Never depth tested.** It is drawn first, with depth test and write off, so
   it cannot cut into the model or z-fight it at any trackball angle or zoom.
-- **The Leia viewer's glow, reproduced.** A single Gaussian spot behind the
-  model (sigma 0.85 display heights): 0.50 at the centre, 0.30 far out. That
-  app's `Background_Gradient` texture measures 0.33 / 0.063 / sigma 0.55; those
-  exact values read too dark on the panel, so the shape is kept and lifted,
-  about 1.08 display heights behind the glass. A fine two-octave grain fixed
-  to the wall (5%) stands in for the texture's film grain and carries the
-  wall's disparity.
+- **A smooth halo.** One Gaussian spot behind the model, a little above the
+  centre, 0.78 display heights wide, fading from centre to edge with no rim
+  (measured on the installed Leia viewer). The centre is held at display 0.55 on
+  the tint's brightest channel, so a light model never gets a white wall behind
+  it; the edge is at most 35% of the centre (linear) or 0.24. A fine two-octave
+  grain fixed to the wall (5%) carries the wall's disparity.
 - **Feature size grows with depth.** The mottle's period is `0.6 x d`, about
   six times the disparity at the wall, so a crosstalk ghost falls inside a
   feature and reads as slight softening.
@@ -57,8 +56,7 @@ Computed once per model at load (`ModelRenderer::computeBackdropPalette`):
   least 0.23 (that app uses 0.26; at 0.26 a dark model such as the red
   sentinel robot stood in front of a wall brighter than its own edges). The
   wall is glow x 2 x tint, computed in sRGB as that app does.
-  The brightest channel is capped at 0.75. So the centre is about the tint
-  itself and the far edge about 60% of it: a coloured spot in a lit surround.
+  The brightest channel is capped at 0.75.
   (The Leia viewer averages a lit render; this averages albedo.)
 - A model switch eases the colour over 0.4 s.
 
