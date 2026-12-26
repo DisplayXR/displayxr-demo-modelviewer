@@ -53,7 +53,7 @@
 #include "auto_fit.h"          // dxr::AutoFitVHeight / FitTransition — shared width-aware framing
 #include "auto_fit_canvas.h"   // dxr::AutoFitCanvas — the runtime-resolved viewport (shell tile)
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
-#include "model_safe_area.h"   // modelviewer::SafeArea — the fit runs clear of the chrome
+#include "model_safe_area.h"   // modelviewer::SafeArea — the rect the model is framed in
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"    // its Samples / Recent / folders
@@ -669,10 +669,10 @@ static void UpdateMcpAnimationTools();
 // the client-rect bootstrap (pixels) — the two are not comparable numbers, only
 // their aspects are, so anything logging them must say which it got.
 //
-// ...minus the viewer chrome (common/model_safe_area.h): the fit frames against the
-// rect under the top bar and left of the right rail (landscape) / above the bottom
-// dock (portrait), so no flat chrome sits over the model, and the render path
-// centres the model in it. The chrome is laid out in client pixels at the window's
+// The whole of it, whether the viewer chrome shows or not (common/model_safe_area.h).
+// Only under DXR_MODELVIEWER_FIT_SAFE_AREA=1 does the fit frame against the rect the
+// chrome leaves, under the top bar and left of the right rail (landscape) / above the
+// bottom dock (portrait), and the render path centres the model in it. The chrome is laid out in client pixels at the window's
 // DPI scale; its fractions apply to the runtime canvas (the same window). None in
 // see-through (no chrome) or for an undock launch (`--rect`: the page tile framed
 // against its full rect, and the copy must match it). Every caller of this function
@@ -3892,8 +3892,9 @@ static void RenderThreadFunc(
                             modelviewer::BuildSceneTransform(sceneXf, orbitPose,
                                                              inputSnapshot.viewParams.scaleFactor,
                                                              ScreenPlaneShiftNow(orbitPose.orientation));
-                            // Centre the model in the rect the chrome leaves (display XY
-                            // only; common/model_safe_area.h). --vh pins the framing: none.
+                            // Centre the model in the rect the fit used (display XY only;
+                            // common/model_safe_area.h): no offset on the whole window.
+                            // --vh pins the framing: none.
                             RECT cr = {};
                             if (g_vhOverride.load(std::memory_order_relaxed) <= 0.0f && GetClientRect(hwnd, &cr) &&
                                 cr.right > cr.left && cr.bottom > cr.top) {

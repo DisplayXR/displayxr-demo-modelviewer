@@ -2,15 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 /*!
  * @file
- * @brief  Framing clear of the chrome: the fit runs on the SAFE RECT, not the window.
+ * @brief  Which part of the window the model is framed in: the WHOLE window by default.
  *
- * On a 3D display the viewer chrome sits on the screen plane. A model framed against
- * the whole window has its base under the bottom dock (portrait) or its flank under the
- * right rail (landscape) -- flat UI drawn over content standing in front of it. So the
- * load-time fit (common/model_fit.h, whichever rule it is: the web rule, or the portrait
- * rule below aspect 1) runs on the part of the window the chrome leaves free
- * (mvbrowser::chrome_content_area: under the top bar, above the dock / left of the rail),
- * and the model is centred in that rect:
+ * The rule: the model is framed and centred on the full window, always, and the viewer
+ * chrome is a translucent overlay on top of it (model_common/browser/browser_hud.cpp,
+ * kChromeGlassAlpha). Why: the chrome fades away after a few seconds in 3D, and a model
+ * framed in the space beside it then looks too small and off-centre in an empty window.
+ * Refitting when the chrome comes and goes is worse, the model would jump each time. So
+ * the chrome never counts: the model has the same size and place with it or without it.
+ *
+ * The earlier rule framed the model in the SAFE RECT, the part of the window the chrome
+ * leaves free (mvbrowser::chrome_content_area: under the top bar, above the bottom dock in
+ * portrait / left of the right rail in landscape), so that no flat chrome covered content
+ * standing in front of the glass. It is kept for comparison behind one knob, read once per
+ * run: DXR_MODELVIEWER_FIT_SAFE_AREA=1 (Android: `setprop debug.dxr.mv.fit_safe_area 1`).
+ * SafeAreaFrom() is the one switch: every leg passes it the chrome's rect and frames
+ * against what comes back. With the whole window everything below is the identity (scale
+ * 1, offset 0); with the knob on:
  *
  *     viewport  = safe.w x safe.h                (the fit's input: only its aspect counts)
  *     vH        = fit(safe) x window.h / safe.h  (the rig's vH still spans the WINDOW)
@@ -20,16 +28,21 @@
  * The offset is a display-space XY translation applied to the scene transform AFTER
  * everything else (sceneXf[12], sceneXf[13]); z is untouched, so the screen-plane rule
  * (model_orbit.h: ~1/3 of the depth in front of the glass) and every depth decision are
- * exactly as before. The pivot, the zoom and the turn all happen about the safe centre.
+ * the same under both rules. The pivot, the zoom and the turn all happen about the centre
+ * of the rect (the window's centre by default).
  *
- * The safe rect is the chrome as LAID OUT, not as drawn: it does not change when the
- * chrome auto-hides in 3D (the model would jump every 4 s). See-through has no chrome, so
- * its safe rect is the whole window. An undock launch (Windows `--rect`) keeps the whole
- * window too: the page tile framed against its full rect and the copy has to match it.
+ * The safe rect is the chrome as LAID OUT, not as drawn: even with the knob on it does not
+ * change when the chrome auto-hides. See-through has no chrome and an undock launch
+ * (Windows `--rect`) has to match the page tile it came from: both are the whole window
+ * under either rule.
  */
 #pragma once
 
 #include <cmath>
+#include <cstdlib>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 namespace modelviewer {
 
@@ -56,10 +69,35 @@ struct SafeArea
 	}
 };
 
-//! From mvbrowser::chrome_content_area's out[4]; anything degenerate is the whole window.
-inline SafeArea
-SafeAreaFrom(const float f[4])
+//! DXR_MODELVIEWER_FIT_SAFE_AREA / debug.dxr.mv.fit_safe_area: only "1" brings back framing
+//! in the rect the chrome leaves; anything else, including unset, is the whole window.
+inline bool
+FitSafeAreaEnabled(const char *value)
 {
+	return value != nullptr && value[0] == '1' && value[1] == '\0';
+}
+
+//! The knob as set for this process, read once (an APK has no environment, so Android reads
+//! the system property; set it, then restart the app).
+inline bool
+FitSafeAreaKnob()
+{
+	static const bool on = [] {
+#if defined(__ANDROID__)
+		char prop[PROP_VALUE_MAX] = {};
+		if (__system_property_get("debug.dxr.mv.fit_safe_area", prop) > 0) return FitSafeAreaEnabled(prop);
+#endif
+		return FitSafeAreaEnabled(std::getenv("DXR_MODELVIEWER_FIT_SAFE_AREA"));
+	}();
+	return on;
+}
+
+//! The rect the model is framed in. `f` = mvbrowser::chrome_content_area's out[4]. The whole
+//! window unless `fitSafeArea`; then `f`, with anything degenerate the whole window too.
+inline SafeArea
+SafeAreaFrom(const float f[4], bool fitSafeArea = FitSafeAreaKnob())
+{
+	if (!fitSafeArea) return SafeArea{};
 	SafeArea a{f[0], f[1], f[2], f[3]};
 	return a.Valid() ? a : SafeArea{};
 }

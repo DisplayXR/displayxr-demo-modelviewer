@@ -579,10 +579,12 @@ divergences, both forced by the Linux window systems:
    shortcuts sheet, toasts and the TAB info panel. `HudRenderer` (Direct2D)
    stays Windows-only and is not used for it.
    The dock is a bottom bar in portrait and a right-edge rail in landscape;
-   every leg fits and centres the model in the rect the chrome leaves
-   (`common/model_safe_area.h`: the fit's viewport is that rect, vH is scaled
-   back to the window's, and a display-XY offset centres it; no chrome in
-   see-through or with `DXR_MODELVIEWER_CHROME=hide`). A setting change shows
+   every leg fits and centres the model on the FULL window, chrome or not, so
+   it never moves or resizes when the chrome auto-hides; the chrome is a
+   translucent overlay (`kChromeGlassAlpha`, `browser_hud.cpp`).
+   `DXR_MODELVIEWER_FIT_SAFE_AREA=1` (Android `debug.dxr.mv.fit_safe_area 1`)
+   restores framing in the rect the chrome leaves, for comparison; the one
+   switch is `SafeAreaFrom()` in `common/model_safe_area.h`. A setting change shows
    the kit's setting chip, derived from `ViewerState` in `browser_hud.cpp`;
    keyboard shortcuts no longer poke the chrome back in 3D. macOS dev lever:
    `kill -USR2 <pid>` cycles the lighting (as `kill -USR1` toggles Ctrl+T).

@@ -121,7 +121,9 @@ the kit's `dxr::ui::Chrome` from controls passed as data (`browser_hud.cpp`,
 It lays out by window size class (Compact under 600 dp, Medium, Expanded from 1024 dp;
 one merged bottom bar under 480 dp tall): labels drop first, then the lowest-priority
 controls fold into More. In 3D it fades after 4 s without input and comes back on any;
-in 2D it stays. In see-through mode there is no chrome at all, only the model.
+in 2D it stays. It is an overlay: the model is framed on the whole window
+(`common/model_safe_area.h`), and the bars' backing is thinner than the kit's
+(`kChromeGlassAlpha`) so the model reads through. In see-through mode there is no chrome at all, only the model.
 
 Each leg describes its state every frame (`mvbrowser::ViewerState`) and services what was
 pressed (`ViewerPress`): the 2D | 3D switch raises the same request as the leg's mode
