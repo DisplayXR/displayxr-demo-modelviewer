@@ -19,12 +19,13 @@
 # make_thumbs.py the exact silhouette. Writes <capture_dir>/<stem>.png + <stem>_mask.png.
 #
 # THE RIG. sim_display in its 3D mode renders the viewer's two views (the atlas, 2x1). A
-# thumbnail is small, so its depth is kept modest and mostly behind the glass:
+# thumbnail is small, so its depth is kept modest and about centred on the glass:
 # - DXR_DP_SIM_DISPLAY_NOMINAL_Z_M=1.2: the viewer twice as far from the panel as sim_display's
 #   default 0.6 m, which halves the disparity for the same framing;
-# - DXR_MODELVIEWER_SHIFT_ANGLE=0.05: 5 % of the model's depth in front of the glass instead of
-#   a third (model_orbit.h, ScreenPlaneShiftForTurn). A row's last field overrides it: Dexi
-#   keeps the viewer's third.
+# - DXR_MODELVIEWER_SHIFT_ANGLE=0.475: 47.5 % of the model's depth in front of the glass instead
+#   of a third (model_orbit.h, ScreenPlane). A row's last field overrides it: Dexi keeps the
+#   viewer's third. (The committed set was captured with the knob's earlier meaning, k = 0.05,
+#   which put (1 - k) / 2 of the depth in front: the same 47.5 %.)
 # Measured on the committed set (2nd to 98th percentile per model): disparity between
 # -1.7 % and +2.2 % of the thumbnail's width (make_thumbs.py --measure: + = behind). The
 # viewer's own tracking is off (DXR_TRACKING_PROVIDERS=0, DXR_VIEWER_POSE_PAGE=none) so the
@@ -45,7 +46,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
 # stem | file next to the binary | azimuth,elevation,zoom | animation hold (clip:seconds, or -)
-#   | share of the depth in front of the glass (optional; default 0.05)
+#   | share of the depth in front of the glass (optional; default 0.475)
 TABLE="
 sample|sample.glb|28,-10,0.8|-
 red_sentinel_robot|red_sentinel_robot.glb|30,-10,0.72|-
@@ -101,7 +102,7 @@ echo "$TABLE" | while IFS='|' read -r stem file pose hold front; do
     if [ $# -gt 0 ] && [[ " $* " != *" $stem "* ]]; then continue; fi
     model="$BIN_DIR/$file"
     [ -f "$model" ] || { echo "missing $model: build first (./scripts/build_macos.sh)" >&2; exit 1; }
-    knobs=(DXR_MODELVIEWER_START_POSE="$pose" DXR_MODELVIEWER_SHIFT_ANGLE="${front:-0.05}")
+    knobs=(DXR_MODELVIEWER_START_POSE="$pose" DXR_MODELVIEWER_SHIFT_ANGLE="${front:-0.475}")
     [ "$hold" != "-" ] && knobs+=(DXR_MODELVIEWER_ANIM_HOLD="$hold")
     capture "$model" "$OUT/$stem.png" "${knobs[@]}" DXR_MODELVIEWER_BACKDROP_TINT=model
     capture "$model" "$OUT/${stem}_mask.png" "${knobs[@]}" DXR_MODELVIEWER_BACKDROP_TINT=neutral

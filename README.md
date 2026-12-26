@@ -648,9 +648,8 @@ arguments), **3** = the link belongs to a sibling viewer that is not installed.
 samples the model's surface uniformly by triangle area (65,536 fixed-seed
 samples, bind pose) and frames on that sample instead of the bounding box. The
 model turns about the area-weighted median (x and z; y stays the box centre),
-the 75th-percentile depth toward the viewer is slid onto the screen plane (so
-about a quarter of the surface comes out of the glass, and it stays there under
-zoom), and the fit uses the 1st–99th percentile extents, capped so the full box
+a third of its depth comes out of the glass and two thirds sit behind it, and the
+fit uses the 1st–99th percentile extents, capped so the full box
 never fills more than 90% of the window. A thin tail, antenna or
 strap no longer shrinks the subject or pushes the body out of the glass. This
 is the web SDK's `addModel` rule
@@ -659,6 +658,17 @@ shared through displayxr-common's `robust_frame.h`, so an undocked product
 keeps its size **and** its depth placement. `DXR_MODELVIEWER_CENTER=box`
 (Android: `setprop debug.dxr.mv.center box`) restores the bounding-box rule;
 `--vh` still pins the scale under either rule.
+
+**A third of the depth in front, at every angle.** The screen plane follows the
+turn. For each new orientation the viewer measures the model's depth range along
+the view axis (the 5th to 95th percentile of the first 2048 surface samples) and
+puts the glass a third of that range behind the front. This holds for a lopsided
+model, such as a character with a long tail, at any yaw and pitch, and under zoom.
+An animated model is measured in its bind pose. `DXR_MODELVIEWER_SHIFT_ANGLE=<share>`
+(Android: `setprop debug.dxr.mv.shift_angle <share>`) sets another share of the
+depth in front of the glass; `off` fixes the screen plane at load, with the
+75th-percentile depth on the glass. The bounding-box rule keeps the box centre on
+the glass.
 
 **Animated models frame the pose they hold, not the whole clip.** "The box" above is,
 for an animated model, built from 24 samples of the active clip. It is centred on the

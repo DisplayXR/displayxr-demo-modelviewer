@@ -60,6 +60,7 @@
 #include "model_load_queue.h"  // models load in the background (common/)
 #include "model_auto_animation.h"  // modelviewer::AutoAnimation: the clip picker (Auto, or one looping clip)
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off (common/)
+#include "model_orbit.h"     // modelviewer::ScreenPlane: a third of the depth in front (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
 #include "model_safe_area.h"  // the fit runs clear of the viewer chrome (common/)
@@ -465,18 +466,11 @@ float g_scene_center[3] = {0.0f, 0.0f, 0.0f};
 // skeleton anchor is the box-centre analogue, so the per-frame pivot of a
 // skinned model is anchor + this (the Windows leg's g_robustDelta).
 float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
-// Per-angle depth split (the Windows leg's DXR_MODELVIEWER_SHIFT_ANGLE rule,
-// PR #210, k = 1/3): half the FIT extent about the pivot, model units. Each
-// frame the glass goes k x the extent's reach along the view axis in front of
-// the pivot (the support function of the extent's ellipsoid), so about a
-// third of the depth is in front at every angle.
-// Zero half sizes = no extent (box framing or no stats): the fixed slide applies.
-float g_depth_half[3] = {0.0f, 0.0f, 0.0f};
-// Depth box centre minus the pivot (ModelRenderer::getDepthBox). The pivot is
-// the surface median, which is not the middle of the depth range on a lopsided
-// model (a long tail), so the third is measured from the box centre.
-float g_depth_centre[3] = {0.0f, 0.0f, 0.0f};
-const float kDepthFrontK = 1.0f / 3.0f;
+// The screen plane follows the turn (common/model_orbit.h, shared with desktop):
+// a third of the depth in front of the glass at every orientation.
+// `setprop debug.dxr.mv.shift_angle <share>` sets the share, `off` restores the
+// fixed slide below, which box framing always has.
+modelviewer::ScreenPlane g_screen_plane;
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
 // display space after the rotation and scaled with the model, puts the p75 depth
@@ -755,18 +749,9 @@ build_splat_model(float angle, const Quat &tb, const float pivot[3])
 
 	// Depth slide along the view axis (+z is toward the viewer). Row 2 of the
 	// rotation gives each model axis's contribution to view depth.
-	float slide = g_screen_shift;
-	if (g_depth_half[0] > 0.0f || g_depth_half[1] > 0.0f || g_depth_half[2] > 0.0f) {
-		const Mat4 rot = mat4_mul(rottb, mat4_mul(roty, flip));
-		const float rz[3] = {rot.m[2], rot.m[6], rot.m[10]};
-		float reach2 = 0.0f, centre_depth = 0.0f;
-		for (int i = 0; i < 3; ++i) {
-			const float t = rz[i] * g_depth_half[i];
-			reach2 += t * t;
-			centre_depth += rz[i] * g_depth_centre[i];
-		}
-		slide = -(centre_depth + kDepthFrontK * std::sqrt(reach2));
-	}
+	const Mat4 rot = mat4_mul(rottb, mat4_mul(roty, flip));
+	const float view_axis[3] = {rot.m[2], rot.m[6], rot.m[10]};
+	const float slide = g_screen_plane.shiftForAxis(view_axis);
 	Mat4 push = mat4_identity();
 	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * slide;
 
@@ -1477,8 +1462,8 @@ frame_loaded_model(const char *path)
 		// is the desktop twin, mirrored by the web SDK's addModel,
 		// displayxr-web#327/#330): the recentre point becomes the PIVOT
 		// (area-weighted median x, box centre y, area-weighted median z), the
-		// area-weighted 75th-percentile depth goes on the glass through the
-		// separate g_screen_shift slide (~25% of the surface in front), and the
+		// screen plane follows the turn through a separate slide (a third of the
+		// depth in front of the glass, g_screen_plane), and the
 		// extents the fit frames are the 1st-99th percentile, capped so the
 		// full box (measured about the pivot) stays within 90% of the viewport.
 		// A thin outlier (tail, antenna) no longer drags any of the three.
@@ -1494,8 +1479,7 @@ frame_loaded_model(const char *path)
 			const char *how = "box (debug.dxr.mv.center=box)";
 			g_screen_shift = 0.0f;
 			g_robust_delta[0] = g_robust_delta[1] = g_robust_delta[2] = 0.0f;
-			g_depth_half[0] = g_depth_half[1] = g_depth_half[2] = 0.0f;
-			g_depth_centre[0] = g_depth_centre[1] = g_depth_centre[2] = 0.0f;
+			g_screen_plane.setFixed(0.0f);
 			if (!want_box) {
 				if (g_model.getCenteringFrame(kAutoFitFill, rc, rext, &zdp)) {
 					for (int i = 0; i < 3; ++i) {
@@ -1505,11 +1489,15 @@ frame_loaded_model(const char *path)
 					}
 					g_screen_shift = rc[2] - zdp;
 					if (!g_model.getTurnRadii(&g_turn_r99, &g_turn_rmax)) g_turn_r99 = g_turn_rmax = 0.0f;
-					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * rext[i];
-					g_model.getDepthBox(g_depth_half, g_depth_centre);
-					LOGI("Depth box: half=(%.3f,%.3f,%.3f) centre-pivot=(%.3f,%.3f,%.3f)", g_depth_half[0],
-					     g_depth_half[1], g_depth_half[2], g_depth_centre[0], g_depth_centre[1], g_depth_centre[2]);
-					how = "robust, screen plane follows the turn (k=1/3)";
+					const bool has_front = __system_property_get("debug.dxr.mv.shift_angle", prop) > 0;
+					const float front = modelviewer::DepthFrontFromString(has_front ? prop : nullptr);
+					g_screen_plane.set(g_model.getDepthPoints(), rc, front, g_screen_shift);
+					if (g_screen_plane.followsTurn()) {
+						LOGI("Screen plane: follows the turn, %.3f of the depth in front of the glass", front);
+						how = "robust, screen plane follows the turn";
+					} else {
+						how = "robust, screen plane fixed at load";
+					}
 				} else {
 					how = "box (no surface stats)";
 				}

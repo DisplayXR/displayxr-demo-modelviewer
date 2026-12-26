@@ -51,7 +51,10 @@ FetchContent_MakeAvailable(glm)
 FetchContent_Declare(displayxr_common_rules
     GIT_REPOSITORY https://github.com/DisplayXR/displayxr-common.git
     # feat/ui-kit (displayxr-common#106): displayxr::ui. Pinned by sha until tagged.
-    GIT_TAG        v2.43.0
+    # TODO: back to a tag once displayxr-common#107 (RobustScreenPlaneShiftForView and
+    #   samplePoints, the per-orientation screen plane) is merged and released. This is
+    #   that pull request's head commit, on top of v2.43.0.
+    GIT_TAG        34c9e90618c1074e7ce2d8b27a16be2d466bfba4
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)

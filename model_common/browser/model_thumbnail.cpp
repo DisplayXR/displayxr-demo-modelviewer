@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "model_thumbnail.h"
 
-#include "model_orbit.h"         // common/: BuildSceneTransform, ScreenPlaneShiftForTurn
+#include "model_orbit.h"         // common/: BuildSceneTransform, ScreenPlane
 #include "model_renderer.h"
 #include "model_vulkan_utils.h"
 
@@ -83,10 +83,9 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 	// The opening pose: clip 0 at 0 s, no turn, the samples' modest screen plane.
 	if (saved.animated) renderer.poseAnimation(0, 0.0f);
 	const XrPosef pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {pivot[0], pivot[1], pivot[2]}};
-	float half[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]}, centreOffset[3] = {0.0f, 0.0f, 0.0f};
-	renderer.getDepthBox(half, centreOffset);  // leaves both untouched without surface statistics
-	const float shift =
-	    modelviewer::ScreenPlaneShiftForTurn(pose.orientation, half, shot.screenPlaneK, restShift, centreOffset);
+	modelviewer::ScreenPlane screenPlane;  // the fixed slide without surface statistics
+	screenPlane.set(renderer.getDepthPoints(), pivot, shot.depthFront, restShift);
+	const float shift = screenPlane.shiftFor(pose.orientation);
 	float scene[16];
 	modelviewer::BuildSceneTransform(scene, pose, 1.0f, shift);
 	renderer.setSceneTransform(scene);

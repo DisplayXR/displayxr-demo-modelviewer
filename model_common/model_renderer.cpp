@@ -3148,7 +3148,7 @@ bool ModelRenderer::commitAdopt() {
     hasBBox_ = c.hasBBox_;
     numPrimitives_ = c.numPrimitives_;
     robustFrame_ = c.robustFrame_;
-    protoPts_ = std::move(c.protoPts_);
+    depthPts_ = std::move(c.depthPts_);
     turnR99_ = c.turnR99_;
     turnRMax_ = c.turnRMax_;
     turnRValid_ = c.turnRValid_;
@@ -3364,7 +3364,7 @@ void ModelRenderer::unloadModel() {
     waitAllInFlight();
     vkQueueWaitIdle(queue_);
     cleanupModel();
-    std::vector<float>().swap(protoPts_);
+    std::vector<float>().swap(depthPts_);
     loadedModelPath_.clear();
 }
 const std::string& ModelRenderer::modelPath() const { return loadedModelPath_; }
@@ -3415,6 +3415,7 @@ glm::mat4 nodeLocal(const ModelNode& n);  // defined with the animation code bel
 void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
                                         const std::vector<uint32_t>& indices) {
     robustFrame_ = dxr::RobustFrame{};
+    depthPts_.clear();
     turnRValid_ = false;
     turnR99_ = turnRMax_ = 0.0f;
     if (verts.empty() || indices.size() < 3 || primitives_.empty()) return;
@@ -3533,39 +3534,8 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
         View v;
         if (viewOf(pi, v)) sampler.addTriangles(v.pos, v.stride, v.vcount, v.idx, v.n, v.m);
     }
-    // EXPERIMENTAL (read only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): an area-weighted point set (16,384 points, fixed seed).
-    protoPts_.clear();
-    {
-        struct T { float a[3], b[3], c[3]; };
-        std::vector<T> tris; std::vector<double> cum; double total = 0.0;
-        for (size_t pi = 0; pi < primitives_.size(); ++pi) {
-            View pv;
-            if (!viewOf(pi, pv)) continue;
-            for (size_t ii = 0; ii + 2 < pv.n; ii += 3) {
-                T t; const uint32_t id[3] = {pv.idx[ii], pv.idx[ii + 1], pv.idx[ii + 2]};
-                if (id[0] >= pv.vcount || id[1] >= pv.vcount || id[2] >= pv.vcount) continue;
-                float* dst[3] = {t.a, t.b, t.c};
-                for (int v = 0; v < 3; ++v) placeVertex(pv, id[v], dst[v]);
-                const float e1[3] = {t.b[0]-t.a[0], t.b[1]-t.a[1], t.b[2]-t.a[2]}, e2[3] = {t.c[0]-t.a[0], t.c[1]-t.a[1], t.c[2]-t.a[2]};
-                const float cx = e1[1]*e2[2]-e1[2]*e2[1], cy = e1[2]*e2[0]-e1[0]*e2[2], cz = e1[0]*e2[1]-e1[1]*e2[0];
-                const double area = 0.5 * std::sqrt((double)cx*cx + (double)cy*cy + (double)cz*cz);
-                if (!(area > 0.0) || !std::isfinite(area)) continue;
-                total += area; tris.push_back(t); cum.push_back(total);
-            }
-        }
-        if (!tris.empty() && total > 0.0) {
-            uint64_t s = 0x9E3779B97F4A7C15ull;
-            auto rnd = [&]() { s = s * 6364136223846793005ull + 1442695040888963407ull; return (double)(s >> 11) * (1.0 / 9007199254740992.0); };
-            const int N = 16384; protoPts_.reserve((size_t)N * 3);
-            for (int k = 0; k < N; ++k) {
-                const size_t ti = (size_t)(std::lower_bound(cum.begin(), cum.end(), rnd() * total) - cum.begin());
-                const T& t = tris[std::min(ti, tris.size() - 1)];
-                float u = (float)rnd(), v = (float)rnd(); if (u + v > 1.0f) { u = 1.0f - u; v = 1.0f - v; }
-                for (int i = 0; i < 3; ++i) protoPts_.push_back(t.a[i] + u * (t.b[i] - t.a[i]) + v * (t.c[i] - t.a[i]));
-            }
-        }
-    }
     if (!sampler.compute(robustFrame_)) return;
+    depthPts_ = sampler.samplePoints();   // the screen plane's points (getDepthPoints)
     const dxr::RobustFrame& f = robustFrame_;
     MV_LOG("surface stats (%d area-weighted samples over %zu tris): median=(%.3f, %.3f, %.3f) "
             "p75z=%.3f p01=(%.3f, %.3f, %.3f) p99=(%.3f, %.3f, %.3f)\n",
@@ -3574,15 +3544,16 @@ void ModelRenderer::computeSurfaceStats(const std::vector<ModelVertex>& verts,
 
     // Turn radii about the pivot's vertical axis (common/model_fit.h, the
     // portrait rule): r99 = the area-weighted 99th percentile of the surface's
-    // horizontal distance from the pivot (the protoPts_ sample), rMax = the
+    // horizontal distance from the pivot (16,384 samples), rMax = the
     // farthest vertex. An animated model's rMax is re-measured over its clip by
     // recomputeAnimatedBounds, which runs next.
     {
         const float px = f.pivot[0], pz = f.pivot[2];
+        const std::vector<float> pts = sampler.samplePoints(16384);
         std::vector<float> r;
-        r.reserve(protoPts_.size() / 3);
-        for (size_t i = 0; i + 2 < protoPts_.size(); i += 3)
-            r.push_back(std::hypot(protoPts_[i] - px, protoPts_[i + 2] - pz));
+        r.reserve(pts.size() / 3);
+        for (size_t i = 0; i + 2 < pts.size(); i += 3)
+            r.push_back(std::hypot(pts[i] - px, pts[i + 2] - pz));
         float rMax = 0.0f;
         for (size_t pi = 0; pi < primitives_.size(); ++pi) {
             View pv;
@@ -3621,19 +3592,6 @@ bool ModelRenderer::getCenteringFrame(float fill, float outPivot[3], float outFi
     // measured about the pivot, exactly as the web SDK does.
     dxr::RobustFitExtent(robustFrame_, mn, mx, fill, outFitExtent, outPivot);
     if (outScreenPlaneZ) *outScreenPlaneZ = robustFrame_.zdpDepth;
-    return true;
-}
-
-bool ModelRenderer::getDepthBox(float outHalf[3], float outCentreOffset[3]) const {
-    float mn[3], mx[3];
-    if (!robustFrame_.valid || !getSceneBBox(mn, mx)) return false;
-    const dxr::RobustFrame& f = robustFrame_;
-    // The same pivot getCenteringFrame returns: median x and z, scene-box centre y.
-    const float pivot[3] = {f.pivot[0], 0.5f * (mn[1] + mx[1]), f.pivot[2]};
-    for (int i = 0; i < 3; ++i) {
-        outHalf[i] = 0.5f * (f.p99[i] - f.p01[i]);
-        outCentreOffset[i] = 0.5f * (f.p01[i] + f.p99[i]) - pivot[i];
-    }
     return true;
 }
 

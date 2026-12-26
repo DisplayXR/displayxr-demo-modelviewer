@@ -20,7 +20,7 @@ struct ThumbnailShot {
 	float canvasHeightM = 0.194f;   // the canvas's physical height (sim_display's panel)
 	float viewerZ = 1.2f;           // the fixed viewer's distance from the canvas, metres
 	float ipd = 0.06f;              // the fixed viewer's eye separation, metres
-	float screenPlaneK = 0.05f;     // the share of the depth in front of the glass
+	float depthFront = 0.475f;      // the share of the depth in front of the glass
 	float margin = 1.12f;           // the crop box = the silhouettes' larger side x this
 };
 

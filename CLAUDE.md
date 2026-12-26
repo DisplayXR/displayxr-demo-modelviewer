@@ -265,16 +265,20 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   resting pose and the cat opened at the bottom of the window. Shared by all four
   legs (Android compiles model_renderer.cpp). `DXR_MODELVIEWER_ANIM_BOX=swept`
   restores the swept union.
-- **The screen plane follows the turn (default on every leg).** A slide fixed at load is right
-  only at the rest pose: a model deep along one axis sits behind the glass once turned side-on.
-  So each frame the slide is k x the fit extent's half-reach along the view axis at the current
-  orientation (`modelviewer::ScreenPlaneShiftForTurn`, common/model_orbit.h), k = 1/3: about a
-  third of the depth in front of the glass, two thirds behind, at every angle.
-  `DXR_MODELVIEWER_SHIFT_ANGLE=<k>` sets k and `=off` restores the rest-pose p75 slide; box
-  framing (`DXR_MODELVIEWER_CENTER=box`) keeps its plain box-centre plane. Android applies the
-  same formula in its own transform (`build_splat_model`). Two experimental alternatives stay
-  opt-in on the Windows leg only: `DXR_MODELVIEWER_SHIFT_ANGLE_PCT=<q>` (the q-th percentile of
-  the surface's depth toward the viewer, from 16,384 area-weighted points) and
+- **The screen plane follows the turn (default on every leg): exactly a third of the depth in
+  front of the glass, at every orientation.** A slide fixed at load is right only at the rest
+  pose, and a per-axis box cannot describe a tail at an oblique angle, so the depth range is
+  measured on points: `modelviewer::ScreenPlane` (common/model_orbit.h) projects
+  `ModelRenderer::getDepthPoints()` (the first 2048 `dxr::RobustFrameSampler` samples in draw
+  order, bind pose, relative to the load-time pivot) onto the view axis whenever that axis
+  changes, and slides the model so a third of the 5th..95th percentile range is in front. The
+  maths is `dxr::RobustScreenPlaneShiftForView` in displayxr-common's `robust_frame.h`, shared
+  with the web SDK: don't change it here alone. All legs, Android and the thumbnail included,
+  use the one class. `DXR_MODELVIEWER_SHIFT_ANGLE=<share>` (Android
+  `debug.dxr.mv.shift_angle`) sets the share in front and `=off` restores the rest-pose p75
+  slide; box framing (`DXR_MODELVIEWER_CENTER=box`) keeps its plain box-centre plane. The knob
+  used to be k, with (1 - k) / 2 of the depth in front; 1/3 is the same in both, and the
+  thumbnails' old 0.05 is now 0.475. One experimental alternative stays opt-in on the Windows leg:
   `DXR_MODELVIEWER_SHIFT_RADIAL=<k>` (a fixed k x the horizontal radius about the pivot).
 
 - **glTF `alphaMode` (`model_alpha.h`, `assets/alpha_test.glb`).** Pass order in

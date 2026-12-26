@@ -291,9 +291,10 @@ struct ModelRenderer {
     //!   outPivot     = (area-weighted median x, AABB centre y, area-weighted
     //!                  median z): the point the turntable turns about
     //!   outScreenPlaneZ = area-weighted 75th-percentile z, +z toward the
-    //!                  viewer: the depth put on the glass (~25% of the surface
-    //!                  in front of it) by a SEPARATE slide, not by moving the
-    //!                  pivot (common/model_orbit.h)
+    //!                  viewer: the depth on the glass when the screen plane is
+    //!                  fixed at load (DXR_MODELVIEWER_SHIFT_ANGLE=off). By
+    //!                  default the plane follows the turn, measured on
+    //!                  getDepthPoints() (common/model_orbit.h)
     //!   outFitExtent = per-axis 1st-99th percentile, but never so small that
     //!                  the full AABB measured about the pivot exceeds 90% of
     //!                  the viewport once the fit scales to `fill`
@@ -308,14 +309,11 @@ struct ModelRenderer {
     //! turns, which the box diagonal hypot(W, D) overstates for anything that
     //! is not a box. False when getCenteringFrame is.
     bool getTurnRadii(float* outR99, float* outRMax) const;
-    //! The box the screen plane is placed against (common/model_orbit.h,
-    //! ScreenPlaneShiftForTurn): `outHalf` = half the surface's 1st..99th
-    //! percentile extent, `outCentreOffset` = that box's centre minus the
-    //! getCenteringFrame pivot. The pivot is the surface MEDIAN, which is not
-    //! the middle of the depth range on a lopsided model (a character with a
-    //! long tail), so the depth split has to be measured from the box centre.
-    //! False when getCenteringFrame is.
-    bool getDepthBox(float outHalf[3], float outCentreOffset[3]) const;
+    //! The points the screen plane is measured on (common/model_orbit.h,
+    //! ScreenPlane): the first dxr::kRobustDepthPoints area-weighted surface
+    //! samples in draw order, packed xyz, bind pose, in the space of the
+    //! getCenteringFrame pivot. Empty when getCenteringFrame is false.
+    const std::vector<float>& getDepthPoints() const { return depthPts_; }
     // Smoothed world-space centroid of the active skeleton (mean joint
     // position), updated by updateAnimation. Lets the platform bind the
     // display rig to a moving/skinned subject so it stays centered + at the
@@ -1304,16 +1302,11 @@ private:
 
     // getCenteringFrame() input, from computeSurfaceStats at load.
     dxr::RobustFrame robustFrame_;
-    // EXPERIMENTAL (used only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): area-weighted surface points (xyz), kept for a per-orientation
-    // percentile of depth (the all-angle screen plane).
-    std::vector<float> protoPts_;
+    std::vector<float> depthPts_;   // getDepthPoints(), from computeSurfaceStats
     // getTurnRadii() output, from computeSurfaceStats (+ the clip sweep).
     float turnR99_ = 0.0f;
     float turnRMax_ = 0.0f;
     bool  turnRValid_ = false;
-public:
-    const std::vector<float>& protoSurfacePoints() const { return protoPts_; }
-private:
     void computeSurfaceStats(const std::vector<ModelVertex>& verts,
                              const std::vector<uint32_t>& indices);
 

@@ -29,24 +29,40 @@
  * so C stays on the convergence plane. Keys, mouse, touch and hands all feed
  * the same state and therefore agree by construction.
  *
- * SCREEN-PLANE SLIDE (#192, robust framing). C is the turn PIVOT, but the
- * depth put on the glass is a separate one (the surface's 75th percentile,
- * model_fit.h), so S carries one more display-space term:
+ * SCREEN-PLANE SLIDE (robust framing). C is the turn PIVOT, but the depth put
+ * on the glass is a separate one, so S carries one more display-space term:
  *
- *     S = T(0, 0, sf · shift) · Scale(sf) · R(Q)⁻¹ · T(−C),
- *     shift = pivot.z − screenPlaneZ   (model units, fixed at load; 0 = box)
+ *     S = T(0, 0, sf · shift) · Scale(sf) · R(Q)⁻¹ · T(−C)
  *
  * The slide is applied AFTER the rotation, along the view axis, and scales
- * with zoom, so the screen-plane depth stays on the glass at rest and under
- * zoom while the model still turns about its median. This is the web SDK's
- * `fitTo(center, extent, { screenPlaneZ })` (displayxr-web#330).
+ * with zoom, so the screen plane holds under zoom while the model still turns
+ * about its median.
+ *
+ * THE RULE: A THIRD OF THE DEPTH IN FRONT, AT EVERY ORIENTATION. `shift`
+ * follows the turn (ScreenPlane below). With d = the view axis toward the
+ * viewer in model space (ViewAxisInModel), the depths of the model's surface
+ * samples about the pivot are z_i = (p_i − C) · d, and
+ *
+ *     lo, hi = 5th, 95th percentile of z
+ *     shift  = −(hi − (hi − lo) / 3)
+ *
+ * It is measured on the samples, not on a box: the pivot is the surface
+ * median, which is not the middle of the depth range on a lopsided model (a
+ * character with a long tail), and no per-axis box describes a tail at an
+ * oblique angle. The maths is displayxr-common's
+ * dxr::RobustScreenPlaneShiftForView (robust_frame.h), the rule shared with
+ * the web SDK; the points are ModelRenderer::getDepthPoints().
  */
 #pragma once
 
 #include <openxr/openxr.h>
 
+#include "robust_frame.h"  // displayxr-common: dxr::RobustScreenPlaneShiftForView
+
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
+#include <vector>
 
 namespace modelviewer {
 
@@ -83,42 +99,76 @@ inline void BuildSceneTransform(float out[16], const XrPosef& orbit, float scale
     out[15] = 1.f;
 }
 
-//! THE SCREEN PLANE FOLLOWS THE TURN (the default on every leg). A slide fixed
-//! at load is right only at the rest pose: a model deep along one axis sits
-//! behind the glass once turned side-on. So each frame the slide is
-//! -k x the fit extent's reach along the view axis at the current orientation
-//! (the support function of the extent's ellipsoid, half sizes about the
-//! pivot), which keeps about a fraction k of the depth in front of the glass
-//! at every angle. k = 1/3 is the product rule.
-//!
-//! `DXR_MODELVIEWER_SHIFT_ANGLE` (Android `debug.dxr.mv.shift_angle`) sets k;
-//! `off` or a negative value restores the rest-pose slide. Returns < 0 for off.
-inline float TurnFollowingK(const char* value) {
-    if (value == nullptr || value[0] == '\0') return 1.f / 3.f;
-    if (value[0] == 'o' || value[0] == 'O' || value[0] == '-') return -1.f;
-    char* end = nullptr;
-    const float k = std::strtof(value, &end);
-    return (end == value) ? 1.f / 3.f : k;
+//! The view axis (toward the viewer) in model space at orbit orientation `q`:
+//! the display z of a model point p about the pivot is dot(p, axis).
+inline void ViewAxisInModel(const XrQuaternionf& q, float axis[3]) {
+    axis[0] = 2.f * (q.x * q.z + q.w * q.y);
+    axis[1] = 2.f * (q.y * q.z - q.w * q.x);
+    axis[2] = 1.f - 2.f * (q.x * q.x + q.y * q.y);
 }
 
-//! The slide for BuildSceneTransform's `screenPlaneShift` at orientation `q`.
-//! `halfExtent` all zero (box framing, no surface stats) or k < 0 returns
-//! `restPoseShift`, the load-time slide.
-//!
-//! `centreOffset` (optional) = the depth box's centre minus the pivot, model
-//! units (ModelRenderer::getDepthBox). The pivot is the surface median, which
-//! sits toward the bulk of a lopsided model; without the offset the fraction
-//! in front is measured from the pivot and comes out far below k.
-inline float ScreenPlaneShiftForTurn(const XrQuaternionf& q, const float halfExtent[3], float k,
-                                     float restPoseShift, const float* centreOffset = nullptr) {
-    if (k < 0.f || (halfExtent[0] <= 0.f && halfExtent[1] <= 0.f && halfExtent[2] <= 0.f)) return restPoseShift;
-    // Display z of a model point p about the pivot is (r02, r12, r22) . p.
-    const float dx = 2.f * (q.x * q.z + q.w * q.y), dy = 2.f * (q.y * q.z - q.w * q.x),
-                dz = 1.f - 2.f * (q.x * q.x + q.y * q.y);
-    const float a = halfExtent[0] * dx, b = halfExtent[1] * dy, c = halfExtent[2] * dz;
-    const float centreDepth =
-        centreOffset ? dx * centreOffset[0] + dy * centreOffset[1] + dz * centreOffset[2] : 0.f;
-    return -(centreDepth + k * std::sqrt(a * a + b * b + c * c));
+//! `DXR_MODELVIEWER_SHIFT_ANGLE` (Android `debug.dxr.mv.shift_angle`): the
+//! share of the depth in front of the glass, a third by default; `off` or a
+//! negative value restores the slide fixed at load. Returns < 0 for off.
+inline float DepthFrontFromString(const char* value) {
+    if (value == nullptr || value[0] == '\0') return dxr::kRobustDepthFront;
+    if (value[0] == 'o' || value[0] == 'O' || value[0] == '-') return -1.f;
+    char* end = nullptr;
+    const float front = std::strtof(value, &end);
+    return (end == value) ? dxr::kRobustDepthFront : front;
 }
+
+//! The screen plane of the loaded model: BuildSceneTransform's
+//! `screenPlaneShift` for the current orientation (the rule in the file
+//! comment). Set once per load; shiftFor() measures again only when the view
+//! axis changes and never allocates. Not synchronised.
+class ScreenPlane {
+public:
+    //! `points` = ModelRenderer::getDepthPoints(), `pivot` = the
+    //! getCenteringFrame pivot in the same (bind pose) space. An animated
+    //! model's pivot follows its skeleton afterwards, but the points stay
+    //! relative to this one. `front` = the share in front of the glass.
+    //! No points (box framing, no surface stats) or front < 0: every
+    //! orientation gets `fixedShift`, the slide fixed at load.
+    void set(const std::vector<float>& points, const float pivot[3], float front, float fixedShift) {
+        points_ = points;
+        for (int i = 0; i < 3; ++i) pivot_[i] = pivot[i];
+        front_ = front;
+        fixedShift_ = fixedShift;
+        measured_ = false;
+    }
+    //! The slide fixed at load, at every orientation.
+    void setFixed(float fixedShift) {
+        points_.clear();
+        front_ = -1.f;
+        fixedShift_ = fixedShift;
+        measured_ = false;
+    }
+    bool followsTurn() const { return front_ >= 0.f && points_.size() >= 3; }
+
+    float shiftFor(const XrQuaternionf& q) {
+        float axis[3];
+        ViewAxisInModel(q, axis);
+        return shiftForAxis(axis);
+    }
+    float shiftForAxis(const float axis[3]) {
+        if (!followsTurn()) return fixedShift_;
+        if (!measured_ || axis[0] != axis_[0] || axis[1] != axis_[1] || axis[2] != axis_[2]) {
+            shift_ = dxr::RobustScreenPlaneShiftForView(points_.data(), points_.size() / 3, pivot_, axis, front_);
+            for (int i = 0; i < 3; ++i) axis_[i] = axis[i];
+            measured_ = true;
+        }
+        return shift_;
+    }
+
+private:
+    std::vector<float> points_;
+    float pivot_[3] = {0.f, 0.f, 0.f};
+    float front_ = -1.f;
+    float fixedShift_ = 0.f;
+    float axis_[3] = {0.f, 0.f, 0.f};
+    float shift_ = 0.f;
+    bool measured_ = false;
+};
 
 } // namespace modelviewer

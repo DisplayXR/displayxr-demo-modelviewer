@@ -814,43 +814,15 @@ static float g_robustDelta[3] = {0.0f, 0.0f, 0.0f};
 // turntable turns about g_fitCenter (the pivot) and this puts the p75 depth on
 // the glass (common/model_orbit.h). Written at load, read by the render thread.
 static std::atomic<float> g_screenPlaneShift{0.0f};
-// The screen plane follows the TURN (the default; common/model_orbit.h): each frame the slide is
-// -k x the subject's half-reach along the view axis at the current orientation, so a third of the
-// depth stays in front of the glass at every angle. DXR_MODELVIEWER_SHIFT_ANGLE=<k> sets k,
-// =off restores the rest-pose slide. < 0 = off (also under box framing).
-static std::atomic<float> g_protoAngleK{-1.0f};
-static std::atomic<float> g_protoHalfX{0.0f}, g_protoHalfY{0.0f}, g_protoHalfZ{0.0f};
-// Depth box centre minus the pivot (ModelRenderer::getDepthBox): the third in front is measured
-// from the box centre, not from the pivot (the surface median).
-static std::atomic<float> g_protoCentreX{0.0f}, g_protoCentreY{0.0f}, g_protoCentreZ{0.0f};
-// DXR_MODELVIEWER_SHIFT_ANGLE_PCT=<q> (e.g. 0.75): the EXACT all-angle rule. Each time the
-// orientation changes, the glass goes to the q-th percentile of the surface's depth toward the
-// viewer at that orientation (area-weighted points, so a thin tail carries little weight).
-static std::atomic<float> g_protoPct{-1.0f};
-static float g_protoPivot[3] = {0, 0, 0};
-static float ProtoPctShift(const XrQuaternionf& q) {
-    static XrQuaternionf lastQ{0, 0, 0, 0}; static float last = 0.0f; static std::vector<float> proj;
-    const std::vector<float>& pts = g_modelRenderer.protoSurfacePoints();
-    if (pts.size() < 3) return 0.0f;
-    if (q.x == lastQ.x && q.y == lastQ.y && q.z == lastQ.z && q.w == lastQ.w && proj.size() == pts.size() / 3) return last;
-    lastQ = q;
-    const float dx = 2.f * (q.x * q.z + q.w * q.y), dy = 2.f * (q.y * q.z - q.w * q.x),
-                dz = 1.f - 2.f * (q.x * q.x + q.y * q.y);
-    const size_t n = pts.size() / 3; proj.resize(n);
-    for (size_t i = 0; i < n; ++i)
-        proj[i] = dx * (pts[3*i] - g_protoPivot[0]) + dy * (pts[3*i+1] - g_protoPivot[1]) + dz * (pts[3*i+2] - g_protoPivot[2]);
-    const size_t kth = (size_t)(g_protoPct.load(std::memory_order_relaxed) * (float)(n - 1) + 0.5f);
-    std::nth_element(proj.begin(), proj.begin() + (std::min)(kth, n - 1), proj.end());
-    last = -proj[(std::min)(kth, n - 1)];   // shift = pivot depth - screen-plane depth
-    return last;
-}
-static float ProtoAngleShift(const XrQuaternionf& q, float fallback) {
-    if (g_protoPct.load(std::memory_order_relaxed) >= 0.0f) return ProtoPctShift(q);
-    const float half[3] = {g_protoHalfX.load(std::memory_order_relaxed), g_protoHalfY.load(std::memory_order_relaxed),
-                           g_protoHalfZ.load(std::memory_order_relaxed)};
-    const float centre[3] = {g_protoCentreX.load(std::memory_order_relaxed), g_protoCentreY.load(std::memory_order_relaxed),
-                             g_protoCentreZ.load(std::memory_order_relaxed)};
-    return modelviewer::ScreenPlaneShiftForTurn(q, half, g_protoAngleK.load(std::memory_order_relaxed), fallback, centre);
+// The screen plane follows the TURN (the default; common/model_orbit.h): a third of the depth in
+// front of the glass at every orientation. DXR_MODELVIEWER_SHIFT_ANGLE=<share> sets the share,
+// =off restores the slide fixed at load, which box framing always has. Set at load, read by the
+// render thread, hence the mutex.
+static std::mutex g_screenPlaneMutex;
+static modelviewer::ScreenPlane g_screenPlane;
+static float ScreenPlaneShiftNow(const XrQuaternionf& q) {
+    std::lock_guard<std::mutex> lock(g_screenPlaneMutex);
+    return g_screenPlane.shiftFor(q);
 }
 
 static void ApplyAutoFitForLoadedScene_locked() {
@@ -898,36 +870,22 @@ static void ApplyAutoFitForLoadedScene_locked() {
             }
         }
         (void)howShift;
-        float depthHalf[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]}, depthCentre[3] = {0.0f, 0.0f, 0.0f};
-        if (how[0] == 'r') g_modelRenderer.getDepthBox(depthHalf, depthCentre);
-        g_protoHalfX.store(depthHalf[0], std::memory_order_relaxed);
-        g_protoHalfY.store(depthHalf[1], std::memory_order_relaxed);
-        g_protoHalfZ.store(depthHalf[2], std::memory_order_relaxed);
-        g_protoCentreX.store(depthCentre[0], std::memory_order_relaxed);
-        g_protoCentreY.store(depthCentre[1], std::memory_order_relaxed);
-        g_protoCentreZ.store(depthCentre[2], std::memory_order_relaxed);
-        g_protoAngleK.store(-1.0f, std::memory_order_relaxed);
-        g_protoPivot[0] = center[0]; g_protoPivot[1] = center[1]; g_protoPivot[2] = center[2];
-        g_protoPct.store(-1.0f, std::memory_order_relaxed);
-        if (const char* pq = std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE_PCT")) {
-            const float qv = (float)std::atof(pq);
-            if (qv > 0.0f && qv < 1.0f) {
-                g_protoPct.store(qv, std::memory_order_relaxed);
-                LOG_INFO("Screen-plane shift: all-angle percentile (experimental) q=%.2f over %zu surface points, pivot=(%.3f, %.3f, %.3f)",
-                         qv, g_modelRenderer.protoSurfacePoints().size() / 3, center[0], center[1], center[2]);
-            }
-        }
         // Default on under robust centring; box framing keeps its plain box-centre plane.
-        if (how[0] == 'r' && !std::getenv("DXR_MODELVIEWER_SHIFT_RADIAL")) {
-            const float k = modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE"));
-            g_protoAngleK.store(k, std::memory_order_relaxed);
-            if (k >= 0.0f) {
-                LOG_INFO("Screen-plane shift: follows the turn, k=%.3f depth box half=(%.3f, %.3f, %.3f) centre-pivot=(%.3f, %.3f, %.3f) -> "
-                         "glass %.3f in front of the pivot facing +z, %.3f facing +x",
-                         k, depthHalf[0], depthHalf[1], depthHalf[2], depthCentre[0], depthCentre[1], depthCentre[2],
-                         depthCentre[2] + k * depthHalf[2], depthCentre[0] + k * depthHalf[0]);
+        {
+            std::lock_guard<std::mutex> lock(g_screenPlaneMutex);
+            if (robustCentring && !std::getenv("DXR_MODELVIEWER_SHIFT_RADIAL")) {
+                const float front = modelviewer::DepthFrontFromString(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE"));
+                g_screenPlane.set(g_modelRenderer.getDepthPoints(), center, front, shift);
+                if (g_screenPlane.followsTurn()) {
+                    const float facingZ[3] = {0.0f, 0.0f, 1.0f}, facingX[3] = {1.0f, 0.0f, 0.0f};
+                    LOG_INFO("Screen-plane shift: follows the turn, %.3f of the depth in front of the glass -> "
+                             "glass %.3f in front of the pivot facing +z, %.3f facing +x",
+                             front, -g_screenPlane.shiftForAxis(facingZ), -g_screenPlane.shiftForAxis(facingX));
+                } else {
+                    LOG_INFO("Screen-plane shift: rest-pose slide (DXR_MODELVIEWER_SHIFT_ANGLE=off)");
+                }
             } else {
-                LOG_INFO("Screen-plane shift: rest-pose slide (DXR_MODELVIEWER_SHIFT_ANGLE=off)");
+                g_screenPlane.setFixed(shift);
             }
         }
         g_screenPlaneShift.store(shift, std::memory_order_relaxed);
@@ -967,7 +925,7 @@ static void ApplyAutoFitForLoadedScene_locked() {
             const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
             const float nominal[3] = {g_xr->nominalViewerX, g_xr->nominalViewerY, g_xr->nominalViewerZ};
             g_lookScale = modelviewer::NominalLookAroundScaleForFit(
-                lookBoxC, lookBoxE, center, ProtoAngleShift(rest, g_screenPlaneShift.load(std::memory_order_relaxed)), vh,
+                lookBoxC, lookBoxE, center, ScreenPlaneShiftNow(rest), vh,
                 (float)g_windowWidth / (float)g_windowHeight, (float)g_windowHeight, (float)g_xr->displayPixelHeight,
                 g_xr->displayHeightM, nominal, ViewSafeArea());
             LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
@@ -3935,7 +3893,7 @@ static void RenderThreadFunc(
                             float sceneXf[16];
                             modelviewer::BuildSceneTransform(sceneXf, orbitPose,
                                                              inputSnapshot.viewParams.scaleFactor,
-                                                             ProtoAngleShift(orbitPose.orientation, g_screenPlaneShift.load(std::memory_order_relaxed)));
+                                                             ScreenPlaneShiftNow(orbitPose.orientation));
                             // Centre the model in the rect the chrome leaves (display XY
                             // only; common/model_safe_area.h). --vh pins the framing: none.
                             RECT cr = {};

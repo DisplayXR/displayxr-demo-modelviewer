@@ -392,6 +392,7 @@ if(MODELVIEWER_BUILD_TESTS)
     )
     target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../openxr_includes)  # model_orbit.h
+    target_link_libraries(model_safe_area_tests PRIVATE displayxr::rules)  # robust_frame.h (model_orbit.h)
     add_test(NAME model_safe_area_tests COMMAND model_safe_area_tests)
 
     # glTF alphaMode: the pass each material lands in and the back-to-front

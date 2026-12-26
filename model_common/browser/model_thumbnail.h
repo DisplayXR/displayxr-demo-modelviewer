@@ -16,8 +16,8 @@
 //   - a FIXED viewer: two eyes 60 mm apart, centred, 1.2 m from a 0.194 m tall square
 //     canvas (the samples' sim_display rig, NOMINAL_Z_M=1.2), never the tracked eyes; so it
 //     is the same picture whether the panel is in 2D or 3D, and whatever the window;
-//   - modest depth, mostly behind the glass: 5 % of the depth in front of the screen plane
-//     (the samples' DXR_MODELVIEWER_SHIFT_ANGLE=0.05);
+//   - modest depth, about centred on the glass: 47.5 % of it in front of the screen plane
+//     (the samples' DXR_MODELVIEWER_SHIFT_ANGLE=0.475);
 //   - the opaque look with its backdrop wall, even when the app runs see-through; no hands,
 //     no chrome;
 //   - each view rendered at 768 px, cropped to one square box shared by both views (the
