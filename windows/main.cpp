@@ -2221,7 +2221,9 @@ static void ApplyForwardedLaunch(HWND hwnd, const dxr::LaunchArgs& a) {
         // depending on whether it opened a new window or moved an old one.
         RECT want = {x, y, x + a.rectW, y + a.rectH};
         if (!g_borderless.load()) {
-            AdjustWindowRect(&want, (DWORD)GetWindowLong(hwnd, GWL_STYLE), FALSE);
+            // The frame at THIS window's DPI: AdjustWindowRect uses the 96-dpi frame.
+            AdjustWindowRectExForDpi(&want, (DWORD)GetWindowLong(hwnd, GWL_STYLE), FALSE,
+                                     (DWORD)GetWindowLong(hwnd, GWL_EXSTYLE), GetDpiForWindow(hwnd));
         }
         LOG_INFO("Forwarded launch: moving to (%d,%d %dx%d) [content (%d,%d %dx%d)]",
                  (int)want.left, (int)want.top, (int)(want.right - want.left),
@@ -2844,7 +2846,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const DWORD style = (borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW) | (DWORD)keep;
         SetWindowLong(hwnd, GWL_STYLE, (LONG)style);
         RECT want = {tl.x, tl.y, tl.x + client.right, tl.y + client.bottom};
-        AdjustWindowRect(&want, style, FALSE);
+        // The frame at THIS window's DPI. AdjustWindowRect uses the 96-dpi frame, so on a
+        // scaled display the window came back smaller by the difference at every
+        // see-through OFF, and the model with it.
+        AdjustWindowRectExForDpi(&want, style, FALSE, (DWORD)GetWindowLong(hwnd, GWL_EXSTYLE),
+                                 GetDpiForWindow(hwnd));
         // Transparent mode floats above other apps (the avatar behavior):
         // clicks punched through to a window behind activate it, but the
         // scene stays on top. Ctrl+T off returns to the normal z-band.
