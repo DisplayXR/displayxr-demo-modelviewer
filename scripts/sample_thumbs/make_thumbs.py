@@ -84,9 +84,9 @@ def disparity(v0, v1, m0, side, block=11, maxd=80):
             if s < best:
                 best, bd = s, d
         ds.append(bd)
-    # The atlas's view 1 minus view 0, negated: + = behind the glass (uncrossed), - = in front.
-    # (Checked against DXR_MODELVIEWER_SHIFT_ANGLE: k = 1 puts the whole model in front.)
-    ds = -np.array(ds, np.float32) / side
+    # Where view 1 (the right eye's) shows a patch, minus where view 0 shows it: + = behind
+    # the glass (uncrossed: the right eye sees it further right), - = in front.
+    ds = np.array(ds, np.float32) / side
     return np.percentile(ds, [2, 50, 98])
 
 

@@ -12,15 +12,18 @@
 
 namespace mvbrowser {
 
-// The capture rig (see above). The defaults are the samples' rig.
+// The capture rig (see above). The defaults are the samples' rig. The depth a tile shows
+// against its width goes with ipd / viewerZ, whatever the tile's size: 0.12 sits between a
+// hand-held panel's viewer and a desk panel's, so a model keeps about its true proportions
+// on both. (The first rig stood at 1.2 m: every model looked pressed flat.)
 struct ThumbnailShot {
 	uint32_t viewPx = 768;          // each view is rendered at viewPx x viewPx ...
 	uint32_t side = 512;            // ... and cropped and resampled to side x side
 	float canvasFill = 0.6f;        // the model's larger fit extent on the canvas's height
 	float canvasHeightM = 0.194f;   // the canvas's physical height (sim_display's panel)
-	float viewerZ = 1.2f;           // the fixed viewer's distance from the canvas, metres
+	float viewerZ = 0.5f;           // the fixed viewer's distance from the canvas, metres
 	float ipd = 0.06f;              // the fixed viewer's eye separation, metres
-	float depthFront = 0.475f;      // the share of the depth in front of the glass
+	float depthFront = 1.0f / 3.0f; // the share of the depth in front of the glass
 	float margin = 1.12f;           // the crop box = the silhouettes' larger side x this
 };
 

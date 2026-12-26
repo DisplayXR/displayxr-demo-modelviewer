@@ -80,7 +80,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 		saved.animated = renderer.getPlaybackInfo(name, saved.clip, count, saved.time, duration, playing);
 	}
 
-	// The opening pose: clip 0 at 0 s, no turn, the samples' modest screen plane.
+	// The opening pose: clip 0 at 0 s, no turn, the viewer's own screen plane.
 	if (saved.animated) renderer.poseAnimation(0, 0.0f);
 	const XrPosef pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {pivot[0], pivot[1], pivot[2]}};
 	modelviewer::ScreenPlane screenPlane;  // the fixed slide without surface statistics

@@ -35,7 +35,7 @@ shows the left view. A single-view thumbnail shows flat in 3D.
 A user's model gets the same kind of view pair the first time it opens
 (`model_thumbnail.{h,cpp}`, `ThumbnailOnOpen`): once it has loaded and settled (30 frames
 and a second), one offscreen pair of its OPENING view is rendered from a fixed, centred
-nominal viewer (the samples' rig: 1.2 m, 60 mm between the views, `ThumbnailShot`), at the
+nominal viewer (the samples' rig: 0.5 m, 60 mm between the views, `ThumbnailShot`), at the
 opening pose of its first animation, on the normal opaque backdrop, without UI; cropped
 around the model like the samples, graded like them, and written off the render thread
 as `<key>_2x1.png` in the thumbnail cache (`thumbnail_cache.{h,cpp}`). The key is

@@ -13,11 +13,11 @@
 // model, a mild grade):
 //   - the opening pose: no turn (yaw 0, pitch 0), the robust centring every leg opens
 //     with, animated models at clip 0, 0 s; never where the user has turned it since;
-//   - a FIXED viewer: two eyes 60 mm apart, centred, 1.2 m from a 0.194 m tall square
-//     canvas (the samples' sim_display rig, NOMINAL_Z_M=1.2), never the tracked eyes; so it
+//   - a FIXED viewer: two eyes 60 mm apart, centred, 0.5 m from a 0.194 m tall square
+//     canvas (the samples' sim_display rig, NOMINAL_Z_M=0.5), never the tracked eyes; so it
 //     is the same picture whether the panel is in 2D or 3D, and whatever the window;
-//   - modest depth, about centred on the glass: 47.5 % of it in front of the screen plane
-//     (the samples' DXR_MODELVIEWER_SHIFT_ANGLE=0.475);
+//   - the depth in about its true proportion to the width (thumbnail_shot.h), a third of it
+//     in front of the screen plane, as the model opens;
 //   - the opaque look with its backdrop wall, even when the app runs see-through; no hands,
 //     no chrome;
 //   - each view rendered at 768 px, cropped to one square box shared by both views (the
