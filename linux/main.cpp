@@ -452,10 +452,10 @@ static float g_robustDelta[3] = {0.0f, 0.0f, 0.0f};
 // turntable turns about g_fitCenter (the pivot) and this puts the p75 depth on
 // the glass (common/model_orbit.h).
 static float g_screenPlaneShift = 0.0f;
-// The screen plane follows the turn (common/model_orbit.h): half the fit extent about the
-// pivot and k (1/3 by default, DXR_MODELVIEWER_SHIFT_ANGLE). Zero / negative = rest-pose slide.
-static float g_turnHalf[3] = {0.0f, 0.0f, 0.0f};
-static float g_turnK = -1.0f;
+// The screen plane follows the turn (common/model_orbit.h): a third of the depth in front of
+// the glass at every orientation (DXR_MODELVIEWER_SHIFT_ANGLE sets the share, =off the fixed
+// slide above, which box framing always has).
+static modelviewer::ScreenPlane g_screenPlane;
 
 // Rig position for this frame: a pinned axis tracks the smoothed animated
 // centroid; an unpinned axis stays at the user-driven camera position.
@@ -1634,11 +1634,13 @@ static void ApplyAutoFitForLoadedScene() {
             g_modelRenderer, modelviewer::CenteringFromString(std::getenv("DXR_MODELVIEWER_CENTER")),
             g_fitFill, center, extent, g_robustDelta, &g_screenPlaneShift);
         robustCentring = how[0] == 'r';
-        {
-            const bool robust = how[0] == 'r';
-            g_turnK = robust ? modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE")) : -1.0f;
-            for (int i = 0; i < 3; ++i) g_turnHalf[i] = robust ? 0.5f * extent[i] : 0.0f;
-            if (g_turnK >= 0.0f) LOG_INFO("Screen-plane shift: follows the turn, k=%.3f", g_turnK);
+        if (robustCentring) {
+            const float front = modelviewer::DepthFrontFromString(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE"));
+            g_screenPlane.set(g_modelRenderer.getDepthPoints(), center, front, g_screenPlaneShift);
+            if (g_screenPlane.followsTurn())
+                LOG_INFO("Screen-plane shift: follows the turn, %.3f of the depth in front of the glass", front);
+        } else {
+            g_screenPlane.setFixed(g_screenPlaneShift);
         }
         LOG_INFO("Centering: %s - box centre=(%.3f, %.3f, %.3f) extent=(%.3f, %.3f, %.3f) -> "
                  "pivot=(%.3f, %.3f, %.3f) screen-plane z=%.3f fit extent=(%.3f, %.3f, %.3f)",
@@ -1687,7 +1689,7 @@ static void ApplyAutoFitForLoadedScene() {
             modelviewer::LookRoomEnabled(std::getenv("DXR_MODELVIEWER_LOOK_ROOM"))) {
             const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
             const float sc = modelviewer::NominalLookAroundScaleForFit(
-                lookBoxC, lookBoxE, center, modelviewer::ScreenPlaneShiftForTurn(rest, g_turnHalf, g_turnK, g_screenPlaneShift),
+                lookBoxC, lookBoxE, center, g_screenPlane.shiftFor(rest),
                 vh, (float)::g_windowW / (float)::g_windowH, (float)::g_windowH, g_lookDisplayPx, g_lookDisplayHeightM,
                 g_lookNominal, g_fitSafe);
             LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
@@ -1753,8 +1755,8 @@ static void TryAutoLoadBundledEnvironment() {
 }
 
 static void NoteModelLoaded(const std::string &path, bool userFile = true);  // below g_thumbs
-// Models load in the background (model_load_queue.h): the model on screen stays, and
-// usable, until the new one is ready. Pumped between frames.
+// Models load in the background (model_load_queue.h): a wait animation takes the old
+// model's place until the new one is ready. Pumped between frames.
 static modelviewer::ModelLoadQueue g_loads;
 // While the Library shows, the missing pictures of the user's models in it are made
 // without opening them (thumbnail_backfill.h). Ticked between frames, after g_loads.
@@ -2866,10 +2868,9 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
     }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
-    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
-        v.toast = "Loading...";
-        v.toast_alpha = 1.0f;
-    }
+    // A model is loading: the wait animation in place of the old model. See-through draws no
+    // HUD, so there the old model stays until the new one is in.
+    v.loading = g_loads.UpdateWait(g_modelRenderer, mvbrowser::available() && !g_transparentBg);
     return v;
 }
 
@@ -3506,7 +3507,7 @@ int main(int argc, char** argv) {
             {
                 float sceneXf[16];
                 modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
-                                                 modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
+                                                 g_screenPlane.shiftFor(orbitPose.orientation));
                 // Centre the model in the rect the fit used (display XY only; common/
                 // model_safe_area.h): no offset on the whole window, none under --vh.
                 if (g_vhOverride <= 0.0f && g_windowW > 0 && g_windowH > 0) {

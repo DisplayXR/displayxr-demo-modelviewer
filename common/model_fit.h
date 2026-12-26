@@ -61,10 +61,10 @@
  *
  *     pivot        = (area-weighted median x, box centre y, area-weighted
  *                    median z): what the turntable turns about
- *     screen plane = area-weighted 75th-percentile depth toward the viewer
- *                    (~25% of the surface in front of the glass), applied as
- *                    a SEPARATE display-space slide of (pivot.z - p75) x fit x
- *                    zoom (model_orbit.h), so it holds under zoom and the
+ *     screen plane = a third of the 5th..95th-percentile depth range in front
+ *                    of the glass, measured along the view axis at the CURRENT
+ *                    orientation, applied as a SEPARATE display-space slide x
+ *                    fit x zoom (model_orbit.h), so it holds under zoom and the
  *                    model still turns about its median
  *     extent       = per-axis 1st..99th percentile, but never so small that
  *                    the FULL box, measured about the pivot, exceeds 90% of
@@ -176,8 +176,9 @@ CenteringFromString(const char *value)
 //! `getRobustSceneBounds`. Under Robust (and when the renderer has surface
 //! stats) `center` becomes the PIVOT and `extent` the guarded robust extent
 //! from `getCenteringFrame(fill, ...)`; `outScreenPlaneShift` receives
-//! pivot.z - p75 (model units: the slide model_orbit.h applies so p75 lands on
-//! the glass); `outDelta` receives (pivot - box centre): a leg that re-centres
+//! pivot.z - p75 (model units: the slide fixed at load, which puts the
+//! 75th-percentile depth on the glass; model_orbit.h's ScreenPlane uses it only
+//! when it does not follow the turn); `outDelta` receives (pivot - box centre): a leg that re-centres
 //! on the animated skeleton every frame adds it to that anchor, so the robust
 //! frame holds while the model moves. Otherwise (Box, or no stats) nothing
 //! changes and both outputs are zero: the box centre on the glass, exactly the

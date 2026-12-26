@@ -291,9 +291,10 @@ struct ModelRenderer {
     //!   outPivot     = (area-weighted median x, AABB centre y, area-weighted
     //!                  median z): the point the turntable turns about
     //!   outScreenPlaneZ = area-weighted 75th-percentile z, +z toward the
-    //!                  viewer: the depth put on the glass (~25% of the surface
-    //!                  in front of it) by a SEPARATE slide, not by moving the
-    //!                  pivot (common/model_orbit.h)
+    //!                  viewer: the depth on the glass when the screen plane is
+    //!                  fixed at load (DXR_MODELVIEWER_SHIFT_ANGLE=off). By
+    //!                  default the plane follows the turn, measured on
+    //!                  getDepthPoints() (common/model_orbit.h)
     //!   outFitExtent = per-axis 1st-99th percentile, but never so small that
     //!                  the full AABB measured about the pivot exceeds 90% of
     //!                  the viewport once the fit scales to `fill`
@@ -308,6 +309,11 @@ struct ModelRenderer {
     //! turns, which the box diagonal hypot(W, D) overstates for anything that
     //! is not a box. False when getCenteringFrame is.
     bool getTurnRadii(float* outR99, float* outRMax) const;
+    //! The points the screen plane is measured on (common/model_orbit.h,
+    //! ScreenPlane): the first dxr::kRobustDepthPoints area-weighted surface
+    //! samples in draw order, packed xyz, bind pose, in the space of the
+    //! getCenteringFrame pivot. Empty when getCenteringFrame is false.
+    const std::vector<float>& getDepthPoints() const { return depthPts_; }
     // Smoothed world-space centroid of the active skeleton (mean joint
     // position), updated by updateAnimation. Lets the platform bind the
     // display rig to a moving/skinned subject so it stays centered + at the
@@ -321,6 +327,7 @@ struct ModelRenderer {
     //! not at all (model_raycast.h). The depth source of the depth-aware
     //! cursor (XR_DXR_cursor_depth). Cheap: per-cluster BVH, no allocation.
     bool raycast(const float origin[3], const float dir[3], float& tOut) const {
+        if (modelHidden_) return false;  // the cursor must not rest on what is not drawn
         if (!sceneXfSet_) return raycaster_.raycast(origin, dir, tOut);
         // Locate space -> model space through S⁻¹. `dir` is not renormalised,
         // so t stays in the caller's (locate-space) units.
@@ -490,6 +497,12 @@ struct ModelRenderer {
     void targetExtent(uint32_t& w, uint32_t& h) const { w = width_; h = height_; }
     //! Draw the overlay hook (hands) or not; a capture shows the model alone.
     void setOverlayEnabled(bool on) { overlayEnabled_ = on; }
+    //! Leave the loaded model out of the picture: renderEye() still draws the
+    //! backdrop, the lighting's sky and the overlay, but no primitive, no shadow and
+    //! no coverage, and raycast() hits nothing. The model stays loaded, so showing it
+    //! again costs nothing. ModelLoadQueue sets it while another model loads.
+    void setModelHidden(bool hidden) { modelHidden_ = hidden; }
+    bool modelHidden() const { return modelHidden_; }
     //! The playhead, and a pose at any clip and time: sets the clip, poses it
     //! at `time` and keeps the paused state. A capture poses clip 0 at 0 s
     //! (the opening pose), renders, and poses the saved state back.
@@ -733,6 +746,7 @@ private:
     uint32_t vpHeight_ = 0;
     bool initialized_ = false;
     bool modelLoaded_ = false;
+    bool modelHidden_ = false;   // setModelHidden()
     std::string loadedModelPath_;
     uint32_t numPrimitives_ = 0;
 
@@ -1296,16 +1310,11 @@ private:
 
     // getCenteringFrame() input, from computeSurfaceStats at load.
     dxr::RobustFrame robustFrame_;
-    // EXPERIMENTAL (used only with DXR_MODELVIEWER_SHIFT_ANGLE_PCT): area-weighted surface points (xyz), kept for a per-orientation
-    // percentile of depth (the all-angle screen plane).
-    std::vector<float> protoPts_;
+    std::vector<float> depthPts_;   // getDepthPoints(), from computeSurfaceStats
     // getTurnRadii() output, from computeSurfaceStats (+ the clip sweep).
     float turnR99_ = 0.0f;
     float turnRMax_ = 0.0f;
     bool  turnRValid_ = false;
-public:
-    const std::vector<float>& protoSurfacePoints() const { return protoPts_; }
-private:
     void computeSurfaceStats(const std::vector<ModelVertex>& verts,
                              const std::vector<uint32_t>& indices);
 

@@ -96,6 +96,11 @@ bool IsEnvironment(const std::string &path)
     return ext == ".hdr";
 }
 
+double NowSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 }  // namespace
 
 ModelLoadQueue::ModelLoadQueue() = default;
@@ -127,7 +132,7 @@ void ModelLoadQueue::Submit(const std::shared_ptr<Job> &job)
 
 void ModelLoadQueue::Load(ModelRenderer &renderer, const std::string &path, Done done, Stage stage)
 {
-    Cancel(renderer);
+    Drop(renderer);
     CancelBackground();  // the user comes first
     auto job = std::make_shared<Job>();
     job->requested = path;
@@ -138,10 +143,13 @@ void ModelLoadQueue::Load(ModelRenderer &renderer, const std::string &path, Done
     active_ = job;
     activeSince_ = std::chrono::steady_clock::now();
     if (job->env) {
+        EndWait(renderer);     // an environment lights the model on screen; nothing to hide
         job->finished = true;  // the render thread sets it in Pump
         job->path = path;
         return;
     }
+    wait_.begin(NowSeconds());
+    renderer.setModelHidden(wait_.hidesModel());
     MV_LOG("ModelLoadQueue: loading %s in the background\n", path.c_str());
     EnsureWorker();
     Submit(job);
@@ -155,6 +163,18 @@ bool ModelLoadQueue::LoadNow(ModelRenderer &renderer, const std::string &path)
 }
 
 void ModelLoadQueue::Cancel(ModelRenderer &renderer)
+{
+    Drop(renderer);
+    EndWait(renderer);
+}
+
+void ModelLoadQueue::EndWait(ModelRenderer &renderer)
+{
+    wait_.end();
+    renderer.setModelHidden(false);
+}
+
+void ModelLoadQueue::Drop(ModelRenderer &renderer)
 {
     if (!active_) return;
     active_->cancel.store(true);
@@ -174,6 +194,7 @@ void ModelLoadQueue::Pump(ModelRenderer &renderer)
     auto finish = [&](bool ok) {
         adopting_ = false;
         active_.reset();
+        EndWait(renderer);  // before `done`: the new model, or the old one again
         ModelLoadOutcome out;
         out.ok = ok;
         out.requested = job->requested;
@@ -208,10 +229,11 @@ void ModelLoadQueue::Pump(ModelRenderer &renderer)
     finish(r == 1);
 }
 
-bool ModelLoadQueue::ShowLoading(double afterSeconds) const
+float ModelLoadQueue::UpdateWait(ModelRenderer &renderer, bool canShow)
 {
-    if (!active_) return false;
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - activeSince_).count() >= afterSeconds;
+    wait_.setCanShow(canShow);
+    renderer.setModelHidden(wait_.hidesModel());
+    return wait_.alpha(NowSeconds());
 }
 
 bool ModelLoadQueue::PrepareBackground(const std::string &path, const ModelRenderer::PrepareConfig &config,
@@ -259,6 +281,7 @@ void ModelLoadQueue::CancelBackground()
 
 bool ModelLoadQueue::Shutdown(int waitMs)
 {
+    wait_.end();  // no renderer here: its cleanup(), or the next UpdateWait(), shows the model
     if (!shared_) {
         active_.reset();
         background_.reset();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "model_thumbnail.h"
 
-#include "model_orbit.h"         // common/: BuildSceneTransform, ScreenPlaneShiftForTurn
+#include "model_orbit.h"         // common/: BuildSceneTransform, ScreenPlane
 #include "model_renderer.h"
 #include "model_vulkan_utils.h"
 
@@ -80,15 +80,18 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 		saved.animated = renderer.getPlaybackInfo(name, saved.clip, count, saved.time, duration, playing);
 	}
 
-	// The opening pose: clip 0 at 0 s, no turn, the samples' modest screen plane.
+	// The opening pose: clip 0 at 0 s, no turn, the viewer's own screen plane.
 	if (saved.animated) renderer.poseAnimation(0, 0.0f);
 	const XrPosef pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {pivot[0], pivot[1], pivot[2]}};
-	const float half[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]};
-	const float shift = modelviewer::ScreenPlaneShiftForTurn(pose.orientation, half, shot.screenPlaneK, restShift);
+	modelviewer::ScreenPlane screenPlane;  // the fixed slide without surface statistics
+	screenPlane.set(renderer.getDepthPoints(), pivot, shot.depthFront, restShift);
+	const float shift = screenPlane.shiftFor(pose.orientation);
 	float scene[16];
 	modelviewer::BuildSceneTransform(scene, pose, 1.0f, shift);
 	renderer.setSceneTransform(scene);
 	renderer.setOverlayEnabled(false);
+	const bool wasHidden = renderer.modelHidden();  // another model is loading (model_load_queue.h)
+	renderer.setModelHidden(false);
 	renderer.beginContentMaskFrame(false);  // a capture adds nothing to the frame's mask
 
 	// One image: the opaque views in the top row, the see-through ones (for the
@@ -181,6 +184,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 
 	// The viewer as it was.
 	renderer.setOverlayEnabled(true);
+	renderer.setModelHidden(wasHidden);
 	if (saved.sceneSet) {
 		renderer.setSceneTransform(saved.scene);
 	} else {

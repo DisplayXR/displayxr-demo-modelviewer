@@ -356,6 +356,14 @@ if(MODELVIEWER_BUILD_TESTS)
     target_include_directories(model_clip_sequencer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     add_test(NAME model_clip_sequencer_tests COMMAND model_clip_sequencer_tests)
 
+    # The wait while a model loads (load_wait.h): the animation's fade and phase, and
+    # when the old model is hidden. Header-only, pure C++.
+    add_executable(load_wait_tests
+        tests/load_wait_tests.cpp
+    )
+    target_include_directories(load_wait_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME load_wait_tests COMMAND load_wait_tests)
+
     # The depth cursor's CPU ray cast (model_raycast.h): the nearest hit, and a
     # build that stops when told to (a cancelled background load). Pure C++.
     add_executable(model_raycast_tests
@@ -392,6 +400,8 @@ if(MODELVIEWER_BUILD_TESTS)
         tests/model_safe_area_tests.cpp
     )
     target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+    target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../openxr_includes)  # model_orbit.h
+    target_link_libraries(model_safe_area_tests PRIVATE displayxr::rules)  # robust_frame.h (model_orbit.h)
     add_test(NAME model_safe_area_tests COMMAND model_safe_area_tests)
     add_test(NAME model_safe_area_tests_knob COMMAND model_safe_area_tests)
     set_tests_properties(model_safe_area_tests_knob PROPERTIES
