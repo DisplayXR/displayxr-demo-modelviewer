@@ -472,6 +472,10 @@ float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
 // third of the depth is in front at every angle.
 // Zero half sizes = no extent (box framing or no stats): the fixed slide applies.
 float g_depth_half[3] = {0.0f, 0.0f, 0.0f};
+// Depth box centre minus the pivot (ModelRenderer::getDepthBox). The pivot is
+// the surface median, which is not the middle of the depth range on a lopsided
+// model (a long tail), so the third is measured from the box centre.
+float g_depth_centre[3] = {0.0f, 0.0f, 0.0f};
 const float kDepthFrontK = 1.0f / 3.0f;
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
@@ -755,12 +759,13 @@ build_splat_model(float angle, const Quat &tb, const float pivot[3])
 	if (g_depth_half[0] > 0.0f || g_depth_half[1] > 0.0f || g_depth_half[2] > 0.0f) {
 		const Mat4 rot = mat4_mul(rottb, mat4_mul(roty, flip));
 		const float rz[3] = {rot.m[2], rot.m[6], rot.m[10]};
-		float reach2 = 0.0f;
+		float reach2 = 0.0f, centre_depth = 0.0f;
 		for (int i = 0; i < 3; ++i) {
 			const float t = rz[i] * g_depth_half[i];
 			reach2 += t * t;
+			centre_depth += rz[i] * g_depth_centre[i];
 		}
-		slide = -kDepthFrontK * std::sqrt(reach2);
+		slide = -(centre_depth + kDepthFrontK * std::sqrt(reach2));
 	}
 	Mat4 push = mat4_identity();
 	push.m[14] = -g_scene_push.load(std::memory_order_relaxed) + sc * slide;
@@ -1490,6 +1495,7 @@ frame_loaded_model(const char *path)
 			g_screen_shift = 0.0f;
 			g_robust_delta[0] = g_robust_delta[1] = g_robust_delta[2] = 0.0f;
 			g_depth_half[0] = g_depth_half[1] = g_depth_half[2] = 0.0f;
+			g_depth_centre[0] = g_depth_centre[1] = g_depth_centre[2] = 0.0f;
 			if (!want_box) {
 				if (g_model.getCenteringFrame(kAutoFitFill, rc, rext, &zdp)) {
 					for (int i = 0; i < 3; ++i) {
@@ -1500,6 +1506,9 @@ frame_loaded_model(const char *path)
 					g_screen_shift = rc[2] - zdp;
 					if (!g_model.getTurnRadii(&g_turn_r99, &g_turn_rmax)) g_turn_r99 = g_turn_rmax = 0.0f;
 					for (int i = 0; i < 3; ++i) g_depth_half[i] = 0.5f * rext[i];
+					g_model.getDepthBox(g_depth_half, g_depth_centre);
+					LOGI("Depth box: half=(%.3f,%.3f,%.3f) centre-pivot=(%.3f,%.3f,%.3f)", g_depth_half[0],
+					     g_depth_half[1], g_depth_half[2], g_depth_centre[0], g_depth_centre[1], g_depth_centre[2]);
 					how = "robust, screen plane follows the turn (k=1/3)";
 				} else {
 					how = "box (no surface stats)";

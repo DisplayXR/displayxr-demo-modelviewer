@@ -308,6 +308,14 @@ struct ModelRenderer {
     //! turns, which the box diagonal hypot(W, D) overstates for anything that
     //! is not a box. False when getCenteringFrame is.
     bool getTurnRadii(float* outR99, float* outRMax) const;
+    //! The box the screen plane is placed against (common/model_orbit.h,
+    //! ScreenPlaneShiftForTurn): `outHalf` = half the surface's 1st..99th
+    //! percentile extent, `outCentreOffset` = that box's centre minus the
+    //! getCenteringFrame pivot. The pivot is the surface MEDIAN, which is not
+    //! the middle of the depth range on a lopsided model (a character with a
+    //! long tail), so the depth split has to be measured from the box centre.
+    //! False when getCenteringFrame is.
+    bool getDepthBox(float outHalf[3], float outCentreOffset[3]) const;
     // Smoothed world-space centroid of the active skeleton (mean joint
     // position), updated by updateAnimation. Lets the platform bind the
     // display rig to a moving/skinned subject so it stays centered + at the

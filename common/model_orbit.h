@@ -104,14 +104,21 @@ inline float TurnFollowingK(const char* value) {
 //! The slide for BuildSceneTransform's `screenPlaneShift` at orientation `q`.
 //! `halfExtent` all zero (box framing, no surface stats) or k < 0 returns
 //! `restPoseShift`, the load-time slide.
+//!
+//! `centreOffset` (optional) = the depth box's centre minus the pivot, model
+//! units (ModelRenderer::getDepthBox). The pivot is the surface median, which
+//! sits toward the bulk of a lopsided model; without the offset the fraction
+//! in front is measured from the pivot and comes out far below k.
 inline float ScreenPlaneShiftForTurn(const XrQuaternionf& q, const float halfExtent[3], float k,
-                                     float restPoseShift) {
+                                     float restPoseShift, const float* centreOffset = nullptr) {
     if (k < 0.f || (halfExtent[0] <= 0.f && halfExtent[1] <= 0.f && halfExtent[2] <= 0.f)) return restPoseShift;
     // Display z of a model point p about the pivot is (r02, r12, r22) . p.
     const float dx = 2.f * (q.x * q.z + q.w * q.y), dy = 2.f * (q.y * q.z - q.w * q.x),
                 dz = 1.f - 2.f * (q.x * q.x + q.y * q.y);
     const float a = halfExtent[0] * dx, b = halfExtent[1] * dy, c = halfExtent[2] * dz;
-    return -k * std::sqrt(a * a + b * b + c * c);
+    const float centreDepth =
+        centreOffset ? dx * centreOffset[0] + dy * centreOffset[1] + dz * centreOffset[2] : 0.f;
+    return -(centreDepth + k * std::sqrt(a * a + b * b + c * c));
 }
 
 } // namespace modelviewer

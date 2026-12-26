@@ -820,6 +820,9 @@ static std::atomic<float> g_screenPlaneShift{0.0f};
 // =off restores the rest-pose slide. < 0 = off (also under box framing).
 static std::atomic<float> g_protoAngleK{-1.0f};
 static std::atomic<float> g_protoHalfX{0.0f}, g_protoHalfY{0.0f}, g_protoHalfZ{0.0f};
+// Depth box centre minus the pivot (ModelRenderer::getDepthBox): the third in front is measured
+// from the box centre, not from the pivot (the surface median).
+static std::atomic<float> g_protoCentreX{0.0f}, g_protoCentreY{0.0f}, g_protoCentreZ{0.0f};
 // DXR_MODELVIEWER_SHIFT_ANGLE_PCT=<q> (e.g. 0.75): the EXACT all-angle rule. Each time the
 // orientation changes, the glass goes to the q-th percentile of the surface's depth toward the
 // viewer at that orientation (area-weighted points, so a thin tail carries little weight).
@@ -845,7 +848,9 @@ static float ProtoAngleShift(const XrQuaternionf& q, float fallback) {
     if (g_protoPct.load(std::memory_order_relaxed) >= 0.0f) return ProtoPctShift(q);
     const float half[3] = {g_protoHalfX.load(std::memory_order_relaxed), g_protoHalfY.load(std::memory_order_relaxed),
                            g_protoHalfZ.load(std::memory_order_relaxed)};
-    return modelviewer::ScreenPlaneShiftForTurn(q, half, g_protoAngleK.load(std::memory_order_relaxed), fallback);
+    const float centre[3] = {g_protoCentreX.load(std::memory_order_relaxed), g_protoCentreY.load(std::memory_order_relaxed),
+                             g_protoCentreZ.load(std::memory_order_relaxed)};
+    return modelviewer::ScreenPlaneShiftForTurn(q, half, g_protoAngleK.load(std::memory_order_relaxed), fallback, centre);
 }
 
 static void ApplyAutoFitForLoadedScene_locked() {
@@ -893,9 +898,14 @@ static void ApplyAutoFitForLoadedScene_locked() {
             }
         }
         (void)howShift;
-        g_protoHalfX.store(0.5f * extent[0], std::memory_order_relaxed);
-        g_protoHalfY.store(0.5f * extent[1], std::memory_order_relaxed);
-        g_protoHalfZ.store(0.5f * extent[2], std::memory_order_relaxed);
+        float depthHalf[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]}, depthCentre[3] = {0.0f, 0.0f, 0.0f};
+        if (how[0] == 'r') g_modelRenderer.getDepthBox(depthHalf, depthCentre);
+        g_protoHalfX.store(depthHalf[0], std::memory_order_relaxed);
+        g_protoHalfY.store(depthHalf[1], std::memory_order_relaxed);
+        g_protoHalfZ.store(depthHalf[2], std::memory_order_relaxed);
+        g_protoCentreX.store(depthCentre[0], std::memory_order_relaxed);
+        g_protoCentreY.store(depthCentre[1], std::memory_order_relaxed);
+        g_protoCentreZ.store(depthCentre[2], std::memory_order_relaxed);
         g_protoAngleK.store(-1.0f, std::memory_order_relaxed);
         g_protoPivot[0] = center[0]; g_protoPivot[1] = center[1]; g_protoPivot[2] = center[2];
         g_protoPct.store(-1.0f, std::memory_order_relaxed);
@@ -912,9 +922,10 @@ static void ApplyAutoFitForLoadedScene_locked() {
             const float k = modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE"));
             g_protoAngleK.store(k, std::memory_order_relaxed);
             if (k >= 0.0f) {
-                LOG_INFO("Screen-plane shift: follows the turn, k=%.3f half extents=(%.3f, %.3f, %.3f) -> "
+                LOG_INFO("Screen-plane shift: follows the turn, k=%.3f depth box half=(%.3f, %.3f, %.3f) centre-pivot=(%.3f, %.3f, %.3f) -> "
                          "glass %.3f in front of the pivot facing +z, %.3f facing +x",
-                         k, 0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2], k * 0.5f * extent[2], k * 0.5f * extent[0]);
+                         k, depthHalf[0], depthHalf[1], depthHalf[2], depthCentre[0], depthCentre[1], depthCentre[2],
+                         depthCentre[2] + k * depthHalf[2], depthCentre[0] + k * depthHalf[0]);
             } else {
                 LOG_INFO("Screen-plane shift: rest-pose slide (DXR_MODELVIEWER_SHIFT_ANGLE=off)");
             }

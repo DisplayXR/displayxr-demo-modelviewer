@@ -3624,6 +3624,19 @@ bool ModelRenderer::getCenteringFrame(float fill, float outPivot[3], float outFi
     return true;
 }
 
+bool ModelRenderer::getDepthBox(float outHalf[3], float outCentreOffset[3]) const {
+    float mn[3], mx[3];
+    if (!robustFrame_.valid || !getSceneBBox(mn, mx)) return false;
+    const dxr::RobustFrame& f = robustFrame_;
+    // The same pivot getCenteringFrame returns: median x and z, scene-box centre y.
+    const float pivot[3] = {f.pivot[0], 0.5f * (mn[1] + mx[1]), f.pivot[2]};
+    for (int i = 0; i < 3; ++i) {
+        outHalf[i] = 0.5f * (f.p99[i] - f.p01[i]);
+        outCentreOffset[i] = 0.5f * (f.p01[i] + f.p99[i]) - pivot[i];
+    }
+    return true;
+}
+
 bool ModelRenderer::pickSurface(const float[3], const float[3], float[3], float) const {
     // TODO(follow-up): ray/triangle intersection against the loaded mesh.
     return false;

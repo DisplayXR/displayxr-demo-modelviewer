@@ -455,6 +455,9 @@ static float g_screenPlaneShift = 0.0f;
 // The screen plane follows the turn (common/model_orbit.h): half the fit extent about the
 // pivot and k (1/3 by default, DXR_MODELVIEWER_SHIFT_ANGLE). Zero / negative = rest-pose slide.
 static float g_turnHalf[3] = {0.0f, 0.0f, 0.0f};
+// Depth box centre minus the pivot (ModelRenderer::getDepthBox): the third in
+// front is measured from the box centre, not from the pivot (the surface median).
+static float g_turnCentre[3] = {0.0f, 0.0f, 0.0f};
 static float g_turnK = -1.0f;
 
 // Rig position for this frame: a pinned axis tracks the smoothed animated
@@ -1637,7 +1640,8 @@ static void ApplyAutoFitForLoadedScene() {
         {
             const bool robust = how[0] == 'r';
             g_turnK = robust ? modelviewer::TurnFollowingK(std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE")) : -1.0f;
-            for (int i = 0; i < 3; ++i) g_turnHalf[i] = robust ? 0.5f * extent[i] : 0.0f;
+            for (int i = 0; i < 3; ++i) g_turnHalf[i] = robust ? 0.5f * extent[i] : 0.0f, g_turnCentre[i] = 0.0f;
+                if (robust) g_modelRenderer.getDepthBox(g_turnHalf, g_turnCentre);
             if (g_turnK >= 0.0f) LOG_INFO("Screen-plane shift: follows the turn, k=%.3f", g_turnK);
         }
         LOG_INFO("Centering: %s - box centre=(%.3f, %.3f, %.3f) extent=(%.3f, %.3f, %.3f) -> "
@@ -1687,7 +1691,7 @@ static void ApplyAutoFitForLoadedScene() {
             modelviewer::LookRoomEnabled(std::getenv("DXR_MODELVIEWER_LOOK_ROOM"))) {
             const XrQuaternionf rest = {0.0f, 0.0f, 0.0f, 1.0f};
             const float sc = modelviewer::NominalLookAroundScaleForFit(
-                lookBoxC, lookBoxE, center, modelviewer::ScreenPlaneShiftForTurn(rest, g_turnHalf, g_turnK, g_screenPlaneShift),
+                lookBoxC, lookBoxE, center, modelviewer::ScreenPlaneShiftForTurn(rest, g_turnHalf, g_turnK, g_screenPlaneShift, g_turnCentre),
                 vh, (float)::g_windowW / (float)::g_windowH, (float)::g_windowH, g_lookDisplayPx, g_lookDisplayHeightM,
                 g_lookNominal, g_fitSafe);
             LOG_INFO("Auto-fit look-around: scale %.3f (vHeight %.3f -> %.3f; nominal viewer %.3f, %.3f, %.3f m)",
@@ -3506,7 +3510,7 @@ int main(int argc, char** argv) {
             {
                 float sceneXf[16];
                 modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
-                                                 modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
+                                                 modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift, g_turnCentre));
                 // Centre the model in the rect the chrome leaves (display XY only;
                 // common/model_safe_area.h). --vh pins the framing: no offset.
                 if (g_vhOverride <= 0.0f && g_windowW > 0 && g_windowH > 0) {

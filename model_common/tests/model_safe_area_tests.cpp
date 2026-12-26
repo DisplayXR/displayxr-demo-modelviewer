@@ -10,6 +10,7 @@
  */
 
 #include "model_safe_area.h"
+#include "model_orbit.h"  // ScreenPlaneShiftForTurn
 
 #include <cmath>
 #include <cstdio>
@@ -130,6 +131,29 @@ int main()
 		      "ForFit = the box about the pivot, shifted, at window = display x px ratio");
 	}
 	Check(LookRoomEnabled(nullptr) && LookRoomEnabled("1") && !LookRoomEnabled("0"), "DXR_MODELVIEWER_LOOK_ROOM parsing");
+
+	// The screen plane on a lopsided model (a character with a long tail): the
+	// pivot is the surface median, not the middle of the depth range, so the
+	// third in front has to be measured from the depth box's centre.
+	{
+		const XrQuaternionf front = {0.0f, 0.0f, 0.0f, 1.0f};
+		const float k = 1.0f / 3.0f;
+		// Depth range -0.312..0.299 about a pivot at z = 0.138.
+		const float half[3] = {0.3f, 0.5f, 0.3055f};
+		const float offset[3] = {0.0f, 0.0f, -0.0065f - 0.138f};
+		const float shift = ScreenPlaneShiftForTurn(front, half, k, 0.0f, offset);
+		const float glass = 0.138f - shift;  // model z that lands on the glass
+		const float inFront = (0.299f - glass) / (0.299f + 0.312f);
+		Check(std::fabs(inFront - k) < 1e-3f, "lopsided model: a third of the depth range is in front");
+		const float noOffset = ScreenPlaneShiftForTurn(front, half, k, 0.0f);
+		Check(std::fabs(noOffset + k * half[2]) < 1e-6f, "no centre offset: the slide about the pivot, as before");
+		// Half a turn about the vertical axis: the tail faces the viewer, still a third in front.
+		const XrQuaternionf back = {0.0f, 1.0f, 0.0f, 0.0f};
+		const float shiftBack = ScreenPlaneShiftForTurn(back, half, k, 0.0f, offset);
+		const float glassBack = -0.138f - shiftBack;  // view depth of the glass, with model z mirrored
+		Check(std::fabs((0.312f - glassBack) / (0.299f + 0.312f) - k) < 1e-3f, "lopsided model, turned around: a third in front");
+		Check(ScreenPlaneShiftForTurn(front, half, -1.0f, 0.25f, offset) == 0.25f, "rule off: the rest-pose slide");
+	}
 
 	std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
 	return g_failures == 0 ? 0 : 1;

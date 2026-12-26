@@ -83,8 +83,10 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 	// The opening pose: clip 0 at 0 s, no turn, the samples' modest screen plane.
 	if (saved.animated) renderer.poseAnimation(0, 0.0f);
 	const XrPosef pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {pivot[0], pivot[1], pivot[2]}};
-	const float half[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]};
-	const float shift = modelviewer::ScreenPlaneShiftForTurn(pose.orientation, half, shot.screenPlaneK, restShift);
+	float half[3] = {0.5f * extent[0], 0.5f * extent[1], 0.5f * extent[2]}, centreOffset[3] = {0.0f, 0.0f, 0.0f};
+	renderer.getDepthBox(half, centreOffset);  // leaves both untouched without surface statistics
+	const float shift =
+	    modelviewer::ScreenPlaneShiftForTurn(pose.orientation, half, shot.screenPlaneK, restShift, centreOffset);
 	float scene[16];
 	modelviewer::BuildSceneTransform(scene, pose, 1.0f, shift);
 	renderer.setSceneTransform(scene);
