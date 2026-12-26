@@ -234,7 +234,7 @@ NominalLookAroundScale(const float lo[3], const float hi[3], float vh, float asp
 
 //! The per-leg call, at the fit's own call site. `boxCenter` / `boxExtent` = the model's
 //! FULL box (model units), `pivot` = the fit centre, `restShift` = the screen-plane shift
-//! at the opening pose (model_orbit.h ScreenPlaneShiftForTurn at identity), `vh` = the
+//! at the opening pose (model_orbit.h ScreenPlane at identity), `vh` = the
 //! window's vH, `aspect` = window w / h, `windowPx` / `displayPx` = window and display
 //! heights in the same pixels, `displayHeightM` = the panel height. 1 when anything is
 //! missing.

@@ -43,6 +43,10 @@ ThumbnailKey(const std::string &pathOrUri, int64_t size, int64_t mtime)
 	for (int i = 0; i < 8; ++i) b[i] = (unsigned char)(((uint64_t)size >> (8 * i)) & 0xff);
 	for (int i = 0; i < 8; ++i) b[8 + i] = (unsigned char)(((uint64_t)mtime >> (8 * i)) & 0xff);
 	h = Fnv1a(h, b, sizeof(b));
+	// The capture rig's revision (thumbnail_shot.h): a thumbnail made with an older rig is
+	// not found, so it is made again, and the cache's trim removes the old picture in time.
+	const unsigned char rig = 2;
+	h = Fnv1a(h, &rig, 1);
 	char out[17];
 	std::snprintf(out, sizeof(out), "%016llx", (unsigned long long)h);
 	return out;
