@@ -1753,8 +1753,8 @@ static void TryAutoLoadBundledEnvironment() {
 }
 
 static void NoteModelLoaded(const std::string &path, bool userFile = true);  // below g_thumbs
-// Models load in the background (model_load_queue.h): the model on screen stays, and
-// usable, until the new one is ready. Pumped between frames.
+// Models load in the background (model_load_queue.h): a wait animation takes the old
+// model's place until the new one is ready. Pumped between frames.
 static modelviewer::ModelLoadQueue g_loads;
 // While the Library shows, the missing pictures of the user's models in it are made
 // without opening them (thumbnail_backfill.h). Ticked between frames, after g_loads.
@@ -2866,10 +2866,9 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
     }
     v.toast = g_toastText;
     v.toast_alpha = ToastAlpha();
-    if (g_loads.ShowLoading() && !g_transparentBg) {  // a load taking a while: say so where the toasts go
-        v.toast = "Loading...";
-        v.toast_alpha = 1.0f;
-    }
+    // A model is loading: the wait animation in place of the old model. See-through draws no
+    // HUD, so there the old model stays until the new one is in.
+    v.loading = g_loads.UpdateWait(g_modelRenderer, mvbrowser::available() && !g_transparentBg);
     return v;
 }
 

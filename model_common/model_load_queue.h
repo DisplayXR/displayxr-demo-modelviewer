@@ -15,10 +15,12 @@
  *   2. on the render thread, in Pump(): the upload into new GPU objects, at
  *      most a budget of bytes a frame, then the swap.
  *
- * The model on screen stays there, and usable, until the new one is swapped in.
+ * The old model stays loaded until the new one is swapped in, but it is not drawn: from
+ * Load() on, the HUD shows a wait animation in its place (load_wait.h, UpdateWait()).
+ * Where the HUD cannot draw one, the old model stays on screen instead.
  * A newer Load() replaces an older one: the older is cancelled where its parser
  * lets it stop, its result is dropped, and its `done` never runs. A failure
- * leaves the old model and runs `done` with ok = false, where the leg shows its
+ * shows the old model again and runs `done` with ok = false, where the leg shows its
  * usual message. Everything that depends on "loaded" (framing, the title,
  * Recent, the thumbnail, animation tools) goes in `done`, which runs on the
  * render thread right after the swap, in the order it always ran.
@@ -35,6 +37,7 @@
  */
 #pragma once
 
+#include "load_wait.h"
 #include "model_renderer.h"
 
 #include <atomic>
@@ -78,13 +81,18 @@ public:
     // Once a frame on the render thread, outside the renderer's beginFrame/endFrame:
     // adopts a finished model over a few frames and runs its `done`.
     void Pump(ModelRenderer &renderer);
-    // Drop every user request (no `done` runs), e.g. before the device goes.
+    // Drop every user request (no `done` runs), e.g. before the device goes. The model on
+    // screen before it is drawn again.
     void Cancel(ModelRenderer &renderer);
 
     // A user load is in flight (on the worker or uploading).
     bool Busy() const { return active_ != nullptr; }
-    // Busy for longer than `afterSeconds`: time to say "Loading...".
-    bool ShowLoading(double afterSeconds = 0.3) const;
+    // Once a frame on the render thread, before the HUD and the views are drawn: the wait
+    // animation's opacity now (mvbrowser::ViewerState::loading), 0 = none. `canShow`: the
+    // HUD can draw it this frame; false (see-through, no HUD) keeps the old model on
+    // screen. Only a user's model hides the one on screen: an .hdr, LoadNow() and the
+    // Library's background jobs never do.
+    float UpdateWait(ModelRenderer &renderer, bool canShow);
 
     // ── The Library's thumbnails without opening ──────
     // Prepare `path` for another renderer on the worker, when no user load wants
@@ -109,10 +117,13 @@ private:
     struct Shared;
     void EnsureWorker();  // the worker starts with the first job
     void Submit(const std::shared_ptr<Job> &job);
+    void Drop(ModelRenderer &renderer);     // Cancel(), but the wait goes on
+    void EndWait(ModelRenderer &renderer);  // the model on screen is drawn again
     std::shared_ptr<Shared> shared_;
     std::shared_ptr<Job> active_;      // the user request in flight (render thread's view)
     bool adopting_ = false;            // active_'s model is uploading into the renderer
     std::shared_ptr<Job> background_;  // the background request in flight
+    LoadWait wait_;
     uint64_t uploadBudget_ = 48ull << 20;
     std::chrono::steady_clock::time_point activeSince_;
 };

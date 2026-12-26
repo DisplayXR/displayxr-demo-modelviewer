@@ -53,6 +53,11 @@ model_common/                     — the renderer (vendor-neutral, analog of
   model_renderer.{h,cpp}          — metallic-roughness GGX raster pass into an
                                     internal colour image, blitted into the
                                     per-eye swapchain viewport; IBL generation
+  model_load_queue.{h,cpp}        — background loads: parse on a worker, upload + swap
+                                    in Pump(). While a user's model loads the old
+                                    one is hidden (ModelRenderer::setModelHidden) and
+                                    the HUD draws a wait animation (load_wait.h, pure);
+                                    where no HUD is drawn (see-through) the old one stays
   model_raycast.{h,cpp}           — CPU ray cast (BVH per rigid cluster,
                                     follows node anim + rigid skinning): the
                                     depth source of the depth-aware cursor
