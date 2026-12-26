@@ -40,6 +40,7 @@ const bool F_OCCLUSION     = (kFeatures & MV_FEAT_OCCLUSION) != 0u;
 const bool F_SCENE_LIGHTS  = (kFeatures & MV_FEAT_SCENE_LIGHTS) != 0u;
 const bool F_STUDIO        = (kFeatures & MV_FEAT_STUDIO) != 0u;
 const bool F_DEBUG         = (kFeatures & MV_FEAT_DEBUG) != 0u;
+const bool F_NATURAL       = (kFeatures & MV_FEAT_NATURAL) != 0u;
 
 // The opaque build (pbr_opaque.frag.h: this file compiled with -DMV_PBR_OPAQUE,
 // see MV_SHADER_VARIANTS in ../shaders.cmake). ModelRenderer uses it only for a
@@ -114,7 +115,7 @@ layout(set = 0, binding = 0) uniform UBO {
 // the diffuse ambient it replaces, so a post-sum dim made that difference
 // negative and every transmissive surface (the Playground's ice-material
 // baseboards, the jelly toy) came out white.
-float envScale() { return ubo.sceneInfo.y > 0.5 ? ubo.sceneInfo.z : 1.0; }
+float envScale() { return (ubo.sceneInfo.y > 0.5 && ubo.sceneInfo.y < 1.5) ? ubo.sceneInfo.z : 1.0; }
 // The Sky rig weights the environment's diffuse and specular halves apart
 // (skyRig.xy; 1/1 in every other mode). Every irradiance read goes through the
 // first and every prefiltered read through the second, so the layers built on
@@ -276,6 +277,25 @@ float sceneShadow(int li, vec3 lightPos, vec3 P, vec3 Ng, vec4 l3) {
             + texture(sceneShadowMap, vec4(uv + vec2(-o.x,  o.y), layer, depth))
             + texture(sceneShadowMap, vec4(uv + vec2( o.x,  o.y), layer, depth));
     return v * 0.25;
+}
+
+// Contact shading (sceneInfo.y = 3): sceneLights[i*4 .. i*4+2] = rows of world ->
+// (u, v, depth) for the orthographic shadow map in layer i, [i*4+3] = direction
+// TO the light. 0 = the key, 2..7 = six open-sky directions fixed to the model
+// (1 is unused). sceneLights[3].w = shadow softness (uv).
+float contactVis(int i, vec3 P, vec3 Ng, float softUv, int taps) {
+    float texelW = 1.0 / length(ubo.sceneLights[i * 4].xyz) / float(textureSize(sceneShadowMap, 0).x);
+    vec3 L = ubo.sceneLights[i * 4 + 3].xyz;
+    float slope = 1.0 - max(dot(Ng, L), 0.0);
+    vec4 p = vec4(P + Ng * texelW * (1.5 + 3.0 * slope), 1.0);
+    vec3 q = vec3(dot(ubo.sceneLights[i * 4], p), dot(ubo.sceneLights[i * 4 + 1], p), dot(ubo.sceneLights[i * 4 + 2], p));
+    const vec2 K[5] = vec2[5](vec2(-0.326,-0.406), vec2(-0.840,-0.074), vec2(-0.696,0.457), vec2(-0.203,0.621),
+                              vec2(0.962,-0.195));
+    float bias = softUv * (0.35 + 1.2 * slope) * 0.5;   // wide kernels self-shadow without it
+    float v = 0.0;
+    for (int k = 0; k < taps; ++k)
+        v += texture(sceneShadowMap, vec4(q.xy + K[k] * softUv, float(i), q.z - bias));
+    return v / float(taps);
 }
 
 layout(location = 0) out vec4 outColor;
@@ -668,6 +688,13 @@ void main() {
 
     vec3 mr = texture(mrTex, xfUV(XF_MR, inUV)).rgb;        // g=roughness, b=metallic (linear)
     float metallic  = clamp(mr.b * pc.mrParams.x, 0.0, 1.0);
+    if (F_NATURAL && ubo.skyRig.w > 1.5) {
+        // Natural materials: textures often store white as ~1.0, but white stone, fur or
+        // cloth reflects about 0.6. At 1.0 the lit side sits on the tone curve's shoulder
+        // and the shape goes flat. Compress the brightest channel above 0.30, hue kept.
+        float w = max(albedo.r, max(albedo.g, albedo.b));
+        if (w > 0.30) albedo *= mix((0.30 + 0.35 * (1.0 - exp(-(w - 0.30) / 0.35))) / w, 1.0, metallic);
+    }
     float roughness = clamp(mr.g * pc.mrParams.y, 0.04, 1.0);
     float a = roughness * roughness;
     // Without an occlusion texture the slot holds white: pow(1, y) is exactly 1.
@@ -876,7 +903,7 @@ void main() {
     // studio rig. Irradiance = J * shape / d^2 (see ModelLight): shape is 1 for
     // a point, the cosine of a one-sided rect/disk emitter, or the KHR spot cone.
     // Shadowed through per-light cube maps (sceneShadow); distant lights are not.
-    bool sceneOn = F_SCENE_LIGHTS && ubo.sceneInfo.y > 0.5;
+    bool sceneOn = F_SCENE_LIGHTS && ubo.sceneInfo.y > 0.5 && ubo.sceneInfo.y < 1.5;
     vec3 sceneDiffuse = vec3(0.0);   // what transmission must take back out
     vec3 sceneIrr = vec3(0.0);       // sum E * N.L -- what the scatter lobe takes in
     if (sceneOn) {
@@ -915,6 +942,21 @@ void main() {
                                               diffuseRoughness, ndotv) * E;
             sceneIrr += E * max(dot(N, Ls), 0.0);
         }
+    }
+
+    // Contact shading: where the model blocks the open sky (creases, undersides) and the key.
+    bool contactOn = F_NATURAL && ubo.sceneInfo.y > 2.5;
+    bool natural = F_NATURAL && ubo.skyRig.w > 1.5;
+    if (contactOn && transmissionFactor <= 0.0) {   // glass takes its diffuse light back out below
+        float ws = 0.0, vs = 0.0;
+        for (int i = 2; i < 8; ++i) {
+            float w = max(dot(N, ubo.sceneLights[i * 4 + 3].xyz) + 0.25, 0.0);
+            ws += w;
+            if (w > 0.0) vs += w * contactVis(i, inWorldPos, Ng, ubo.sceneLights[3].w * 1.6, 3);   // six directions blur each other
+        }
+        float open = ws > 0.0 ? vs / ws : 1.0;
+        ao *= mix(1.0, open, ubo.sceneInfo.z);
+        direct *= mix(1.0, contactVis(0, inWorldPos, Ng, ubo.sceneLights[3].w, 5), 0.6);
     }
 
     // Sky rig: a headlight (full lobe) and a hemisphere ambient (diffuse).
@@ -1004,6 +1046,13 @@ void main() {
     vec3 prefiltered = textureLod(prefilteredMap, reflDir, roughness * maxLod).rgb * envSpecScale();
     vec2 ab = texture(brdfLUT, vec2(ndotv, roughness)).rg;
     vec3 specularIBL = prefiltered * (Fr * ab.x + ab.y);
+    if (natural) {
+        // Rough non-metals: no blue sky and no pale grazing rim (both read as a
+        // plastic coat on cloth and leather). Metals only lose the blue.
+        vec3 grey = vec3(dot(prefiltered, vec3(0.2126, 0.7152, 0.0722)));
+        float rim = mix(1.0 - 0.75 * smoothstep(0.25, 0.65, roughness), 1.0, metallic);
+        specularIBL = grey * (f0 * ab.x + ab.y * rim);
+    }
     vec3 ambient = (diffuseIBL + specularIBL) * ao + skyHemiDiffuse;
 
     // Studio's indirect term. The page has NO environment map — its whole
@@ -1469,7 +1518,7 @@ void main() {
     // swapchain format gets that from the blit's hardware write). This runs
     // exactly once per pixel per pass, and the transmitted contribution folded
     // into `color` above has not been through it before.
-    if (F_DEBUG && ubo.skyRig.w > 0.5) {
+    if (F_DEBUG && ubo.skyRig.w > 0.5 && ubo.skyRig.w < 1.5) {
         // Leia Viewer reference: gamma-space shading, no curve, no exposure.
         // Decoded with the exact sRGB curve, so the transfer below hands the
         // display the very code value Unity wrote.
@@ -1484,6 +1533,20 @@ void main() {
             color *= pow(Y / 0.18, ubo.skyRig2.w);
         }
         color = applyToneMapping(color, ubo.tone);
+    }
+    if (natural) {
+        // Less saturated, as real cloth under white light (display values). Strong
+        // paint colours (saturation above ~0.7) keep their colour.
+        vec3 u = linearToSrgb(color);
+        float hi = max(u.r, max(u.g, u.b));
+        float sat = (hi - min(u.r, min(u.g, u.b))) / max(hi, 1e-4);
+        float keep = mix(0.68, 0.95, smoothstep(0.55, 0.80, sat) * smoothstep(0.15, 0.40, hi));
+        u = mix(vec3(dot(u, vec3(0.2126, 0.7152, 0.0722))), u, keep);
+        // Comfort ceiling: large near-white areas are hard to look at in 3D and show
+        // crosstalk first. Roll the brightest channel off above 0.62 towards 0.88, hue kept.
+        float mx = max(u.r, max(u.g, u.b));
+        if (mx > 0.62) u *= (0.62 + 0.26 * (1.0 - exp(-(mx - 0.62) / 0.26))) / mx;
+        color = srgbToLinear(u);
     }
     if (ubo.cameraPos.w > 0.5) color = linearToSrgb(color);
     // Output alpha. The model pipeline has blending OFF, so this value REPLACES

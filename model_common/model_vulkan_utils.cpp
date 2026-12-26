@@ -65,6 +65,25 @@ ModelBuffer modelCreateBuffer(VkDevice device,
     return buf;
 }
 
+ModelBuffer modelCreateDynamicBuffer(VkDevice device, VkPhysicalDevice physDevice,
+                                     VkDeviceSize size, VkBufferUsageFlags usage)
+{
+    const VkMemoryPropertyFlags host =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags fast = host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(physDevice, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        // Without resizable BAR this heap is 256 MB for the whole system: take at most a quarter.
+        if ((mp.memoryTypes[i].propertyFlags & fast) != fast ||
+            size > mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size / 4) continue;
+        ModelBuffer b = modelCreateBuffer(device, physDevice, size, usage, fast);
+        if (b.buffer != VK_NULL_HANDLE) return b;
+        break;   // full: system memory works too, only slower
+    }
+    return modelCreateBuffer(device, physDevice, size, usage, host);
+}
+
 void modelDestroyBuffer(VkDevice device, ModelBuffer& buf)
 {
     if (buf.buffer != VK_NULL_HANDLE) {

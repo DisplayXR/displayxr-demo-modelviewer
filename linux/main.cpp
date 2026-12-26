@@ -1131,6 +1131,9 @@ static bool CreateVulkanDevice(VkPhysicalDevice pd, uint32_t qfi,
     VkPhysicalDeviceFeatures features = {};
     features.shaderInt64 = VK_TRUE;
     features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    VkPhysicalDeviceFeatures supported = {};
+    vkGetPhysicalDeviceFeatures(pd, &supported);
+    features.samplerAnisotropy = supported.samplerAnisotropy;
     VkDeviceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     ci.queueCreateInfoCount = 1; ci.pQueueCreateInfos = &qi;

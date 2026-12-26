@@ -99,7 +99,16 @@ void backdropWall(vec3 world) {
     float grain = 0.0;
     if (ray.z < -1.0e-6) {
         vec2 hit = cam.xy + ray.xy * ((-ubo.backdrop.y - cam.z) / ray.z) - ubo.backdropCentre.xy;
-        glow = 0.30 + 0.20 * exp(-dot(hit, hit) * ubo.backdropTint.w);
+        // Halo measured on the installed Leia Viewer (SR build): a smooth
+        // centre-to-edge fade, no rim. Units: display heights on the wall.
+        float invVH = sqrt(ubo.backdropTint.w * 1.445);   // w = 1 / (2 (0.85 vH)^2)
+        float e = length((hit * invVH - vec2(0.0, 0.18)) / 0.78);
+        // The pool centre is held at display 0.55 on the tint's brightest channel (hue
+        // kept), so a light model never gets a white wall behind it.
+        float peak = max(ubo.backdropTint.x, max(ubo.backdropTint.y, ubo.backdropTint.z));
+        float centre = min(1.27, 0.275 / max(peak, 1.0e-3));
+        float edge = min(0.24, 0.35 * centre);
+        glow = edge + (centre - edge) * exp(-(e * e));
         vec2 q = hit * ubo.backdrop.z;
         // Fixed to the wall, so it carries the wall's disparity.
         grain = 0.6 * bdNoise(q * 25.0 + vec2(11.3, 4.7)) + 0.4 * bdNoise(q * 60.0 + vec2(-3.1, 8.9));
