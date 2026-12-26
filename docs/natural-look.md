@@ -22,8 +22,10 @@ Creases, straps and undersides get darker where the model blocks the light.
 
 - Orthographic 1024 shadow maps: layer 0 is the key light, layers 2-7 are six evenly
   spread open-sky directions. Their mean visibility scales the ambient occlusion.
-- The six directions are fixed to the model, so turning it redraws only layer 0. A
-  playing animation refreshes one layer every second frame.
+- The six directions are fixed to the model, so turning it redraws only layer 0.
+- Still models only. A model with animation clips goes without: redrawing all seven maps
+  every frame costs too much, and spreading them over frames made the shading trail the
+  motion visibly.
 - Transmissive surfaces are left out: they take their own diffuse light back out, and
   dimming one side of that difference made it negative (white patches on Dexi's eyes).
 
