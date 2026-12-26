@@ -39,6 +39,9 @@ import android.widget.Toast
 class MainActivity : NativeActivity() {
 
     companion object {
+        // Polls (250 ms each) a model must be on screen before the gesture hint shows.
+        private const val CONTROLS_HINT_POLLS = 6
+
         // Load the native lib into the JVM so the external JNI functions below
         // resolve (NativeActivity also dlopens it for android_main; this load
         // is what binds the Java_… symbols).
@@ -65,6 +68,9 @@ class MainActivity : NativeActivity() {
 
     // True once the OpenXR instance is up (runtime reached).
     private external fun nativeXrReady(): Boolean
+
+    // True once native bring-up succeeded and the Library was shown or skipped.
+    private external fun nativeBringUpDone(): Boolean
 
     // Touch bridge: single-finger drag = orbit; two-finger pinch = zoom
     // (handled native-side). The MonadoView overlay forwards events here.
@@ -333,7 +339,6 @@ class MainActivity : NativeActivity() {
             pushLibrary(library.snapshot())
         }
         watchInsets()
-        showControlsHint()
     }
 
     // The system bars and the display cutout: the chrome keeps its controls inside them
@@ -387,6 +392,7 @@ class MainActivity : NativeActivity() {
         val showing = try { nativeBrowserShowing() } catch (_: Throwable) { false }
         if (showing && !libraryShown) rescanLibrary()
         libraryShown = showing
+        noteViewerForControlsHint(showing)
         val add = try { nativeConsumeAddFolder() } catch (_: Throwable) { false }
         if (add) launchFolderPicker()
         val remove = try { nativeConsumeRemoveFolder() } catch (_: Throwable) { -1 }
@@ -556,16 +562,22 @@ class MainActivity : NativeActivity() {
 
     // Brief on-screen legend of the touch controls (gesture-driven, no on-screen
     // buttons). A Toast sits above the weave overlay, so no Vulkan HUD needed.
-    private fun showControlsHint() {
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (!isFinishing) {
-                Toast.makeText(
-                    this,
-                    "Drag: rotate · Pinch: zoom · Double-tap: re-frame",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-        }, 2500)
+    // Once per launch, and only over the viewer: the gestures mean nothing in the Library,
+    // so it waits until a model has been on screen for a moment (pollLibrary, every 250 ms).
+    private var controlsHintShown = false
+    private var viewerPolls = 0
+
+    private fun noteViewerForControlsHint(libraryShowing: Boolean) {
+        if (controlsHintShown) return
+        val ready = try { nativeBringUpDone() } catch (_: Throwable) { false }
+        viewerPolls = if (ready && !libraryShowing) viewerPolls + 1 else 0
+        if (viewerPolls < CONTROLS_HINT_POLLS || isFinishing) return
+        controlsHintShown = true
+        Toast.makeText(
+            this,
+            "Drag: rotate · Pinch: zoom · Double-tap: re-frame",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

@@ -217,6 +217,9 @@ bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable adva
 bool g_info_panel = false;         // More > Info
 std::string g_model_title;         // the loaded model's file name (load_model_path)
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
+// Bring-up is over and the Library has been shown or skipped: from here "the Library is
+// not showing" means the viewer is on screen (Kotlin's gesture hint waits for that).
+std::atomic<bool> g_bringup_done{false};
 std::mutex g_picked_path_mutex;
 std::string g_picked_path;
 std::string g_picked_key;  // its thumbnail key (ThumbnailKey of the document), empty = from the file
@@ -2515,6 +2518,7 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				}
 			}
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
+			g_bringup_done.store(ok, std::memory_order_relaxed);
 		}
 		break;
 	case APP_CMD_DESTROY:
@@ -2541,6 +2545,14 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeRuntimeUnavaila
     JNIEnv * /*env*/, jobject /*thiz*/)
 {
 	return g_runtime_unavailable.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+// True once bring-up succeeded: the Library is up or was skipped (UI thread, polled).
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeBringUpDone(
+    JNIEnv * /*env*/, jobject /*thiz*/)
+{
+	return g_bringup_done.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
