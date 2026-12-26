@@ -385,13 +385,17 @@ if(MODELVIEWER_BUILD_TESTS)
         displayxr::browser)    # ThumbnailFeeder / ThumbnailCache / the grid layout (thumbnail_slots)
     add_test(NAME thumbnail_tests COMMAND thumbnail_tests)
 
-    # The look-around room the framing leaves inside the chrome's safe rect
-    # (common/model_safe_area.h). Header-only, pure maths.
+    # The rect the model is framed in (the whole window; the chrome's safe rect with
+    # the comparison knob) and the look-around room inside it
+    # (common/model_safe_area.h). Header-only. Run once per knob state: it is read once.
     add_executable(model_safe_area_tests
         tests/model_safe_area_tests.cpp
     )
     target_include_directories(model_safe_area_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
     add_test(NAME model_safe_area_tests COMMAND model_safe_area_tests)
+    add_test(NAME model_safe_area_tests_knob COMMAND model_safe_area_tests)
+    set_tests_properties(model_safe_area_tests_knob PROPERTIES
+        ENVIRONMENT "DXR_MODELVIEWER_FIT_SAFE_AREA=1")
 
     # glTF alphaMode: the pass each material lands in and the back-to-front
     # order of BLEND primitives (one order per frame, stable on ties). Pure C++.

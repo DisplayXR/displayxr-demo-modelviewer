@@ -158,7 +158,7 @@
 #include "recenter_control.h"  // dynamic-recenter per-axis pins (P then X/Y/Z, or DXR_RECENTER_PIN)
 #include "auto_fit.h"          // dxr::AutoFitVHeight — shared width-aware load-time framing
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
-#include "model_safe_area.h"   // modelviewer::SafeArea — the fit runs clear of the chrome
+#include "model_safe_area.h"   // modelviewer::SafeArea — the rect the model is framed in
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> orbit deltas (pure math, unit-tested)
@@ -236,8 +236,8 @@ static const float kHandColorLeft[3]  = {0.30f, 0.75f, 1.00f};   // cyan
 static const float kHandColorRight[3] = {1.00f, 0.62f, 0.28f};   // amber
 static std::string g_loadedFileName;
 static uint32_t g_windowW = 1280, g_windowH = 720;
-// The window's share the viewer chrome leaves to the model, as the last fit used it
-// (common/model_safe_area.h), the per-frame glide of its centre, and the chrome's
+// The rect the last fit framed the model in (common/model_safe_area.h: the whole window
+// by default), the per-frame glide of its centre, and the chrome's
 // px-per-dp (the HUD's UI scale; set once the session knows the panel).
 static modelviewer::SafeArea g_fitSafe;
 // Look-around room (common/model_safe_area.h): the display's nominal viewer (metres,
@@ -1650,20 +1650,20 @@ static void ApplyAutoFitForLoadedScene() {
         g_fitCenter[0] = center[0]; g_fitCenter[1] = center[1]; g_fitCenter[2] = center[2];
         g_fitExtentH = extent[1];
         g_fitExtentD = extent[2];
-        // ...minus the viewer chrome (common/model_safe_area.h): the fit frames
-        // against the rect under the top bar and left of the right rail
-        // (landscape) / above the bottom dock (portrait), and the model is centred
-        // in it. See-through has no chrome: the whole window. The two locals below
+        // The whole of it, chrome or not (common/model_safe_area.h). Only under
+        // DXR_MODELVIEWER_FIT_SAFE_AREA=1 does the fit frame against the rect the
+        // chrome leaves (under the top bar, left of the right rail in landscape /
+        // above the bottom dock in portrait) and centre the model in it. The two locals below
         // deliberately shadow the window size for the viewport line, so the fit's
-        // viewport IS the safe rect (only its aspect counts); vH is scaled back to
+        // viewport IS that rect (only its aspect counts); vH is scaled back to
         // the window's after the fit.
         {
             float frac[4];
             mvbrowser::chrome_content_area((float)::g_windowW, (float)::g_windowH, g_chromeDpScale, nullptr, false,
                                            g_chromeShown && !g_transparentBg, frac);
             g_fitSafe = modelviewer::SafeAreaFrom(frac);
-            LOG_INFO("Auto-fit safe area: x %.3f..%.3f y %.3f..%.3f of %ux%u%s", g_fitSafe.x0, g_fitSafe.x1,
-                     g_fitSafe.y0, g_fitSafe.y1, ::g_windowW, ::g_windowH, g_fitSafe.Full() ? " (no chrome)" : "");
+            LOG_INFO("Auto-fit framing area: x %.3f..%.3f y %.3f..%.3f of %ux%u%s", g_fitSafe.x0, g_fitSafe.x1,
+                     g_fitSafe.y0, g_fitSafe.y1, ::g_windowW, ::g_windowH, g_fitSafe.Full() ? " (whole window)" : "");
         }
         const float g_windowW = (float)::g_windowW * (g_fitSafe.x1 - g_fitSafe.x0);
         const float g_windowH = (float)::g_windowH * (g_fitSafe.y1 - g_fitSafe.y0);
@@ -3507,8 +3507,8 @@ int main(int argc, char** argv) {
                 float sceneXf[16];
                 modelviewer::BuildSceneTransform(sceneXf, orbitPose, g_input.viewParams.scaleFactor,
                                                  modelviewer::ScreenPlaneShiftForTurn(orbitPose.orientation, g_turnHalf, g_turnK, g_screenPlaneShift));
-                // Centre the model in the rect the chrome leaves (display XY only;
-                // common/model_safe_area.h). --vh pins the framing: no offset.
+                // Centre the model in the rect the fit used (display XY only; common/
+                // model_safe_area.h): no offset on the whole window, none under --vh.
                 if (g_vhOverride <= 0.0f && g_windowW > 0 && g_windowH > 0) {
                     const modelviewer::SafeArea& sa = g_safeGlide.Update(g_fitSafe, dt);
                     float dx = 0.0f, dy = 0.0f;

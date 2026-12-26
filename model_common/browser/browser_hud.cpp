@@ -656,6 +656,37 @@ dxr::ui::Control MakeControl(const char *id, dxr::ui::Glyph icon, const std::str
 	return c;
 }
 
+// The backing of the top bar, the dock and the rail, 0..1 (the kit's own is 0.78). The model
+// is framed on the whole window (common/model_safe_area.h), so it passes under the bars, and
+// part of it stands in front of the glass while the bars are drawn on it: a backing that
+// lets the model through keeps that conflict mild. Not lower: labels must stay readable over
+// a white model.
+constexpr float kChromeGlassAlpha = 0.60f;
+
+// Applies it to the bars the kit has just drawn. The kit draws them with a fixed theme, so
+// this rewrites the panels' own vertices: those in the theme's glass colour, inside the
+// bars' rects. Text, icons, buttons and the thin rim have other colours and stay as they
+// are, and so do the sheets, the chip and the info panel, which carry text to read. Scaled,
+// not set, so the auto-hide fade and the antialiased edge still work.
+void ThinBarGlass(const dxr::ui::ChromeLayout &layout)
+{
+	const dxr::ui::Color &glass = dxr::ui::DefaultTheme().glass;
+	if (!(glass.a > kChromeGlassAlpha)) return;
+	const float scale = kChromeGlassAlpha / glass.a;
+	const ImU32 rgb = ImGui::ColorConvertFloat4ToU32(ImVec4(glass.r, glass.g, glass.b, 0.0f));
+	auto inside = [](const dxr::ui::Rect &r, const ImVec2 &p) {
+		const float e = 2.0f;  // the antialiased edge
+		return !r.Empty() && p.x >= r.x - e && p.x <= r.Right() + e && p.y >= r.y - e && p.y <= r.Bottom() + e;
+	};
+	for (ImDrawVert &v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
+		if ((v.col & ~IM_COL32_A_MASK) != rgb) continue;
+		if (!(layout.hasTopBar && inside(layout.topBar, v.pos)) && !(layout.hasDock && inside(layout.dock, v.pos)))
+			continue;
+		const float a = (float)(v.col >> IM_COL32_A_SHIFT) * scale;
+		v.col = rgb | ((ImU32)(a + 0.5f) << IM_COL32_A_SHIFT);
+	}
+}
+
 std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 {
 	if (v.touch) {
@@ -1038,6 +1069,7 @@ render(XrCompositionLayerWindowSpaceDXR *layer, uint32_t width, uint32_t height,
 		UpdateChip(*hud, *viewer);
 		const dxr::ui::ChromeFrame frame = ViewerFrame(*viewer, (float)hud->w, (float)hud->h, hud->pxPerDp, now_s(), have3D);
 		const dxr::ui::ChromeResult res = hud->chrome.Build(frame);
+		if (res.alpha > 0.0f) ThinBarGlass(hud->chrome.Layout());
 		if (presses != nullptr) MapPresses(res.presses, *presses);
 		g_chrome_live.store(true, std::memory_order_relaxed);
 		drew = res.drew;

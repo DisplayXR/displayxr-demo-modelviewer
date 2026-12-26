@@ -510,7 +510,11 @@ move into **More**. A model with two or more clips opens on **Auto** in the clip
 picker: the clips play in random order, each once, with the idle clip in between
 when the model has one (its name contains idle, stand, breath, rest, wait or
 default). Pick a clip to loop that one instead. In 3D the controls fade after 4 s without input and come
-back on any; in 2D they stay. In see-through mode nothing but the model shows.
+back on any; in 2D they stay. The model is framed and centred on the whole window
+whether they show or not, so it never moves or changes size when they fade, and
+their backing is translucent so the model reads through where it passes under.
+(`DXR_MODELVIEWER_FIT_SAFE_AREA=1`, on Android `setprop debug.dxr.mv.fit_safe_area 1`
+and a restart, frames it in the space the controls leave instead, for comparison.) In see-through mode nothing but the model shows.
 On Android the same controls are touch-sized, sheets rise from the bottom on a
 phone, and **F1** / **?** on desktop open the shortcut list.
 
@@ -667,7 +671,7 @@ centre up to 1.1x the median pose's half-extent. Motion in place (a walk, an idl
 stays inside that cap and frames exactly as the swept clip does. A brief excursion is
 capped: Jetpack Cat flies up for 3 s of its 18.6 s clip, which used to lift the
 centre 0.59 above its resting pose and push the cat and its pedestal to the bottom of
-the window. At the top of such an excursion the model may leave the safe area a
+the window. At the top of such an excursion the model may leave the window a
 little. The rule is `modelviewer::AnimatedFramingAxis` in `common/model_fit.h`;
 `DXR_MODELVIEWER_ANIM_BOX=swept` restores the swept clip for A/B.
 

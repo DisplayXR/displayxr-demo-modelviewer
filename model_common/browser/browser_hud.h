@@ -252,7 +252,9 @@ void chrome_reduced_motion(bool reduced);
 // viewer chrome leaves to the model -- below the top bar, above the bottom dock (portrait)
 // or left of the right rail (landscape). out = x0, y0, x1, y1 as fractions of the window,
 // y down. `chrome_shown` false (see-through: no chrome) or DXR_MODELVIEWER_CHROME=hide:
-// the whole window, and false is returned. For framing (common/model_safe_area.h).
+// the whole window, and false is returned. The model is framed on the whole window by
+// default; this rect counts only with DXR_MODELVIEWER_FIT_SAFE_AREA=1
+// (common/model_safe_area.h).
 bool chrome_content_area(float width, float height, float px_per_dp, const float insets[4], bool touch,
                          bool chrome_shown, float out[4]);
 // Any thread: Esc / Back: close the chrome's open sheet. True when one was open.

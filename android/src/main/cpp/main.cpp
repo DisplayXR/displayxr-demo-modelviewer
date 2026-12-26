@@ -62,7 +62,7 @@
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
-#include "model_safe_area.h"  // the fit runs clear of the viewer chrome (common/)
+#include "model_safe_area.h"  // the rect the model is framed in: the whole window (common/)
 
 #define LOG_TAG "model_viewer_vk_android"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -189,14 +189,16 @@ XrDisplayRenderingWorstCaseDXR g_render_worst_case = {};
 std::atomic<float> g_inset_frac[4] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}};
 // The viewer chrome's px per dp (density / 160), set with the HUD. 0 = no chrome yet.
 std::atomic<float> g_chrome_px_per_dp{0.0f};
-// The window's share the chrome leaves to the model (common/model_safe_area.h): the
-// rect the fit framed against, and the render thread's eased centre for the offset.
+// The rect the fit framed against (common/model_safe_area.h: the whole window, or with
+// debug.dxr.mv.fit_safe_area 1 the share the chrome leaves), and the render thread's
+// eased centre for the offset.
 modelviewer::SafeArea g_fit_safe;
 modelviewer::SafeAreaGlide g_safe_glide;
 
-// The rect the viewer chrome leaves on a w x h window: under the top bar and left
-// of the right rail (landscape) / above the bottom dock (portrait), inside the
-// system bars. The whole window when there is no chrome (browser off).
+// The rect to frame the model in on a w x h window: the whole window. With
+// debug.dxr.mv.fit_safe_area 1, the rect the viewer chrome leaves: under the top bar and
+// left of the right rail (landscape) / above the bottom dock (portrait), inside the
+// system bars; still the whole window when there is no chrome (browser off).
 modelviewer::SafeArea
 chrome_safe_area(uint32_t w, uint32_t h)
 {
@@ -1543,9 +1545,10 @@ frame_loaded_model(const char *path)
 			vp_w = g_native_win_px_w.load(std::memory_order_relaxed);
 			vp_h = g_native_win_px_h.load(std::memory_order_relaxed);
 		}
-		// ...then minus the viewer chrome (common/model_safe_area.h): the fit's
-		// viewport is the rect the chrome leaves, so only its aspect changes here;
-		// the vH comes back to the window's below and the model is centred in it.
+		// The whole of it, chrome or not (common/model_safe_area.h). Only the
+		// comparison knob takes the chrome off: then the fit's viewport is the rect
+		// the chrome leaves, the vH comes back to the window's below and the model
+		// is centred in that rect.
 		if (vp_w == 0 || vp_h == 0) {
 			vp_w = g_disp_px_w;
 			vp_h = g_disp_px_h;
@@ -1960,10 +1963,10 @@ render_frame()
 		// aspect must not retrigger -- and RETARGET in flight rather than
 		// restarting, so a two-step settle cannot snap back.
 		{
-			// The refit frames against the rect the viewer chrome leaves (common/
-			// model_safe_area.h), so cw/ch below are THAT rect's: a rotation, or the
-			// chrome moving between the bottom dock and the side rail, is an aspect
-			// change; the vH is scaled back to the window's when it lands.
+			// The refit frames against the same rect as the load fit (common/
+			// model_safe_area.h), so cw/ch below are THAT rect's: the whole window, or
+			// under the comparison knob the rect the chrome leaves (then the vH is
+			// scaled back to the window's when it lands).
 			const uint32_t win_w = g_win_px_w.load(std::memory_order_relaxed);
 			const uint32_t win_h = g_win_px_h.load(std::memory_order_relaxed);
 			const modelviewer::SafeArea safe_now = chrome_safe_area(win_w, win_h);
@@ -2187,8 +2190,9 @@ render_frame()
 			}
 			Mat4 splat_model =
 			    build_splat_model(g_spin_yaw.load(std::memory_order_relaxed), tb, pivot);
-			// Centre the model in the rect the viewer chrome leaves (display XY only;
-			// common/model_safe_area.h). Eased, so a rotation glides with the refit.
+			// Centre the model in the rect the fit used (display XY only; common/
+			// model_safe_area.h): no offset on the whole window. Eased, so under the
+			// comparison knob a rotation glides with the refit.
 			{
 				const uint32_t ow = g_win_px_w.load(std::memory_order_relaxed);
 				const uint32_t oh = g_win_px_h.load(std::memory_order_relaxed);

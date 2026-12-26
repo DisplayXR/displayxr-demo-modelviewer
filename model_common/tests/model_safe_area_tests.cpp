@@ -6,13 +6,16 @@
  *         (LookAroundScale): corners are projected through the located views,
  *         a box that only fits at the display plane is shrunk until it fits
  *         from every eye, a box that fits is untouched, and the scale found is
- *         the largest that fits. Pure maths, exit 0 = every case passed.
+ *         the largest that fits. And for the framing rule: the whole window by default,
+ *         the chrome's rect only with the comparison knob (ctest runs this binary once
+ *         without and once with DXR_MODELVIEWER_FIT_SAFE_AREA=1). Exit 0 = every case passed.
  */
 
 #include "model_safe_area.h"
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -58,6 +61,35 @@ int main()
 	const SafeArea full{};
 	const SafeArea dock{0.0f, 0.08f, 1.0f, 0.85f};  // top bar + bottom dock
 	float c[8][3];
+
+	std::printf("framing: the whole window by default, the chrome's rect with the knob\n");
+	{
+		Check(!FitSafeAreaEnabled(nullptr) && !FitSafeAreaEnabled("") && !FitSafeAreaEnabled("0") &&
+		          FitSafeAreaEnabled("1"),
+		      "DXR_MODELVIEWER_FIT_SAFE_AREA parsing: only 1 turns it on");
+		const float rects[2][4] = {{0.0f, 0.08f, 1.0f, 0.85f},   // portrait: top bar + bottom dock
+		                           {0.0f, 0.10f, 0.92f, 1.0f}};  // landscape: top bar + right rail
+		for (const auto &f : rects) {
+			const SafeArea whole = SafeAreaFrom(f, false);
+			float w = 1600.0f, h = 1000.0f, dx = 1.0f, dy = 1.0f;
+			SafeViewport(whole, w, h);
+			SafeOffset(whole, 2.0f, 1.6f, dx, dy);
+			Check(whole.Full(), "off: the whole window, whatever the chrome takes");
+			Check(w == 1600.0f && h == 1000.0f && SafeVHeightScale(whole) == 1.0f && dx == 0.0f && dy == 0.0f,
+			      "off: same viewport, same vH, no offset");
+			const SafeArea safe = SafeAreaFrom(f, true);
+			Check(safe.x0 == f[0] && safe.y0 == f[1] && safe.x1 == f[2] && safe.y1 == f[3],
+			      "on: the chrome's rect as given");
+			SafeOffset(safe, 2.0f, 1.6f, dx, dy);
+			Check(SafeVHeightScale(safe) > 1.0f && (dx != 0.0f || dy != 0.0f), "on: smaller and off-centre");
+			// What the legs call: no second argument, the knob of this process.
+			const bool knob = FitSafeAreaEnabled(std::getenv("DXR_MODELVIEWER_FIT_SAFE_AREA"));
+			Check(SafeAreaFrom(f).Differs(whole) == knob, knob ? "the legs' call: the knob restores the chrome's rect"
+			                                                   : "the legs' call: the whole window");
+		}
+		const float degenerate[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+		Check(SafeAreaFrom(degenerate, true).Full(), "on: a degenerate rect is the whole window");
+	}
 
 	std::printf("flat box, on-axis eye: the display-plane extent is exact\n");
 	{
