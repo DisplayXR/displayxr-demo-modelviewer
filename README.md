@@ -553,6 +553,27 @@ right — exactly where they are in front of the panel, in every view, and reads
 pinches off them. Without a provider nothing changes: the extension is simply
 not used.
 
+**What an Ultraleap setup needs on Windows.** The viewer does not read the camera
+itself; it needs all of these:
+
+1. The **DisplayXR Ultraleap hands provider**
+   ([displayxr-ultraleap](https://github.com/DisplayXR/displayxr-ultraleap), `DXR Ultraleap Hands`
+   in the DisplayXR Dashboard, or `DisplayXRUltraleapSetup-<version>.exe` from its releases). It
+   installs only the provider, nothing of Ultraleap's. Pick a release whose verified runtime range
+   includes your runtime (each release states its range): the newest release is not always
+   verified for an older runtime.
+2. The **Ultraleap tracking software** from Ultraleap, with its tracking service running.
+3. A supported Ultraleap / Leap Motion camera on the desk, facing up.
+4. Ultraleap's own OpenXR layer turned off. The provider's installer offers to do this. See
+   [the layer caveat](https://github.com/DisplayXR/displayxr-ultraleap#the-ultraleap-openxr-layer-caveat)
+   if hands swap sides or sideways motion turns into depth.
+
+To check, `displayxr-cli input list` should show `ultraleap` as active. The viewer's log then
+says `hands: XR_EXT_hand_tracking live - two trackers`. If it says `hands: system reports
+supportsHandTracking = false`, no hand provider is active (usually the provider is not
+installed, or the runtime is outside its verified range); the viewer carries on with mouse and
+keyboard.
+
 | Gesture | Action |
 |---|---|
 | Pinch (thumb tip to index tip under about a quarter of the palm length: 2.5 cm for a 9.5 cm palm; released above 4 cm at that size) + drag | Rotate the model: 10 cm of drag ≈ 57° (measured in full-display metres, so a window-wide drag turns it as far as a screen-wide one) |
