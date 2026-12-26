@@ -2288,29 +2288,42 @@ static void OpenLoadDialog(HWND hwnd) {
 }
 
 // "Add folder...": the shell's folder picker; the browser lists the folder and shows it.
+//
+// On a thread of its own. The picker is a single-threaded-apartment COM object, and the
+// window thread may already be in the multithreaded apartment (a loaded library can put
+// it there, and CoInitializeEx cannot change that afterwards). The dialog then runs in
+// another apartment and needs its owner window to answer messages, while the window
+// thread waits inside Show() without pumping: the app hangs. From this thread the window
+// thread keeps pumping, so the owner works. mvbrowser::add_folder takes its own lock.
+static std::atomic<bool> g_folderPickerOpen{false};
+
 static void ChooseBrowserFolder(HWND hwnd) {
-    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    IFileOpenDialog* dlg = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
-        DWORD opts = 0;
-        dlg->GetOptions(&opts);
-        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-        dlg->SetTitle(L"Add a folder of models");
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dlg->Show(hwnd)) && SUCCEEDED(dlg->GetResult(&item))) {
-            PWSTR wpath = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath != nullptr) {
-                // The viewer's paths are narrow (the ANSI code page), as GetOpenFileNameA's are.
-                char path[MAX_PATH * 2] = {};
-                if (WideCharToMultiByte(CP_ACP, 0, wpath, -1, path, (int)sizeof(path), nullptr, nullptr) > 0)
-                    mvbrowser::add_folder(path);
-                CoTaskMemFree(wpath);
+    if (g_folderPickerOpen.exchange(true)) return;  // one picker at a time
+    std::thread([hwnd] {
+        const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        IFileOpenDialog* dlg = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+            DWORD opts = 0;
+            dlg->GetOptions(&opts);
+            dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+            dlg->SetTitle(L"Add a folder of models");
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->Show(hwnd)) && SUCCEEDED(dlg->GetResult(&item))) {
+                PWSTR wpath = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath != nullptr) {
+                    // The viewer's paths are narrow (the ANSI code page), as GetOpenFileNameA's are.
+                    char path[MAX_PATH * 2] = {};
+                    if (WideCharToMultiByte(CP_ACP, 0, wpath, -1, path, (int)sizeof(path), nullptr, nullptr) > 0)
+                        mvbrowser::add_folder(path);
+                    CoTaskMemFree(wpath);
+                }
+                item->Release();
             }
-            item->Release();
+            dlg->Release();
         }
-        dlg->Release();
-    }
-    if (SUCCEEDED(init)) CoUninitialize();
+        if (SUCCEEDED(init)) CoUninitialize();
+        g_folderPickerOpen.store(false);
+    }).detach();
 }
 
 // The system's file dialog: the workspace's picker when under one (Path A), else
