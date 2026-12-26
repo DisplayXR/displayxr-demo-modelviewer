@@ -5496,14 +5496,17 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // and "nothing was drawn". RGB stay free to carry the measurement.
     if (facingProbe_) clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     // Scene-linear attachment. The clear value is never observed by anything
-    // that matters: transmission only samples this image in opaque mode, where
-    // the fullscreen skybox overwrites every pixel of the render area before a
-    // single model triangle is drawn. (Transparent mode has no opaque scene to
-    // refract, so it never runs the capture at all.)
+    // that matters in opaque mode, where the fullscreen skybox overwrites every
+    // pixel of the render area before a single model triangle is drawn. In
+    // transparent mode it is what glass sees where no opaque surface is behind it.
     clears[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     clears[2].depthStencil = {1.0f, 0};
 
-    const bool twoPass = hasTransmissive_ && !transparentBg && !modelHidden_;
+    // Also over a transparent background: glass samples the opaque copy in every
+    // mode, so skipping the capture there left it showing the copy of the last
+    // OPAQUE frame (an eye behind its cornea froze when see-through went on).
+    // Where nothing opaque is behind the glass the copy holds the clear (black).
+    const bool twoPass = hasTransmissive_ && !modelHidden_;
     // Transmission bounds (transmission_bounds.h): pass 2 and the scene copy
     // cover only the part of the view the transmissive / BLEND primitives can
     // touch. The hand overlay draws in pass 2 and has no bound here, so it
@@ -5780,8 +5783,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
         for (const auto& p : primitives_) if (transmits(p)) drawPrimitive(p);
         drawBlend();
     } else {
-        // Transparent-background mode has no opaque scene to refract, so the
-        // transmissive draws just join pass 1 and fall back to IBL-only glass.
+        // Nothing transmits (or the model is hidden): one pass.
         for (const auto& p : primitives_) if (transmits(p)) drawPrimitive(p);
         drawBlend();
     }
