@@ -4249,8 +4249,7 @@ void ModelRenderer::updateAnimation(float dtSeconds) {
     // Advance + loop the playhead within the clip duration (frozen when paused;
     // the pose below is still recomputed so the held frame stays correct).
     if (!paused_) {
-        if (contactOn()) animShadowFrames_ = 24;   // spread over 24 frames, see recordShadowPass
-        else shadowsDirty_ = true;                 // a moving pose moves its shadows
+        shadowsDirty_ = true;                      // a moving pose moves its shadows
         animTime_ += dtSeconds;
         if (anim.duration > 0.0f) {
             animTime_ = std::fmod(animTime_, anim.duration);
@@ -5396,16 +5395,8 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Created after it, the first eye after a load packed "unshadowed" and drew
     // one frame with the other eye shadowed.
     const bool shadowPass = (contactOn() || (lightingMode_ == LightingMode::Scene && !sceneLights_.empty())) &&
-                            !(gpuAbFreeze_ && shadowLayers_ == 8) && (shadowsDirty_ || (contactOn() && (keyShadowDirty_ || animShadowFrames_ > 0))) && modelLoaded_ && !modelHidden_ && ensureShadowResources();
-    uint32_t shadowMask = 0xFFFFFFFFu;   // layers to redraw
-    if (shadowPass && !shadowsDirty_) {
-        shadowMask = keyShadowDirty_ ? 1u : 0u;
-        if (animShadowFrames_ > 0) {
-            const uint32_t st = animShadowStep_++ % 24u;   // every second frame: key, open 1, key, open 2 ...
-            if (!(st & 1u)) shadowMask |= (st & 2u) ? 1u << (2u + st / 4u) : 1u;
-            --animShadowFrames_;
-        }
-    }
+                            !(gpuAbFreeze_ && shadowLayers_ == 8) && (shadowsDirty_ || (contactOn() && keyShadowDirty_)) && modelLoaded_ && !modelHidden_ && ensureShadowResources();
+    const uint32_t shadowMask = shadowsDirty_ ? 0xFFFFFFFFu : 1u;   // layers to redraw: all, or the key only
 
     // #168: record into the frame ring. Outside beginFrame()/endFrame() this
     // view opens its own slot and submits + waits at the end — the original

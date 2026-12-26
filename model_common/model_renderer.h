@@ -1203,7 +1203,9 @@ private:
     int         natural_ = 2;
 #endif
     bool naturalOn() const { return natural_ > 0 && !unityReference_ && !envIsHdri_ && lightingMode_ == LightingMode::Sky; }
-    bool contactOn() const { return natural_ > 1 && naturalOn(); }
+    // Still models only: on a moving one the shading trailed the animation (refreshing
+    // every map each frame costs too much), and that reads as wrong.
+    bool contactOn() const { return natural_ > 1 && animations_.empty() && naturalOn(); }
     bool contactLightMatrix(int i, float vp[16], float dir[3]) const;
     bool packShadowMap(int i, float* v) const;
     // The Sky rig's weights (kSkyLooks in model_renderer.cpp).
@@ -1259,9 +1261,6 @@ private:
     // Contact shading: layer 0 is the key light (world-fixed), layers 2-7 are open-sky
     // directions fixed to the MODEL, so turning the model redraws layer 0 only.
     bool  keyShadowDirty_ = false;
-    // A moving pose refreshes one layer every second frame (key and open-sky layers in turn):
-    // the light is soft, so the lag does not show.
-    uint32_t animShadowFrames_ = 0, animShadowStep_ = 0;
     // DXR_MODELVIEWER_GPUTIME / debug.dxr.mv.gputime = 1: average GPU time per submitted frame, logged every 120.
     VkQueryPool gpuTimePool_ = VK_NULL_HANDLE;
     float  gpuTimePeriod_ = 1.0f;
