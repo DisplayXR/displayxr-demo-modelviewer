@@ -41,7 +41,8 @@ inline float LoadDotAlpha(int i, int count, double seconds, bool still = false) 
     behind -= std::floor(behind);
     const float tail = (float)((1.0 - behind) * (1.0 - behind));
     const float lead = (float)((behind - 1.0) * count + 1.0);  // over the last step before the head
-    return kLow + (1.0f - kLow) * std::clamp(std::max(tail, lead), 0.0f, 1.0f);
+    // fmax, not std::max: <windows.h> makes `max` a macro in the Windows leg.
+    return kLow + (1.0f - kLow) * std::clamp(std::fmax(tail, lead), 0.0f, 1.0f);
 }
 
 //! Whether a wait is on, since when, and whether the old model is hidden for it.
