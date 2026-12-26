@@ -2707,7 +2707,22 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // put the turntable pose back: the drag turns g_orbitTb instead.
         const bool orbitDrag = msg == WM_MOUSEMOVE && g_inputState.dragging;
         if (orbitDrag) g_inputState.pitch = 0.0f;
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {   // RIGDIAG (test build only)
+            LOG_INFO("RIGDIAG key down vk=0x%02X repeat=%d ctrl=%d shift=%d alt=%d", (unsigned)wParam,
+                     (int)((lParam >> 30) & 1), (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
+                     (GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0, (GetKeyState(VK_MENU) & 0x8000) ? 1 : 0);
+        } else if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+            LOG_INFO("RIGDIAG wheel delta=%d", (int)GET_WHEEL_DELTA_WPARAM(wParam));
+        }
         UpdateInputState(g_inputState, msg, wParam, lParam);
+        {
+            static int s_cam = -1, s_req = -1;
+            const int cam = g_inputState.cameraMode ? 1 : 0, req = g_inputState.rigModeToggleRequested ? 1 : 0;
+            if (cam != s_cam || req != s_req) {
+                s_cam = cam; s_req = req;
+                LOG_INFO("RIGDIAG cameraMode=%d rigModeToggleRequested=%d (after msg 0x%04X)", cam, req, (unsigned)msg);
+            }
+        }
         float dYaw = 0.0f, dPitch = 0.0f;
         if (orbitDrag) {
             dYaw = g_inputState.yaw - yawBefore;
@@ -4016,9 +4031,9 @@ static void RenderThreadFunc(
                             if (nowD - s_last >= 0.5 || bgD != s_bg) {
                                 s_last = nowD;
                                 s_bg = bgD;
-                                LOG_INFO("RIGDIAG t=%d rig=%d sent: vH=%.5f (vdh=%.5f scale=%.5f fitVH=%.5f) ipd=%.5f par=%.5f persp=%.5f "
+                                LOG_INFO("RIGDIAG t=%d rig=%d camMode=%d sent: vH=%.5f (vdh=%.5f scale=%.5f fitVH=%.5f) ipd=%.5f par=%.5f persp=%.5f "
                                          "pose=(%.4f %.4f %.4f | %.4f %.4f %.4f %.4f) dt=%.4f win=%dx%d yaw=%.4f pitch=%.4f cam=(%.4f %.4f %.4f)",
-                                         bgD ? 1 : 0, useRig ? 1 : 0, rigVH,
+                                         bgD ? 1 : 0, useRig ? 1 : 0, inputSnapshot.cameraMode ? 1 : 0, rigVH,
                                          inputSnapshot.viewParams.virtualDisplayHeight,
                                          inputSnapshot.viewParams.scaleFactor, g_fitVHeight,
                                          inputSnapshot.viewParams.ipdFactor, inputSnapshot.viewParams.parallaxFactor,
