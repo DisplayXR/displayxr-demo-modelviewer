@@ -71,6 +71,7 @@
 #include "auto_fit.h"    // dxr::AutoFitVHeight — shared width-aware load-time framing
 #include "model_fit.h"   // modelviewer::FitVHeight — the page-parity framing rule
 #include "model_safe_area.h"  // modelviewer::SafeArea — the rect the model is framed in
+#include "tile_clamp.h"       // modelviewer::ClampTileToAtlas: a window larger than the display
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "hand_tracking.h"      // XR_EXT_hand_tracking consumer + display->world joint map
 #include "hand_gestures.h"      // pinch gestures -> rig deltas (pure math, unit-tested)
@@ -4078,14 +4079,15 @@ int main(int argc, char** argv) {
                         // (used for the projection viewport per eye and for the 'I'
                         // capture region) follow as cols × renderW × rows × renderH.
                         // The swapchain was sized at creation time to fit the
-                        // largest atlas across all advertised modes, so no clamp
-                        // is needed here.
+                        // largest atlas of a window that fills the display;
+                        // ClampTileToAtlas covers a larger one.
                         float scaleX = (xr.renderingModeCount > 0 && g_input.currentRenderingMode < xr.renderingModeCount) ? xr.renderingModeScaleX[g_input.currentRenderingMode] : 1.0f;
                         float scaleY = (xr.renderingModeCount > 0 && g_input.currentRenderingMode < xr.renderingModeCount) ? xr.renderingModeScaleY[g_input.currentRenderingMode] : 1.0f;
                         uint32_t renderW = (uint32_t)((double)g_windowW * scaleX);
                         uint32_t renderH = (uint32_t)((double)g_windowH * scaleY);
                         if (renderW == 0) renderW = 1;
                         if (renderH == 0) renderH = 1;
+                        modelviewer::ClampTileToAtlas(renderW, renderH, tileColumns, tileRows, xr.swapchain.width, xr.swapchain.height);
                         g_renderW = renderW; g_renderH = renderH;
 
                         // --- Consume the runtime's render-ready XrView{pose, fov} (#396 W7) ---
