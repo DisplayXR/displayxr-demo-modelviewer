@@ -54,6 +54,7 @@
 #include "auto_fit_canvas.h"   // dxr::AutoFitCanvas — the runtime-resolved viewport (shell tile)
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
 #include "model_safe_area.h"   // modelviewer::SafeArea — the rect the model is framed in
+#include "tile_clamp.h"       // modelviewer::ClampTileToAtlas: a window larger than the display
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
 #include "desktop_places.h"    // its Samples / Recent / folders
@@ -4138,7 +4139,8 @@ static void RenderThreadFunc(
                         // mode's view_scale and the live window size. Atlas dims
                         // (cols × renderW, rows × renderH) are what gets written to
                         // the swapchain and snapshotted by the 'I' key. Swapchain
-                        // creation already sized for the largest atlas, so no clamp.
+                        // creation sized it for a window that fills the display;
+                        // ClampTileToAtlas covers a larger one.
                         // Falls back to the global recommendedViewScale (and 1.0 for
                         // mono) if the runtime didn't advertise per-mode info.
                         float scaleX, scaleY;
@@ -4160,6 +4162,7 @@ static void RenderThreadFunc(
                         uint32_t renderH = (uint32_t)((double)windowH * scaleY);
                         if (renderW == 0) renderW = 1;
                         if (renderH == 0) renderH = 1;
+                        modelviewer::ClampTileToAtlas(renderW, renderH, cols, rows, xr->swapchain.width, xr->swapchain.height);
 
                         // --- Consume the runtime's render-ready XrView{pose, fov} (#396 W7) ---
                         // The runtime owns the off-axis Kooima (window resolve included —
