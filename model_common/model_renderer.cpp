@@ -1919,8 +1919,15 @@ bool ModelRenderer::createSamplerAndDefaults() {
     // samplerAnisotropy at device creation wherever the GPU has it.
     VkPhysicalDeviceFeatures feat{};
     vkGetPhysicalDeviceFeatures(physDevice_, &feat);
+    // Off by default on Android: mobile GPUs pay for it on every textured pixel, and the
+    // negative mip bias shimmers there because the MSAA pass that steadies it is off.
     const std::string sharp = mvKnob("DXR_MODELVIEWER_TEXSHARP", "debug.dxr.mv.texsharp");
-    if (feat.samplerAnisotropy && (sharp.empty() || sharp[0] != '0')) {
+#if defined(__ANDROID__)
+    const bool sharpOn = !sharp.empty() && sharp[0] != '0';
+#else
+    const bool sharpOn = sharp.empty() || sharp[0] != '0';
+#endif
+    if (feat.samplerAnisotropy && sharpOn) {
         VkPhysicalDeviceProperties pr{};
         vkGetPhysicalDeviceProperties(physDevice_, &pr);
         sci.anisotropyEnable = VK_TRUE;

@@ -41,6 +41,8 @@ frame, one run with `GPUTIME=2`):
 ## Textures
 
 Anisotropic filtering (up to 8x) and a -0.5 mip bias, where the GPU supports it.
+Off by default on Android: it is paid on every textured pixel of both views, and
+without the MSAA pass the negative bias shimmers.
 
 ## Moving vertices
 
@@ -55,7 +57,7 @@ system memory each read crossed PCIe: Dexi took about 17 ms per frame, now about
 | Desktop variable | Android property | Values |
 |---|---|---|
 | `DXR_MODELVIEWER_NATURAL` | `debug.dxr.mv.natural` | 0 old look, 1 materials only, 2 materials and contact shading. Default: 2 on desktop, 1 on Android |
-| `DXR_MODELVIEWER_TEXSHARP` | `debug.dxr.mv.texsharp` | 0 turns the sharper filtering off |
+| `DXR_MODELVIEWER_TEXSHARP` | `debug.dxr.mv.texsharp` | 0 turns the sharper filtering off, 1 turns it on. Default: on on desktop, off on Android |
 | `DXR_MODELVIEWER_GPUTIME` | `debug.dxr.mv.gputime` | 1 logs the mean GPU time per frame; 2 switches between the variants every 30 frames in one run and logs each one's time (`GPUAB`) |
 
 Compare variants with `GPUTIME=2`, not across runs: GPU clocks and random animation
