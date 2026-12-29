@@ -6,12 +6,15 @@
  *         the 3D views render at (ModelRenderer::setRenderScale).
  *
  * Auto takes the scale from displayxr-common's dxr::AutoRenderScale
- * (auto_render_scale.h has the rules); the other three are fixed scales and
- * never ask the controller. The choice is remembered in <dir>/viewer.txt
+ * (auto_render_scale.h has the rules), in its default mode: missed frames always lower
+ * the scale, down to 0.5, also where fewer pixels do not help. Its experimental judging
+ * (Config::judgeLowering) is off. The other three are fixed scales and never ask the
+ * controller. The choice is remembered in <dir>/viewer.txt
  * (`render_quality=auto`), with the last scale that held (the controller's
  * stateToSave(): never a passing one, nor one from just after a load) and when that
  * was last known (`auto_scale=0.80`, `auto_saved=<unix seconds>`). The next launch
- * starts there unless it is too old (the controller's rule).
+ * starts there unless it is too old (the controller's rule). When the controller finds
+ * later that the state no longer holds, the file stays as it is; its time is just not renewed.
  *
  * The controller must not measure while something other than drawing the model
  * decides the frame rate: call hold() on every such frame (a load, the Library, a
@@ -123,9 +126,11 @@ public:
     //! Do not measure until a second after the last call.
     void hold(double nowS) { ctl_.pause(nowS); }
 
-    //! After each frame that drew the model. True when Auto changed the scale; `line`
-    //! then says to what and why.
+    //! After each frame that drew the model. True when scaleNow() has to be applied. `line`
+    //! is what to log: to what Auto changed the scale and why, or empty when it only
+    //! reports the scale it starts from (init() and step() have logged that one).
     bool frame(double nowS, double periodMs, int64_t unixS, std::string& line) {
+        line.clear();
         if (choice_ != RenderQuality::Auto) return false;
         if (lastS_ >= 0.0 && nowS - lastS_ > 2.0) ctl_.pause(nowS);  // no frames for a while
         lastS_ = nowS;
@@ -136,9 +141,10 @@ public:
         dxr::AutoRenderScale::Frame f;
         f.nowS = nowS;
         f.periodMs = periodMs;
-        const bool changed = ctl_.frame(f);
+        const float before = ctl_.scale();
+        const bool apply = ctl_.frame(f);
         remember(nowS, unixS);
-        if (!changed) return false;
+        if (!apply || ctl_.scale() == before) return apply;
         const dxr::AutoRenderScale::Change& c = ctl_.lastChange();
         char b[160];
         std::snprintf(b, sizeof(b), "Auto render quality: scale=%.2f (was %.2f) reason=%s interval=%.1f ms period=%.1f ms",
@@ -153,8 +159,8 @@ private:
         std::string value;
     };
 
-    // Auto's scale, for the next launch: only one that held. Until one has, what is stored
-    // and its age stay as they are. Written when it changed, or to say it is still the one
+    // Auto's scale, for the next launch: only one that held. Until one has, and when it no
+    // longer does, what is stored and its age stay as they are. Written when it changed, or to say it is still the one
     // in use (hourly, so its age counts from the last use); at most every 5 s.
     void remember(double nowS, int64_t unixS) {
         const dxr::AutoRenderScale::SavedState state = ctl_.stateToSave();

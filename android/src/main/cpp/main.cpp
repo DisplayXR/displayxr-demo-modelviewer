@@ -2400,7 +2400,7 @@ render_frame()
 		if (g_quality.frame(steady_s(), (double)frame_state.predictedDisplayPeriod / 1.0e6,
 		                    (int64_t)std::time(nullptr), line)) {
 			g_model.setRenderScale(g_quality.scaleNow());
-			LOGI("%s", line.c_str());
+			if (!line.empty()) LOGI("%s", line.c_str());
 		}
 	}
 

@@ -438,7 +438,8 @@ detail are what improve.
 **Render quality (Android).** **More > Render quality**: Auto (the default), Full,
 Balanced (0.75 of the width and height) or Performance (0.5). Auto lowers the scale of
 the 3D views, never below 0.5, while frames miss the display's rate, and raises it again
-when they do not. The controls and the Library keep every pixel. The choice is remembered;
+when they do not. Where something other than the number of pixels makes the frames late,
+Auto still goes down to 0.5 and stays there; pick Full on such a device. The controls and the Library keep every pixel. The choice is remembered;
 `setprop debug.dxr.mv.quality auto|full|balanced|performance` sets it for one launch. The
 desktop viewers always draw every pixel unless the scale knob above is set.
 
