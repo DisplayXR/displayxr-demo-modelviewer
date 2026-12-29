@@ -1618,7 +1618,7 @@ frame_loaded_model(const char *path)
 		     vp_w, vp_h, vp_aspect, bound_by,
 		     g_scene_push.load(std::memory_order_relaxed), g_rig_vh);
 	}
-	g_quality.newModel(steady_s());
+	g_quality.loaded(steady_s());
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 }
 
@@ -2383,10 +2383,16 @@ render_frame()
 		return false;
 	}
 
+	// Back from the Library onto the model already loaded: no load says so, and the first
+	// seconds are slow in the same way. (After a pick, the end of its load counts instead.)
+	const bool library = mvbrowser::showing();
+	static bool s_library_was_showing = false;
+	if (s_library_was_showing && !library) g_quality.loaded(steady_s());
+	s_library_was_showing = library;
 	// Auto render quality: measure this frame, unless something other than drawing the
 	// model decides the frame rate (render_quality.h). A new scale starts with the next
 	// frame, in every view.
-	if (!rendered || !model_drawn || g_loads.Busy() || mvbrowser::showing() || g_thumbs.Pending() ||
+	if (!rendered || !model_drawn || g_loads.Busy() || library || g_thumbs.Pending() ||
 	    g_mode_switch.active()) {
 		g_quality.hold(steady_s());
 	} else if (!g_model.renderScaleForced()) {
