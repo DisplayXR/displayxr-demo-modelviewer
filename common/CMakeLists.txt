@@ -91,7 +91,9 @@ FetchContent_Declare(
     #   the viewer chrome and the browser draw with it.
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
-    GIT_TAG v2.44.0
+    # displayxr-common#109: dxr::AutoRenderScale (common/auto_render_scale.h). A commit of
+    #   its branch: move to the tag that ships it before a release.
+    GIT_TAG a546eab3989ce4ebf642a763e096b3e593d3376e
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)

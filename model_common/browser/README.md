@@ -117,7 +117,8 @@ the kit's `dxr::ui::Chrome` from controls passed as data (`browser_hud.cpp`,
   Help, More.
 - **Dock:** 2D | 3D, play / pause and the clip picker (animated models; its first entry,
   Auto, plays the clips in random order), auto-rotate, reset, lighting.
-- **More:** see-through (desktop), lighting, exposure, tone curve, info, the shortcuts.
+- **More:** see-through (desktop), lighting, exposure, tone curve, render quality (a
+  stepper, where the leg fills `ViewerState::quality`: Android), info, the shortcuts.
 - **Sheets:** More, the clip list and the shortcuts (Gestures on touch); bottom sheets on
   a narrow touch window.
 
