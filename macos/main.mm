@@ -3175,6 +3175,9 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
         g_modelRenderer.cycleToneCurve();
         LOG_INFO("Tone curve: %s", g_modelRenderer.toneCurveName());
         break;
+    case mvbrowser::ViewerAction::QualityNext:
+    case mvbrowser::ViewerAction::QualityPrev:
+        break;  // no Render quality row here: every pixel is drawn
     case mvbrowser::ViewerAction::Info:
         g_input.hudVisible = !g_input.hudVisible;
         g_hudUpdateTimer = 1.0f;  // rebuild the lines this frame

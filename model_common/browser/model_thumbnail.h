@@ -80,6 +80,8 @@ public:
 	// Render thread, between frames (outside the renderer's beginFrame/endFrame): once the
 	// model has settled (a second and 30 frames after Opened), capture it and queue the PNG.
 	void Tick(ModelRenderer &renderer);
+	// A capture is still to come: the frame rate now says nothing about drawing the model.
+	bool Pending() const { return pending_; }
 	// True once after a picture landed (the browser lists again).
 	bool TakeWritten();
 

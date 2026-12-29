@@ -53,7 +53,9 @@ FetchContent_Declare(displayxr_common_rules
     # feat/ui-kit (displayxr-common#106): displayxr::ui.
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
-    GIT_TAG        v2.44.0
+    # displayxr-common#109: dxr::AutoRenderScale. A commit of its branch: move to the tag
+    #   that ships it before a release.
+    GIT_TAG        a546eab3989ce4ebf642a763e096b3e593d3376e
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
@@ -154,6 +156,7 @@ add_library(model_viewer_vk_android SHARED
     ${MODEL_COMMON}/gltf_accessor_check.cpp
     ${MODEL_COMMON}/model_loader_material.cpp
     ${MODEL_COMMON}/model_vulkan_utils.cpp
+    ${displayxr_common_rules_SOURCE_DIR}/common/auto_render_scale.cpp  # dxr::AutoRenderScale (render_quality.h)
     ${MODEL_COMMON}/orbit_motion.cpp            # fling inertia + reset glide (docs/orbit-motion.md)
     ${MV_BROWSER_SOURCES}
     ${SHADER_HEADERS})

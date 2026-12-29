@@ -802,6 +802,13 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 		f.more.push_back(exp);
 	}
 	if (!v.tone.empty()) f.more.push_back(MakeControl("tone", Glyph::None, "Tone: " + v.tone, "G", 7));
+	if (!v.quality.empty()) {
+		// A stepper: it shows its value, and the sheet stays open while stepping.
+		Control quality = MakeControl("quality", Glyph::None, "Render quality", "", 7, ControlKind::Stepper);
+		quality.value = v.quality;
+		if (!v.quality_detail.empty()) quality.value += " \xC2\xB7 " + v.quality_detail;  // a middle dot
+		f.more.push_back(quality);
+	}
 	Control info = MakeControl("info", Glyph::Info, "Info", "Tab", 8, ControlKind::Toggle);
 	info.on = v.info;
 	f.more.push_back(info);
@@ -841,7 +848,7 @@ struct ChipBaseline {
 	bool is3D = false, autoRotate = false, playing = false, seeThrough = false, hasAnim = false;
 	int clip = -1;
 	bool clipAuto = false;
-	std::string lighting, exposure, tone;
+	std::string lighting, exposure, tone, quality;
 	double quietUntil = 0.0;
 };
 ChipBaseline g_chipBase;
@@ -870,6 +877,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.lighting = v.lighting;
 		b.exposure = v.exposure;
 		b.tone = v.tone;
+		b.quality = v.quality;
 		b.quietUntil = now + 1.0;
 		return;
 	}
@@ -897,6 +905,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	if (v.lighting != b.lighting && !v.lighting.empty()) chip(Glyph::Lighting, "Lighting" + dot + cap(v.lighting));
 	else if (v.exposure != b.exposure && !v.exposure.empty()) chip(Glyph::Lighting, "Exposure" + dot + v.exposure);
 	else if (v.tone != b.tone && !v.tone.empty()) chip(Glyph::Lighting, "Tone" + dot + cap(v.tone));
+	if (v.quality != b.quality && !v.quality.empty()) chip(Glyph::None, "Render quality" + dot + v.quality);
 	const std::string clipName = v.clip >= 0 && v.clip < (int)v.clips.size() ? v.clips[v.clip] : std::string();
 	if (v.has_animations && b.hasAnim) {
 		// Auto changes the clip every few seconds: a chip only when Auto itself turns
@@ -920,6 +929,7 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.lighting = v.lighting;
 	b.exposure = v.exposure;
 	b.tone = v.tone;
+	b.quality = v.quality;
 }
 
 // The wait animation while a model loads: a ring of dots with a bright head running round
@@ -977,6 +987,7 @@ void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> 
 		else if (id == "lighting") out.push_back({ViewerAction::Lighting});
 		else if (id == "seethrough") out.push_back({ViewerAction::SeeThrough});
 		else if (id == "exposure") out.push_back({p.option < 0 ? ViewerAction::ExposureDown : ViewerAction::ExposureUp});
+		else if (id == "quality") out.push_back({p.option < 0 ? ViewerAction::QualityPrev : ViewerAction::QualityNext});
 		else if (id == "tone") out.push_back({ViewerAction::Tone});
 		else if (id == "info") out.push_back({ViewerAction::Info});
 		// kHelpId: the kit opens its sheet itself.

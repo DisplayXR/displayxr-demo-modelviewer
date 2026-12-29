@@ -193,6 +193,10 @@ struct ViewerState {
 	std::string lighting;           // the lighting mode in force ("Studio")
 	std::string exposure;           // "+0.25 EV"; empty: no exposure row
 	std::string tone;               // the tone curve; empty: no tone row
+	// Render quality (render_quality.h): the choice in force ("Auto"); empty: no row. The
+	// detail is what Auto does now ("70%"), empty at full size.
+	std::string quality;
+	std::string quality_detail;
 	// Info (Tab)
 	bool info = false;
 	std::vector<std::string> info_lines;
@@ -225,6 +229,8 @@ enum class ViewerAction {
 	ExposureDown,
 	ExposureUp,
 	Tone,          // cycle the tone curve (G)
+	QualityNext,   // the next render quality
+	QualityPrev,   // the previous one
 	Info,          // toggle the info panel (Tab)
 };
 struct ViewerPress {
