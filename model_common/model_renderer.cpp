@@ -344,7 +344,13 @@ bool ModelRenderer::init(VkInstance instance,
     {
         // GPU-cost A/B switches; defaults are the shipping behaviour. See
         // fastStore_ / extTexAll_ in the header.
-        std::string k = mvKnob("DXR_MODELVIEWER_TILESTORE", "debug.dxr.mv.tilestore");
+        std::string k = mvKnob("DXR_MODELVIEWER_RENDER_SCALE", "debug.dxr.mv.scale");
+        if (!k.empty()) {
+            const float s = (float)std::atof(k.c_str());
+            if (s >= 0.25f && s <= 1.0f) renderScaleForced_ = s;
+            MV_LOG("ModelRenderer: render scale %s%.2f (knob)\n", renderScaleForced_ > 0.0f ? "" : "ignored: ", s);
+        }
+        k = mvKnob("DXR_MODELVIEWER_TILESTORE", "debug.dxr.mv.tilestore");
         if (!k.empty()) fastStore_ = k[0] != '0';
         k = mvKnob("DXR_MODELVIEWER_EXTTEX", "debug.dxr.mv.exttex");
         if (!k.empty()) extTexAll_ = k[0] == '1';
@@ -3993,6 +3999,7 @@ void ModelRenderer::updateUniforms(const float viewMatrix[16], const float projM
     ub.tone[3] = facingProbe_ ? 2.0f : (transmissionProbe_ ? 1.0f : 0.0f);
     ub.viewport[0] = (width_  > 0) ? (float)vpWidth_  / (float)width_  : 1.0f;
     ub.viewport[1] = (height_ > 0) ? (float)vpHeight_ / (float)height_ : 1.0f;
+    ub.render[0] = std::log2(frameScale_);
 
     // Studio rig. Written unconditionally (zero-cost: the shader reads them
     // only when studio.x is 1) so a mode switch is one uniform away and never
@@ -5342,8 +5349,13 @@ void ModelRenderer::sortBlend(const float* const* viewMatrices, uint32_t count) 
     modelalpha::BackToFront(depth, blendOrder_);
 }
 
+void ModelRenderer::setRenderScale(float scale) {
+    renderScale_ = std::isfinite(scale) ? std::clamp(scale, 0.25f, 1.0f) : 1.0f;
+}
+
 void ModelRenderer::beginFrame() {
     if (!initialized_ || slotOpen_) return;
+    frameScale_ = renderScale();
     slotIdx_ = (slotIdx_ + 1) % kFramesInFlight;
     openSlot();
 }
@@ -5365,8 +5377,8 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
                               uint32_t imageHeight,
                               uint32_t viewportX,
                               uint32_t viewportY,
-                              uint32_t viewportWidth,
-                              uint32_t viewportHeight,
+                              uint32_t outWidth,
+                              uint32_t outHeight,
                               const float viewMatrix[16],
                               const float projMatrix[16],
                               bool transparentBg,
@@ -5378,6 +5390,12 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // viewport — the viewport is set via renderArea/scissor each frame and is
     // always ≤ the framebuffer. Recreate only if the swapchain itself changes
     // size, so a window resize doesn't churn (destroy/recreate) the targets.
+    //
+    // The render scale: from here to the final copy, "viewport" is the size this view
+    // is DRAWN at, in the same corner of the same targets.
+    if (!slotOpen_) frameScale_ = renderScale();  // no beginFrame(): this view is the frame
+    const uint32_t viewportWidth = std::max(1u, (uint32_t)std::lround((double)outWidth * frameScale_));
+    const uint32_t viewportHeight = std::max(1u, (uint32_t)std::lround((double)outHeight * frameScale_));
     vpWidth_ = viewportWidth;
     vpHeight_ = viewportHeight;
     if (imageWidth != width_ || imageHeight != height_) {
@@ -5919,19 +5937,49 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
                          0, 0, nullptr, 0, nullptr, 1, &toDst);
 
     // Blit [0,0]-[vpW,vpH] of the internal image into the swapchain viewport
-    // (handles RGBA→BGRA format conversion, matching gs_renderer).
+    // (handles RGBA→BGRA format conversion, matching gs_renderer). Below render scale 1
+    // this is also the upscale: bilinear.
     VkImageBlit blit = {};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[0] = {0, 0, 0};
     blit.srcOffsets[1] = {(int32_t)viewportWidth, (int32_t)viewportHeight, 1};
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.dstOffsets[0] = {(int32_t)viewportX, (int32_t)viewportY, 0};
-    blit.dstOffsets[1] = {(int32_t)(viewportX + viewportWidth),
-                          (int32_t)(viewportY + viewportHeight), 1};
+    blit.dstOffsets[1] = {(int32_t)(viewportX + outWidth),
+                          (int32_t)(viewportY + outHeight), 1};
     vkCmdBlitImage(cmd,
         colorImage_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         1, &blit, VK_FILTER_LINEAR);
+
+    // An upscale's last column and row are filtered with the texels just past the
+    // rendered corner (the filter clamps to the IMAGE, not to the source rect), which
+    // hold an older, larger frame. Write those pixels again from the corner's own last
+    // column and row.
+    if (viewportWidth < outWidth || viewportHeight < outHeight) {
+        VkMemoryBarrier again = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        again.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        again.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &again, 0, nullptr, 0, nullptr);
+        // Pixels whose centre is less than half a source texel from the edge.
+        const auto edgePixels = [](uint32_t out, uint32_t in) {
+            return std::clamp((int32_t)std::ceil(0.5 * out / in - 0.5), 1, (int32_t)out);
+        };
+        const int32_t x0 = blit.dstOffsets[0].x, x1 = blit.dstOffsets[1].x, y1 = blit.dstOffsets[1].y;
+        const int32_t nx = edgePixels(outWidth, viewportWidth), ny = edgePixels(outHeight, viewportHeight);
+        VkImageBlit edge[2] = {blit, blit};
+        edge[0].srcOffsets[0].x = (int32_t)viewportWidth - 1;  // the last column
+        edge[0].dstOffsets[0].x = x1 - nx;
+        edge[1].srcOffsets[0].y = (int32_t)viewportHeight - 1;  // the last row, up to that column
+        edge[1].dstOffsets[0].y = y1 - ny;
+        edge[1].dstOffsets[1].x = x1 - nx;
+        const uint32_t edges = x1 - nx > x0 ? 2u : 1u;
+        vkCmdBlitImage(cmd,
+            colorImage_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            edges, edge, VK_FILTER_NEAREST);
+    }
 
     // Swapchain → COLOR_ATTACHMENT_OPTIMAL for the compositor.
     VkImageMemoryBarrier toColor = toDst;

@@ -107,6 +107,7 @@ layout(set = 0, binding = 0) uniform UBO {
                          // w = 1: render the Leia Viewer reference instead (debug)
     vec4 skyRig2;        // x = headlight specular scale, y = AO exponent,
                          // z = fill directionality, w = pre-curve contrast
+    vec4 render;         // x = log2(render scale), <= 0; yzw unused
 } ubo;
 
 // Scale on EVERY environment read. Scene mode dims the sky to a fill; doing it
@@ -224,6 +225,7 @@ layout(set = 2, binding = 3) uniform sampler2D   sceneColor;
 // (0,G,0) patches at silhouettes. Clamping to the centre of the last WRITTEN
 // texel of both levels trilinear blends makes every tap defined.
 vec3 sampleSceneColor(vec2 uv, float lod) {
+    lod = max(lod + ubo.render.x, 0.0);  // a smaller render: the same blur is a lower mip
     int   maxLevel = textureQueryLevels(sceneColor) - 1;
     ivec2 full0    = textureSize(sceneColor, 0);
     ivec2 written0 = ivec2(ubo.viewport.xy * vec2(full0) + 0.5);
