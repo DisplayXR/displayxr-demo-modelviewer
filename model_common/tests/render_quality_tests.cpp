@@ -37,6 +37,14 @@ static int Run(RenderQualitySetting& q, double& t, double seconds, double ms, do
     return changes;
 }
 
+// A device that is on time (16.7 ms) up to the scale `fits` and slow (25 ms) above it.
+static void RunDevice(RenderQualitySetting& q, double& t, double seconds, float fits, std::string& line) {
+    for (const double end = t + seconds; t < end;) {
+        t += (q.scaleNow() <= fits + 0.001f ? 16.7 : 25.0) / 1000.0;
+        q.frame(t, 16.7, kNow + (int64_t)t, line);
+    }
+}
+
 static void Write(const std::string& path, const std::string& text) { std::ofstream(path) << text; }
 static std::string Read(const std::string& path) {
     std::ifstream in(path);
@@ -84,7 +92,7 @@ int main() {
         double t = 0.0;
         CHECK(Run(q, t, 20.0, 40.0, 16.7, line) == 0 && q.scaleNow() == 1.0f);
     }
-    {  // Auto: held frames change nothing; slow ones lower the scale, and it is remembered.
+    {  // Auto: held frames change nothing; slow ones lower the scale. A passing scale is not written.
         std::filesystem::remove(file);
         Write(file, "something_else=1\n");
         RenderQualitySetting q;
@@ -96,30 +104,70 @@ int main() {
         CHECK(line.find("reason=") != std::string::npos && line.find("interval=") != std::string::npos);
         Run(q, t, 1.0, 16.7, 16.7, line);  // on time now; the window under way may still lower once
         const float lowered = q.scaleNow();
-        q.newModel(t);  // keeps the scale
+        q.loaded(t);  // keeps the scale
         CHECK(q.scaleNow() == lowered);
         Run(q, t, 3.0, 16.7, 16.7, line);
+        CHECK(Read(file) == "something_else=1\n");
+    }
+    {  // A scale that held is written, with the time; the other lines stay.
+        RenderQualitySetting q;
+        q.init(dir.string(), "", 0.0, kNow);
+        double t = 0.0;
+        RunDevice(q, t, 20.0, 0.7f, line);
+        CHECK(q.scaleNow() < 1.0f && Read(file) == "something_else=1\n");  // too soon
+        RunDevice(q, t, 180.0, 0.7f, line);
         const std::string text = Read(file);
         CHECK(text.find("something_else=1") != std::string::npos);
+        CHECK(text.find("auto_scale=0.70") != std::string::npos);
         CHECK(text.find("auto_saved=") != std::string::npos);
 
         RenderQualitySetting soon, late;
         soon.init(dir.string(), "", 0.0, kNow + 3600);
-        CHECK(soon.scaleNow() == lowered);
+        CHECK(soon.scaleNow() == 0.7f);
         late.init(dir.string(), "", 0.0, kNow + 3 * 86400);  // older than the controller accepts
         CHECK(late.scaleNow() == 1.0f);
         RenderQualitySetting before;  // the clock was set back
         before.init(dir.string(), "", 0.0, kNow - 3600);
         CHECK(before.scaleNow() == 1.0f);
     }
-    {  // In use at the same scale, the remembered time moves on.
+    {  // Slow frames after a load lower the scale at once; what is stored, and its age, stay.
+        const std::string stored = "auto_scale=0.90\nauto_saved=" + std::to_string((long long)(kNow - 80000)) + "\n";
+        Write(file, stored);
+        RenderQualitySetting q;
+        q.init(dir.string(), "", 0.0, kNow);
+        double t = 0.0;
+        q.loaded(t);
+        Run(q, t, 6.0, 25.0, 16.7, line);
+        CHECK(q.scaleNow() < 0.9f);
+        RunDevice(q, t, 40.0, 0.9f, line);  // on time again: back up, but 30 s after the load do not count
+        CHECK(Read(file) == stored);
+        RenderQualitySetting next;
+        next.init(dir.string(), "", 0.0, kNow);
+        CHECK(next.scaleNow() == 0.9f);
+    }
+    {  // Another load does not lose a scale that held before it.
+        std::filesystem::remove(file);
+        RenderQualitySetting q;
+        q.init(dir.string(), "", 0.0, kNow);
+        double t = 0.0;
+        RunDevice(q, t, 200.0, 0.7f, line);
+        const std::string held = Read(file);
+        CHECK(held.find("auto_scale=0.70") != std::string::npos);
+        q.loaded(t);
+        Run(q, t, 6.0, 25.0, 16.7, line);
+        CHECK(q.scaleNow() < 0.7f && Read(file) == held);
+    }
+    {  // In use at the same scale, the remembered time moves on, once it has held again.
         Write(file, "auto_scale=0.70\nauto_saved=" + std::to_string((long long)(kNow - 80000)) + "\n");
         RenderQualitySetting q;
         q.init(dir.string(), "", 0.0, kNow);
         CHECK(q.scaleNow() == 0.7f);
         double t = 0.0;
-        Run(q, t, 2.0, 16.7, 16.7, line);
-        CHECK(Read(file).find("auto_saved=" + std::to_string((long long)(kNow - 80000))) == std::string::npos);
+        const std::string old = "auto_saved=" + std::to_string((long long)(kNow - 80000));
+        RunDevice(q, t, 3.0, 0.7f, line);
+        CHECK(Read(file).find(old) != std::string::npos);
+        RunDevice(q, t, 180.0, 0.7f, line);
+        CHECK(Read(file).find(old) == std::string::npos);
         CHECK(Read(file).find("auto_scale=0.70") != std::string::npos);
     }
     {  // A display period that keeps changing holds the measuring.

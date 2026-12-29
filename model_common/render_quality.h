@@ -8,14 +8,17 @@
  * Auto takes the scale from displayxr-common's dxr::AutoRenderScale
  * (auto_render_scale.h has the rules); the other three are fixed scales and
  * never ask the controller. The choice is remembered in <dir>/viewer.txt
- * (`render_quality=auto`), with the scale Auto settled at and when that was last
- * in force (`auto_scale=0.80`, `auto_saved=<unix seconds>`), where the next
- * launch starts unless it is too old (the controller's rule).
+ * (`render_quality=auto`), with the last scale that held (the controller's
+ * stateToSave(): never a passing one, nor one from just after a load) and when that
+ * was last known (`auto_scale=0.80`, `auto_saved=<unix seconds>`). The next launch
+ * starts there unless it is too old (the controller's rule).
  *
  * The controller must not measure while something other than drawing the model
  * decides the frame rate: call hold() on every such frame (a load, the Library, a
  * thumbnail, a 2D/3D switch, a frame that was not drawn) and once after a resume.
  * A change of the display period and a long gap between frames hold by themselves.
+ * Call loaded() once when a model is on screen after a load or after the Library:
+ * the frames can be slow for a while then, which says little about the model.
  *
  * Knows neither Vulkan nor the renderer; the caller passes the clocks in, so
  * tests/render_quality_tests.cpp drives it. One thread: the one that renders.
@@ -104,13 +107,17 @@ public:
     //! The next (+1) or previous (-1) choice. Remembered.
     void step(int dir, double nowS) {
         choice_ = (RenderQuality)(((int)choice_ + (dir < 0 ? kRenderQualityCount - 1 : 1)) % kRenderQualityCount);
-        if (choice_ == RenderQuality::Auto) newModel(nowS);  // what was measured before does not apply
+        if (choice_ == RenderQuality::Auto) {  // what was measured before does not apply
+            ctl_.reset();
+            ctl_.pause(nowS);
+        }
         save({{"render_quality", RenderQualityName(choice_)}});
     }
 
-    //! Another model is on screen: keep the scale, measure afresh.
-    void newModel(double nowS) {
-        ctl_.reset();
+    //! A model has just come on screen, by a load or as the Library closed: keep the scale,
+    //! measure afresh, and remember nothing from the time right after it.
+    void loaded(double nowS) {
+        ctl_.loaded(nowS);
         ctl_.pause(nowS);
     }
     //! Do not measure until a second after the last call.
@@ -146,13 +153,15 @@ private:
         std::string value;
     };
 
-    // Auto's scale, for the next launch: when it changed, or to say it is still the one in
-    // use (hourly, so its age counts from the last use); at most every 5 s, and never one
-    // that is still being tried out.
+    // Auto's scale, for the next launch: only one that held. Until one has, what is stored
+    // and its age stay as they are. Written when it changed, or to say it is still the one
+    // in use (hourly, so its age counts from the last use); at most every 5 s.
     void remember(double nowS, int64_t unixS) {
-        const float scale = ctl_.scale();
+        const dxr::AutoRenderScale::SavedState state = ctl_.stateToSave();
+        if (!state.held) return;
+        const float scale = state.scale;
         const bool stale = unixS - savedUnixS_ >= 3600 || unixS < savedUnixS_;
-        if (ctl_.onTrial() || (scale == savedScale_ && !stale)) return;
+        if (scale == savedScale_ && !stale) return;
         if (triedS_ >= 0.0 && nowS - triedS_ < 5.0) return;
         triedS_ = nowS;
         char b[16];

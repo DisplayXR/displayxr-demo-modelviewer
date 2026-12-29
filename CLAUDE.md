@@ -369,7 +369,8 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   it began with). `model_common/render_quality.h` is the More > Render quality
   setting over displayxr-common's `dxr::AutoRenderScale`; only Android uses it.
   Whenever something other than drawing the model decides the frame rate, call
-  `g_quality.hold()`. Knobs: `debug.dxr.mv.quality`, `debug.dxr.mv.scale`
+  `g_quality.hold()`; once a model is on screen after a load or the Library, call
+  `g_quality.loaded()`. Only a scale that held is remembered. Knobs: `debug.dxr.mv.quality`, `debug.dxr.mv.scale`
   (`DXR_MODELVIEWER_RENDER_SCALE`). Captures (thumbnails) always draw every pixel.
 - **Tile-memory stores (perf/android-gpu-cost).** Every non-transmissive frame
   renders through `renderPassFast_`, a compatible twin of `renderPass_` that
