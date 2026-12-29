@@ -53,9 +53,8 @@ FetchContent_Declare(displayxr_common_rules
     # feat/ui-kit (displayxr-common#106): displayxr::ui.
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
-    # displayxr-common#109: dxr::AutoRenderScale. A commit of its branch: move to the tag
-    #   that ships it before a release.
-    GIT_TAG        3284620e2ac4b17e7a9208583f86cb568a51ba3d
+    # >= v2.45.0: dxr::AutoRenderScale (displayxr-common#109).
+    GIT_TAG        v2.45.0
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
