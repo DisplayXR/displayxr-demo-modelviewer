@@ -91,7 +91,9 @@ FetchContent_Declare(
     #   the viewer chrome and the browser draw with it.
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
-    GIT_TAG v2.44.0
+    # Draft pin: displayxr-common#108 (headset_view.h) = v2.44.0 plus that header.
+    # Must become the release tag before this merges.
+    GIT_TAG f47445fe68d6e424b65219ad4a3965bde07a3431
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)
