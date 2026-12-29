@@ -427,6 +427,11 @@ static float g_lookScale = 1.0f;
 // runtime has no hand-tracking provider.
 static modelviewer::HandTracking          g_handTracking;
 static modelviewer::HandGestureController g_handGestures;
+// VR headset (IsHeadsetSession): where the rig's display stands in the room, and the
+// request to put it in front of the viewer again. Render thread only.
+static bool IsHeadsetSession(const XrSessionManager* xr);
+static dxr::HeadsetPanel g_headsetPanel;
+static bool g_headsetPlace = true;
 // The canvas height the runtime resolved for the latest view locate (raw
 // channel); with the display height it gives the gesture math its length
 // scale, so a pinch drag reads in full-display metres in any window size.
@@ -689,6 +694,15 @@ static modelviewer::SafeArea ViewSafeArea() {
 }
 
 static bool GetAutoFitViewportPx(float& outW, float& outH) {
+    if (g_xr != nullptr && IsHeadsetSession(g_xr)) {
+        // The panel in the room, not the desktop window: a fixed 16:9, and no chrome
+        // to keep clear of.
+        outW = 1600.0f;
+        outH = 900.0f;
+        std::lock_guard<std::mutex> lock(g_safeMutex);
+        g_viewSafe = modelviewer::SafeArea{};
+        return false;
+    }
     float fallbackW = (float)g_windowWidth;
     float fallbackH = (float)g_windowHeight;
     RECT client = {};
@@ -3229,6 +3243,9 @@ static void RenderThreadFunc(
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             resetRequested = g_inputState.resetViewRequested;
+            // Space, a double pinch or a model load; never the idle reset below. Kept
+            // here because UpdateCameraMovement clears the snapshot's flag.
+            if (resetRequested) g_headsetPlace = true;
             // Idle reset (docs/orbit-motion.md §6).
             {
                 const double nowS = OrbitNowSec();
@@ -3784,6 +3801,16 @@ static void RenderThreadFunc(
                                          : 1.f;
                     for (int h = 0; h < 2; h++)
                         modelviewer::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
+                    if (IsHeadsetSession(xr)) {
+                        // Drags are judged against the panel, wherever it stands.
+                        for (modelviewer::HandGestureSample& gs : hf.hand) {
+                            if (!gs.tracked) continue;
+                            for (float* t : {gs.thumbTip, gs.indexTip}) {
+                                const XrVector3f q = dxr::HeadsetPointToPanel(g_headsetPanel, {t[0], t[1], t[2]});
+                                t[0] = q.x; t[1] = q.y; t[2] = q.z;
+                            }
+                        }
+                    }
                     const modelviewer::HandGestureDelta hg = g_handGestures.update(hf);
                     // DXR_MODELVIEWER_HAND_TRACE=<csv path>: one row per tracked hand
                     // per frame (tip distance, palm, tip radii, pinch state), for
@@ -4028,31 +4055,34 @@ static void RenderThreadFunc(
                         // and map a copy into the rig's world, so everything below
                         // renders exactly as it does with the runtime's rig views.
                         XrView roomViews[8];
-                        static dxr::HeadsetPanel s_headsetPanel;
                         if (headset) {
-                            static bool s_panelPlaced = false;
-                            // Again on a user reset (Space) and on a model load.
+                            // The headset's own recenter moved the origin of the room.
+                            if (xr->localSpaceChangeTime != 0 &&
+                                frameState.predictedDisplayTime >= xr->localSpaceChangeTime) {
+                                xr->localSpaceChangeTime = 0;
+                                g_headsetPlace = true;
+                            }
                             // Only from a tracked head: the first frames may have none.
                             const XrViewStateFlags tracked =
                                 XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-                            if ((!s_panelPlaced || inputSnapshot.resetViewRequested) &&
-                                viewCount > 0 && (viewState.viewStateFlags & tracked) == tracked) {
+                            if (g_headsetPlace && viewCount > 0 &&
+                                (viewState.viewStateFlags & tracked) == tracked) {
                                 XrPosef head = rawViews[0].pose;
                                 if (viewCount > 1) {
                                     head.position.x = 0.5f * (head.position.x + rawViews[1].pose.position.x);
                                     head.position.y = 0.5f * (head.position.y + rawViews[1].pose.position.y);
                                     head.position.z = 0.5f * (head.position.z + rawViews[1].pose.position.z);
                                 }
-                                s_headsetPanel = dxr::PlaceHeadsetPanel(head);
-                                s_panelPlaced = true;
+                                g_headsetPanel = dxr::PlaceHeadsetPanel(head);
+                                g_headsetPlace = false;
                                 LOG_INFO("Headset: panel placed at (%.2f, %.2f, %.2f), %.2f m tall",
-                                    s_headsetPanel.pose.position.x, s_headsetPanel.pose.position.y,
-                                    s_headsetPanel.pose.position.z, s_headsetPanel.heightM);
+                                    g_headsetPanel.pose.position.x, g_headsetPanel.pose.position.y,
+                                    g_headsetPanel.pose.position.z, g_headsetPanel.heightM);
                             }
                             for (uint32_t i = 0; i < 8; i++) {
                                 roomViews[i] = rawViews[i];
                                 if (i < viewCount)
-                                    rawViews[i] = dxr::HeadsetViewToRig(s_headsetPanel, cameraPose, rigVH, roomViews[i]);
+                                    rawViews[i] = dxr::HeadsetViewToRig(g_headsetPanel, cameraPose, rigVH, roomViews[i]);
                             }
                         }
 
@@ -4110,9 +4140,9 @@ static void RenderThreadFunc(
                                 xr->displayPixelWidth, xr->displayPixelHeight,
                                 xr->displayWidthM, xr->displayHeightM, cameraPose, rigVH);
                             if (headset) {
-                                map.displayPlane = s_headsetPanel.pose;
+                                map.displayPlane = g_headsetPanel.pose;
                                 map.rig = cameraPose;
-                                map.m2v = dxr::HeadsetWorldScale(s_headsetPanel, rigVH);
+                                map.m2v = dxr::HeadsetWorldScale(g_headsetPanel, rigVH);
                                 map.identity = false;
                             }
                             modelviewer::HandRenderHand hands[2];
@@ -4284,7 +4314,7 @@ static void RenderThreadFunc(
                                 if (headset) {
                                     // The viewer can step up to or through the panel, so
                                     // no plane may depend on it.
-                                    const dxr::HeadsetClip hc = dxr::HeadsetClipPlanes(s_headsetPanel, rigVH);
+                                    const dxr::HeadsetClip hc = dxr::HeadsetClipPlanes(g_headsetPanel, rigVH);
                                     clip.near_z = hc.nearZ;
                                     clip.far_z = hc.farZ;
                                     clip.clipFar = 0.0f;
