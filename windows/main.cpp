@@ -4032,7 +4032,11 @@ static void RenderThreadFunc(
                         if (headset) {
                             static bool s_panelPlaced = false;
                             // Again on a user reset (Space) and on a model load.
-                            if (!s_panelPlaced || inputSnapshot.resetViewRequested) {
+                            // Only from a tracked head: the first frames may have none.
+                            const XrViewStateFlags tracked =
+                                XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+                            if ((!s_panelPlaced || inputSnapshot.resetViewRequested) &&
+                                viewCount > 0 && (viewState.viewStateFlags & tracked) == tracked) {
                                 XrPosef head = rawViews[0].pose;
                                 if (viewCount > 1) {
                                     head.position.x = 0.5f * (head.position.x + rawViews[1].pose.position.x);
