@@ -65,6 +65,19 @@ struct ModelRenderer {
               uint32_t renderWidth,
               uint32_t renderHeight);
 
+    // Render scale: each view is drawn at this fraction of its rect's width and height,
+    // into a corner of the internal targets, and the copy into the swapchain scales it up
+    // (linear filter). Only what renderEye() draws: the HUD and the Library are other
+    // layers. 1 = every pixel, the default. Nothing is re-created on a change. A
+    // beginFrame()/endFrame() bracket keeps the scale it began with, so all of a
+    // frame's views agree. DXR_MODELVIEWER_RENDER_SCALE (debug.dxr.mv.scale), read at
+    // init(), wins over it.
+    void  setRenderScale(float scale);
+    float renderScale() const {
+        return captureFull_ ? 1.0f : renderScaleForced_ > 0.0f ? renderScaleForced_ : renderScale_;
+    }
+    bool  renderScaleForced() const { return renderScaleForced_ > 0.0f; }
+
     // Default MSAA level when DXR_MODELVIEWER_MSAA is unset (1, 2, 4 or 8).
     // Call before init(). The Android app lowers it to 2: 4x puts an Adreno 740
     // tablet over the frame budget; the knob still wins.
@@ -495,6 +508,8 @@ struct ModelRenderer {
     //! The internal targets' size: an image at least this big renders without
     //! recreating them (renderEye sizes them to the image it is given).
     void targetExtent(uint32_t& w, uint32_t& h) const { w = width_; h = height_; }
+    //! Every pixel, whatever the render scale: a capture is kept, the scale is the screen's.
+    void setCaptureFullScale(bool on) { captureFull_ = on; }
     //! Draw the overlay hook (hands) or not; a capture shows the model alone.
     void setOverlayEnabled(bool on) { overlayEnabled_ = on; }
     //! Leave the loaded model out of the picture: renderEye() still draws the
@@ -637,6 +652,8 @@ private:
                                  // y = AO exponent (1 = as authored), z = fill
                                  // directionality (0 = uniform hemisphere), w =
                                  // pre-curve contrast about mid-grey (0 = none)
+        float render[4];         // x = log2(render scale), <= 0: keeps the blur behind
+                                 // glass the same size on screen; yzw unused
     };
 
     bool createRenderTargets();
@@ -744,6 +761,10 @@ private:
     uint32_t height_ = 0;
     uint32_t vpWidth_ = 0;    // current eye's viewport within the target
     uint32_t vpHeight_ = 0;
+    float renderScale_ = 1.0f;        // setRenderScale()
+    float renderScaleForced_ = 0.0f;  // the knob; 0 = unset
+    float frameScale_ = 1.0f;         // what the views being recorded use
+    bool  captureFull_ = false;       // setCaptureFullScale()
     bool initialized_ = false;
     bool modelLoaded_ = false;
     bool modelHidden_ = false;   // setModelHidden()
