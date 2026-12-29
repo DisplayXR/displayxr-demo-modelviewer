@@ -25,14 +25,17 @@ static int g_failed = 0;
 
 static const int64_t kNow = 1800000000;  // a wall clock
 
-// Frames `ms` apart for `seconds`. Returns how often the scale changed.
+// Frames `ms` apart for `seconds`. Returns how many changes there were to log.
 static int Run(RenderQualitySetting& q, double& t, double seconds, double ms, double periodMs, std::string& line,
                bool hold = false) {
     int changes = 0;
     for (const double end = t + seconds; t < end;) {
         t += ms / 1000.0;
         if (hold) q.hold(t);
-        if (q.frame(t, periodMs, kNow + (int64_t)t, line)) ++changes;
+        std::string l;
+        if (!q.frame(t, periodMs, kNow + (int64_t)t, l) || l.empty()) continue;
+        ++changes;
+        line = l;
     }
     return changes;
 }
@@ -91,6 +94,24 @@ int main() {
         q.init("", "full", 0.0, kNow);
         double t = 0.0;
         CHECK(Run(q, t, 20.0, 40.0, 16.7, line) == 0 && q.scaleNow() == 1.0f);
+    }
+    {  // The first frame says to apply the scale Auto starts from. That is no change to log.
+        Write(file, "auto_scale=0.70\nauto_saved=" + std::to_string((long long)kNow) + "\n");
+        RenderQualitySetting q;
+        q.init(dir.string(), "", 0.0, kNow);
+        std::string l = "old";
+        CHECK(q.frame(0.1, 16.7, kNow, l) && l.empty() && q.scaleNow() == 0.7f);
+        CHECK(!q.frame(0.2, 16.7, kNow, l) && l.empty());
+        q.step(+1, 0.2);
+        CHECK(!q.frame(0.3, 16.7, kNow, l));  // a fixed choice
+    }
+    {  // Fewer pixels do not help: down to the lowest scale and no further, and it stays there.
+        RenderQualitySetting q;
+        q.init("", "", 0.0, kNow);
+        double t = 0.0;
+        Run(q, t, 30.0, 33.3, 16.7, line);
+        CHECK(q.scaleNow() == 0.5f && line.find("reason=Missed") != std::string::npos);
+        CHECK(Run(q, t, 600.0, 33.3, 16.7, line) == 0 && q.scaleNow() == 0.5f);
     }
     {  // Auto: held frames change nothing; slow ones lower the scale. A passing scale is not written.
         std::filesystem::remove(file);
@@ -156,6 +177,22 @@ int main() {
         q.loaded(t);
         Run(q, t, 6.0, 25.0, 16.7, line);
         CHECK(q.scaleNow() < 0.7f && Read(file) == held);
+    }
+    {  // A scale that held and no longer does: the file stays as it is, also after an hour.
+        std::filesystem::remove(file);
+        RenderQualitySetting q;
+        q.init(dir.string(), "", 0.0, kNow);
+        double t = 0.0;
+        RunDevice(q, t, 200.0, 0.7f, line);
+        const std::string held = Read(file);
+        CHECK(held.find("auto_scale=0.70") != std::string::npos);
+        // More than an hour below 0.7, loading so often that nothing else is remembered.
+        for (int i = 0; i < 200; ++i) {
+            q.loaded(t);
+            RunDevice(q, t, 20.0, 0.6f, line);
+        }
+        CHECK(t > 4000.0 && q.scaleNow() < 0.7f);
+        CHECK(Read(file) == held);
     }
     {  // In use at the same scale, the remembered time moves on, once it has held again.
         Write(file, "auto_scale=0.70\nauto_saved=" + std::to_string((long long)(kNow - 80000)) + "\n");

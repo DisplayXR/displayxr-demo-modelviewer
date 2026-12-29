@@ -93,7 +93,7 @@ FetchContent_Declare(
     #   screen plane (displayxr-common#107).
     # displayxr-common#109: dxr::AutoRenderScale (common/auto_render_scale.h). A commit of
     #   its branch: move to the tag that ships it before a release.
-    GIT_TAG 0174fb674a6743ee9cb1589f59063ca11437a9d8
+    GIT_TAG 3284620e2ac4b17e7a9208583f86cb568a51ba3d
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)
