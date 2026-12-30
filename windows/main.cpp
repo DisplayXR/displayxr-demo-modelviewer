@@ -54,6 +54,7 @@
 #include "auto_fit_canvas.h"   // dxr::AutoFitCanvas — the runtime-resolved viewport (shell tile)
 #include "model_fit.h"         // modelviewer::FitVHeight — the page-parity framing rule
 #include "model_safe_area.h"   // modelviewer::SafeArea — the rect the model is framed in
+#include "headset_view.h"     // dxr::HeadsetViewToRig: a VR headset's own OpenXR runtime
 #include "tile_clamp.h"       // modelviewer::ClampTileToAtlas: a window larger than the display
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
@@ -426,6 +427,11 @@ static float g_lookScale = 1.0f;
 // runtime has no hand-tracking provider.
 static modelviewer::HandTracking          g_handTracking;
 static modelviewer::HandGestureController g_handGestures;
+// VR headset (IsHeadsetSession): where the rig's display stands in the room, and the
+// request to put it in front of the viewer again. Render thread only.
+static bool IsHeadsetSession(const XrSessionManager* xr);
+static dxr::HeadsetPanel g_headsetPanel;
+static bool g_headsetPlace = true;
 // The canvas height the runtime resolved for the latest view locate (raw
 // channel); with the display height it gives the gesture math its length
 // scale, so a pinch drag reads in full-display metres in any window size.
@@ -688,6 +694,15 @@ static modelviewer::SafeArea ViewSafeArea() {
 }
 
 static bool GetAutoFitViewportPx(float& outW, float& outH) {
+    if (g_xr != nullptr && IsHeadsetSession(g_xr)) {
+        // The panel in the room, not the desktop window: a fixed 16:9, and no chrome
+        // to keep clear of.
+        outW = 1600.0f;
+        outH = 900.0f;
+        std::lock_guard<std::mutex> lock(g_safeMutex);
+        g_viewSafe = modelviewer::SafeArea{};
+        return false;
+    }
     float fallbackW = (float)g_windowWidth;
     float fallbackH = (float)g_windowHeight;
     RECT client = {};
@@ -1730,6 +1745,13 @@ static bool DeterministicCaptureRequested() {
 // external multi-compositor — signalled by the current rendering mode not being
 // requestable (the shell owns the mode). Same predicate the foreground-clip
 // path uses; kept in one place so the two can't drift.
+// The active OpenXR runtime is a VR headset's own: no XR_DXR_* extension at all.
+// Everything on this path is behind this one test, so a DisplayXR session never
+// takes it. The rig's display then stands in the room as a panel (headset_view.h).
+static bool IsHeadsetSession(const XrSessionManager* xr) {
+    return dxr::UseHeadsetViews(xr->hasDisplayInfoExt, g_hasViewRigExt);
+}
+
 static bool IsStandaloneSession(const XrSessionManager* xr) {
     return (xr->renderingModeCount == 0) ||
            (xr->currentModeIndex < xr->renderingModeCount &&
@@ -3221,6 +3243,9 @@ static void RenderThreadFunc(
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
             resetRequested = g_inputState.resetViewRequested;
+            // Space, a double pinch or a model load; never the idle reset below. Kept
+            // here because UpdateCameraMovement clears the snapshot's flag.
+            if (resetRequested) g_headsetPlace = true;
             // Idle reset (docs/orbit-motion.md §6).
             {
                 const double nowS = OrbitNowSec();
@@ -3776,6 +3801,16 @@ static void RenderThreadFunc(
                                          : 1.f;
                     for (int h = 0; h < 2; h++)
                         modelviewer::HandTracking::toGestureSample(g_handTracking.hand(h), hf.hand[h]);
+                    if (IsHeadsetSession(xr)) {
+                        // Drags are judged against the panel, wherever it stands.
+                        for (modelviewer::HandGestureSample& gs : hf.hand) {
+                            if (!gs.tracked) continue;
+                            for (float* t : {gs.thumbTip, gs.indexTip}) {
+                                const XrVector3f q = dxr::HeadsetPointToPanel(g_headsetPanel, {t[0], t[1], t[2]});
+                                t[0] = q.x; t[1] = q.y; t[2] = q.z;
+                            }
+                        }
+                    }
                     const modelviewer::HandGestureDelta hg = g_handGestures.update(hf);
                     // DXR_MODELVIEWER_HAND_TRACE=<csv path>: one row per tracked hand
                     // per frame (tip distance, palm, tip radii, pinch state), for
@@ -3912,8 +3947,9 @@ static void RenderThreadFunc(
                         }
                         orbitPose.position = {inputSnapshot.cameraPosX,
                             inputSnapshot.cameraPosY, inputSnapshot.cameraPosZ};
-                        const bool turntable =
-                            g_hasViewRigExt && xr->displayWidthM > 0 && xr->displayHeightM > 0;
+                        const bool headset = IsHeadsetSession(xr);
+                        const bool turntable = headset ||
+                            (g_hasViewRigExt && xr->displayWidthM > 0 && xr->displayHeightM > 0);
                         if (turntable) {
                             float sceneXf[16];
                             modelviewer::BuildSceneTransform(sceneXf, orbitPose,
@@ -4014,6 +4050,42 @@ static void RenderThreadFunc(
                         cursor.chain(locateInfo, viewState);
                         xrLocateViews(xr->session, &locateInfo, &viewState, 8, &viewCount, rawViews);
 
+                        // VR headset: the runtime returned the eyes in the room. Keep
+                        // those for the submission (its compositor reprojects with them)
+                        // and map a copy into the rig's world, so everything below
+                        // renders exactly as it does with the runtime's rig views.
+                        XrView roomViews[8];
+                        if (headset) {
+                            // The headset's own recenter moved the origin of the room.
+                            if (xr->localSpaceChangeTime != 0 &&
+                                frameState.predictedDisplayTime >= xr->localSpaceChangeTime) {
+                                xr->localSpaceChangeTime = 0;
+                                g_headsetPlace = true;
+                            }
+                            // Only from a tracked head: the first frames may have none.
+                            const XrViewStateFlags tracked =
+                                XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+                            if (g_headsetPlace && viewCount > 0 &&
+                                (viewState.viewStateFlags & tracked) == tracked) {
+                                XrPosef head = rawViews[0].pose;
+                                if (viewCount > 1) {
+                                    head.position.x = 0.5f * (head.position.x + rawViews[1].pose.position.x);
+                                    head.position.y = 0.5f * (head.position.y + rawViews[1].pose.position.y);
+                                    head.position.z = 0.5f * (head.position.z + rawViews[1].pose.position.z);
+                                }
+                                g_headsetPanel = dxr::PlaceHeadsetPanel(head);
+                                g_headsetPlace = false;
+                                LOG_INFO("Headset: panel placed at (%.2f, %.2f, %.2f), %.2f m tall",
+                                    g_headsetPanel.pose.position.x, g_headsetPanel.pose.position.y,
+                                    g_headsetPanel.pose.position.z, g_headsetPanel.heightM);
+                            }
+                            for (uint32_t i = 0; i < 8; i++) {
+                                roomViews[i] = rawViews[i];
+                                if (i < viewCount)
+                                    rawViews[i] = dxr::HeadsetViewToRig(g_headsetPanel, cameraPose, rigVH, roomViews[i]);
+                            }
+                        }
+
                         // A runtime that recognizes the chained struct always overwrites
                         // `type` with XR_TYPE_REAR_DEPTH_BUDGET_DXR — that's how an
                         // untouched ChainRearDepthBudget() zero-init (pre-extension
@@ -4062,11 +4134,17 @@ static void RenderThreadFunc(
                         if (g_handRenderer.initialized()) {
                             const bool rigScoped = useRig &&
                                 g_handTracking.locateRig(xr->localSpace, frameState.predictedDisplayTime, &displayRig);
-                            const modelviewer::HandRigMap map = rigScoped ? modelviewer::HandRigMap{}
+                            modelviewer::HandRigMap map = rigScoped ? modelviewer::HandRigMap{}
                                 : modelviewer::MakeHandRigMap(
                                 useRig ? &viewRigRaw : nullptr,
                                 xr->displayPixelWidth, xr->displayPixelHeight,
                                 xr->displayWidthM, xr->displayHeightM, cameraPose, rigVH);
+                            if (headset) {
+                                map.displayPlane = g_headsetPanel.pose;
+                                map.rig = cameraPose;
+                                map.m2v = dxr::HeadsetWorldScale(g_headsetPanel, rigVH);
+                                map.identity = false;
+                            }
                             modelviewer::HandRenderHand hands[2];
                             for (int h = 0; h < 2; h++) {
                                 const modelviewer::HandJointSet& js =
@@ -4163,6 +4241,12 @@ static void RenderThreadFunc(
                         }
                         uint32_t renderW = (uint32_t)((double)windowW * scaleX);
                         uint32_t renderH = (uint32_t)((double)windowH * scaleY);
+                        if (headset) {
+                            // The headset's recommended size (CreateSwapchain made the
+                            // image for it), not the desktop window's.
+                            renderW = xr->swapchain.width / cols;
+                            renderH = xr->swapchain.height / rows;
+                        }
                         if (renderW == 0) renderW = 1;
                         if (renderH == 0) renderH = 1;
                         modelviewer::ClampTileToAtlas(renderW, renderH, cols, rows, xr->swapchain.width, xr->swapchain.height);
@@ -4188,8 +4272,8 @@ static void RenderThreadFunc(
                         // fragment shader without a discard. See the comment in
                         // model_renderer.h's coverage block.
                         float rigProjUnclipped[8][16] = {};
-                        bool useAppProjection = useRig;
-                        if (useRig) {
+                        bool useAppProjection = useRig || headset;
+                        if (useAppProjection) {
                             // Mono: collapse the active views to their centroid (pose + fov).
                             // Clamp to the count the runtime actually wrote (macOS clamps
                             // modeViewCount to runtimeViewCount the same way).
@@ -4227,6 +4311,14 @@ static void RenderThreadFunc(
                                 // shader/rasterizer far-cull in one place.
                                 dxr::ClipPlanes clip = dxr::ResolveClipPlanes(ez, rigVH,
                                     rearBudgetPtr, g_transparentBg.load(), IsStandaloneSession(xr));
+                                if (headset) {
+                                    // The viewer can step up to or through the panel, so
+                                    // no plane may depend on it.
+                                    const dxr::HeadsetClip hc = dxr::HeadsetClipPlanes(g_headsetPanel, rigVH);
+                                    clip.near_z = hc.nearZ;
+                                    clip.far_z = hc.farZ;
+                                    clip.clipFar = 0.0f;
+                                }
                                 float near_z = clip.near_z;
                                 float far_z  = clip.far_z;
                                 rigClipFar[eye] = clip.clipFar;
@@ -4246,6 +4338,7 @@ static void RenderThreadFunc(
                                     dxr::ResolveClipPlanes(ez, rigVH, nullptr,
                                                            /*transparent=*/false,
                                                            IsStandaloneSession(xr));
+                                if (headset) clipU = clip;
                                 mat4_from_xr_fov(rigProjUnclipped[eye], sv.fov,
                                                  clipU.near_z, clipU.far_z);
                                 convert_projection_gl_to_zero_to_one(rigProjUnclipped[eye]);
@@ -4590,7 +4683,10 @@ static void RenderThreadFunc(
                                 projectionViews[eye].subImage.imageRect.extent = {
                                     (int32_t)renderW, (int32_t)renderH};
                                 projectionViews[eye].subImage.imageArrayIndex = 0;
-                                if (useRig) {
+                                if (headset) {
+                                    projectionViews[eye].pose = roomViews[eye].pose;
+                                    projectionViews[eye].fov = roomViews[eye].fov;
+                                } else if (useRig) {
                                     // Render-ready rig views: submit the per-eye world pose
                                     // (mono = the collapsed centroid) + the rig fov.
                                     int srcEye = monoMode ? 0 : eye;
@@ -4610,7 +4706,8 @@ static void RenderThreadFunc(
                             // keeps its own located pose/fov.
                             {
                                 const uint32_t located = (viewCount < 8u) ? viewCount : 8u;
-                                DxrAliasInactiveViews(projectionViews, rawViews, located, (uint32_t)eyeCount);
+                                DxrAliasInactiveViews(projectionViews, headset ? roomViews : rawViews, located,
+                                                      (uint32_t)eyeCount);
                                 if (located > submittedViewCount) submittedViewCount = located;
                             }
 
@@ -4747,7 +4844,8 @@ static void RenderThreadFunc(
                         std::lock_guard<std::mutex> tb(g_toastBandMtx);
                         g_toastBandLive = false; // republished below while live
                     }
-                    if (!chromeToast && g_toastReady && g_hasToastSwapchain &&
+                    // Not on a VR headset: both toast layers are XR_DXR types.
+                    if (!IsHeadsetSession(xr) && !chromeToast && g_toastReady && g_hasToastSwapchain &&
                         g_toast.Snapshot(toastText, toastAlpha)) {
                         // #837 overlay kit: re-rasterize only when the text or the
                         // (quantized, 1/32 steps) fade alpha changes — the fade
@@ -4922,7 +5020,8 @@ static void RenderThreadFunc(
                         0.0f, 0.0f, layerFracW, layerFracH, 0.0f, submitViewCount,
                         uiLayerCount ? uiLayers : nullptr, uiLayerCount,
                         0, 0, -1, -1, /*submitHud=*/false,
-                        XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+                        // A headset shows the image opaque: nothing is behind it.
+                        IsHeadsetSession(xr) ? 0 : XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
                         dxr::FullWindowZoneSubmitChain(g_fwZone),
                         extraLayerCount ? extraLayers : nullptr, extraLayerCount,
                         frameEndNext);
@@ -5640,7 +5739,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             const bool home = browserEnv[0] != '\0'
                                   ? strcmp(browserEnv, "open") == 0
                                   : IsStandaloneSession(&xr) && !namedModel && !DeterministicCaptureRequested();
-            if (mvbrowser::hud_init(bi) && home) mvbrowser::request_show();
+            // Not on a VR headset: the browser and the viewer chrome are XR_DXR
+            // window-space layers, which its runtime rejects with the whole frame.
+            if (!IsHeadsetSession(&xr) && mvbrowser::hud_init(bi) && home) mvbrowser::request_show();
         }
     }
 

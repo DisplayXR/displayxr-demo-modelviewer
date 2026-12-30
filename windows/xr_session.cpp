@@ -194,7 +194,9 @@ bool InitializeOpenXR(XrSessionManager& xr) {
     createInfo.applicationInfo.applicationVersion = 1;
     strcpy_s(createInfo.applicationInfo.engineName, "None");
     createInfo.applicationInfo.engineVersion = 0;
-    createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    // A VR headset's runtime may know only OpenXR 1.0, and nothing here needs 1.1.
+    const bool headset = !xr.hasDisplayInfoExt && !g_hasViewRigExt;
+    createInfo.applicationInfo.apiVersion = headset ? XR_API_VERSION_1_0 : XR_CURRENT_API_VERSION;
     createInfo.enabledExtensionCount = (uint32_t)enabledExtensions.size();
     createInfo.enabledExtensionNames = enabledExtensions.data();
 

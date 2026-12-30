@@ -92,7 +92,9 @@ FetchContent_Declare(
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
     # >= v2.45.0: dxr::AutoRenderScale (common/auto_render_scale.h, displayxr-common#109).
-    GIT_TAG v2.45.0
+    # Draft pin: displayxr-common#108 (headset_view.h) = v2.45.0 plus the headset helper.
+    # Must become the release tag before this merges.
+    GIT_TAG 1c05c108e99ffe2872a2c16db2cf67e4e0e6dea9
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)

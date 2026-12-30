@@ -134,6 +134,12 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   and Android** — gated on `useRig = g_hasViewRigExt && displayWidthM > 0`
   (`windows/main.cpp`). Under the rig, `rawViews[]` carries the render-ready
   per-eye pose/FOV and `XrViewDisplayRawDXR.rawEyes[]` feeds the HUD eye readout.
+- **VR headset (Windows, `IsHeadsetSession`)**: when the active OpenXR runtime has no
+  `XR_DXR_display_info` / `XR_DXR_view_rig`, the rig's display becomes a panel in the room
+  (displayxr-common `headset_view.h`). `rawViews[]` is mapped into the rig's world right after
+  the locate and `roomViews[]` keeps what the runtime returned: render with the first, submit
+  the second. Size comes from the swapchain, clip planes from room distances, and no `XR_DXR`
+  layer is submitted, so there is no in-headset UI yet.
 - **Auto-rotate default per model — `common/model_auto_rotate.h` (David,
   2026-12-18).** A model with animation clips opens with auto-rotate (the idle
   turntable) OFF — the clip is the motion; a static model opens with it ON. Every
