@@ -140,8 +140,11 @@ struct ModelRenderer {
     // of its memory, and keeps what is slow to make again (pipelines, environment, IBL).
     // restoreTargets() makes them again at w x h (as does the next render at another
     // size). Render thread, outside beginFrame()/endFrame().
-    void releaseTargets();
-    bool restoreTargets(uint32_t w, uint32_t h) { return ensureTargets(w, h); }
+    void releaseTargets() { releaseTargets(false); }
+    // viewW x viewH: the size of the views to come.
+    bool restoreTargets(uint32_t w, uint32_t h, uint32_t viewW, uint32_t viewH) {
+        return fitTargets_ ? ensureTargets(w, h, viewW, viewH) : ensureTargets(w, h);
+    }
     bool hasTargets() const { return framebuffer_ != VK_NULL_HANDLE; }
     const std::string& modelPath() const;
     uint32_t primitiveCount() const;
@@ -657,8 +660,10 @@ private:
     };
 
     bool createRenderTargets();
-    bool ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH);   // FITTARGETS=1
-    // fitW x fitH: the attachments' size when it is not the image's (FITTARGETS=1).
+    void releaseTargets(bool keepSceneCopy);
+    bool ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH,
+                             bool firstView);
+    // fitW x fitH: the attachments' size when it is not the image's (fitTargets_).
     bool ensureTargets(uint32_t w, uint32_t h, uint32_t fitW = 0, uint32_t fitH = 0);   // (re)create color+depth+framebuffer at this size
     // Pick samples_ once, at init: defaultMsaa_ (4x unless the app lowered it)
     // if the device supports it for all three attachment formats, else a lower
@@ -761,13 +766,21 @@ private:
     uint32_t queueFamily_ = 0;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
-    // The attachments' own size: width_ x height_, or with FITTARGETS=1
-    // (debug.dxr.mv.fittargets 1, debug only) that of one view at render scale 1, so
-    // that the render area is the whole of them.
+    // width_ x height_ is the size of the image drawn into, and of the scene copy glass
+    // reads. The attachments are targetW_ x targetH_: one view at render scale 1, so that
+    // the render area is the whole of them. DXR_MODELVIEWER_FITTARGETS=0 /
+    // debug.dxr.mv.fittargets 0 makes them the size of the image, as before.
     uint32_t targetW_ = 0;
     uint32_t targetH_ = 0;
-    bool     fitTargets_ = false;
+    bool     fitTargets_ = true;
     bool     targetsFitted_ = false;
+    // See ensureFittedTargets(): the largest view of this frame and of the last one, and
+    // for how many steady frames the targets have been larger than that.
+    static constexpr uint32_t kLooseFrames = 30;
+    uint32_t frameViewW_ = 0, frameViewH_ = 0;
+    uint32_t lastViewW_ = 0, lastViewH_ = 0;
+    uint32_t looseFrames_ = 0;
+    uint32_t fitFrames_ = kLooseFrames, fitGrownAt_ = 0;   // the first size is exact
     uint32_t vpWidth_ = 0;    // current eye's viewport within the target
     uint32_t vpHeight_ = 0;
     float renderScale_ = 1.0f;        // setRenderScale()
@@ -857,12 +870,12 @@ private:
     VkRenderPass renderPassP1Bound_ = VK_NULL_HANDLE;
     VkExtent2D   pass2Granularity_ = {1, 1};
     bool  fastStore_ = true;
-    // DXR_MODELVIEWER_NOLINEAR=1 / debug.dxr.mv.nolinear 1, debug only: a frame without
-    // glass takes renderPassFast_ minus the scene-linear attachment and its resolve. That
-    // pass is NOT compatible with renderPass_, so it has its own framebuffer and twins of
-    // the pipelines (pbrVariants_ with kPbrNoLinear for the pbr ones), made only with the
-    // knob on.
-    bool  noLinear_ = false;
+    // A frame without glass takes renderPassFast_ minus the scene-linear attachment and
+    // its resolve, which only glass reads. That pass is NOT compatible with renderPass_, so
+    // it has its own framebuffer and twins of the pipelines (pbrVariants_ with
+    // kPbrNoLinear for the pbr ones). DXR_MODELVIEWER_NOLINEAR=0 /
+    // debug.dxr.mv.nolinear 0 keeps the attachment, as before.
+    bool  noLinear_ = true;
     int   noLinearLogged_ = -1;    // the path last logged
     VkRenderPass  renderPassNoLinear_ = VK_NULL_HANDLE;
     VkFramebuffer framebufferNoLinear_ = VK_NULL_HANDLE;

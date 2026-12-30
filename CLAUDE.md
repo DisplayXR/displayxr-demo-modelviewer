@@ -115,9 +115,17 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   image in 2D). Each leg renders `[0, active)` and calls
   `DxrAliasInactiveViews(projViews, views, located, active)` (displayxr-common)
   to point the inactive tail at view 0's tile.
-- **Internal target sized to the swapchain** (not per-eye); recreated only on
-  swapchain-size change. `renderEye` sets viewport/scissor to the per-eye tile
-  and blits `[0,0..vp]` into the swapchain at `(vpX,vpY)`. Mirrors gs_renderer.
+- **Internal targets sized to ONE VIEW at render scale 1** (all views of a frame
+  share them), so the render area is the whole framebuffer; with targets the size
+  of the swapchain, which is sized for the largest layout, a tiled GPU paid for far
+  more than the view. `ensureFittedTargets()` remakes them when a view does not fit
+  or the image size changes, with some headroom while a window is dragged larger,
+  and trims them after 30 steady frames of smaller views (2D to 3D). It waits for
+  the device, and first submits the views already recorded in an open frame. The
+  scene copy glass reads (`transmissionImage_`) keeps the IMAGE's size: its mip
+  count sets the blur of rough glass. `renderEye` blits `[0,0..vp]` into the
+  swapchain at `(vpX,vpY)`. A/B: `debug.dxr.mv.fittargets 0`
+  (`DXR_MODELVIEWER_FITTARGETS=0`) = the swapchain's size.
 - **Runtime-owned Kooima via `XR_DXR_view_rig` (primary path, all platforms).**
   Since #396 W7 the app chains the display rig by passing `XrViewDisplayRawDXR`
   on the `xrLocateViews` call, and the **runtime owns the off-axis Kooima
@@ -385,6 +393,13 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   `DONT_CARE`. A frame with the transmissive second pass uses two more twins:
   `renderPassP1Fast_` stores only what pass 2 loads plus the scene-linear image
   the capture copies, `renderPassLoadFast_` stores only `colorImage_`.
+  A frame without the second pass does not even have the scene-linear attachment:
+  it takes `renderPassNoLinear_`, which is NOT compatible with `renderPass_` and so
+  has its own framebuffer and pipeline twins (`kPbrNoLinear`, `*NoLin*`). A new
+  pipeline drawn in the main pass needs such a twin too. While an overlay (the
+  hands) is set, every frame keeps `renderPassFast_`, because the overlay's
+  pipelines are built against `renderPass()`. A/B: `debug.dxr.mv.nolinear 0`
+  (`DXR_MODELVIEWER_NOLINEAR=0`).
   `renderPass_` / `renderPassLoad_` (all STORE) remain for
   `debug.dxr.mv.tilestore 0`. Pbr.frag skips `KHR_materials_*` taps for slots
   bound to white (`MatExt.uvRot[].y` = bound flag). A/B switches:
@@ -631,8 +646,8 @@ elsewhere; it also sets keep-above (`_NET_WM_STATE_ABOVE` on X11, Windows'
 HWND_TOPMOST; Wayland has no protocol for it). Opaque
 mode drops the shape and the ABOVE state. It does NOT re-render the model into a
 scratch raster the way `displayxr-demo-avatar/linux/clickthrough.cpp` does: this
-repo's `renderEye` sizes its MSAA targets to `imageWidth/imageHeight`, so a
-second, smaller target would recreate them every frame. `MODEL_TRANSPARENT=1`
+repo's `renderEye` remakes its targets when `imageWidth/imageHeight` change, so a
+second, smaller image would recreate them every frame. `MODEL_TRANSPARENT=1`
 (or `--transparent`) starts transparent; `MODEL_TRANSPARENT=0` turns the
 capability off (root visual, `XR_FALSE`) — the exact pre-transparency behaviour —
 and Ctrl+T then refuses with a log line rather than drawing black. Levers shared
