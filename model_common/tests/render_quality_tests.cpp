@@ -58,6 +58,37 @@ static std::string Read(const std::string& path) {
     return s.str();
 }
 
+// The Info panel's own limit (the top of render_info.h). Advances of the UI font (Inter
+// SemiBold) for ' ' to '~', in 1/1000 of the font size as ImGui counts it.
+static const int kAdvance[] = {
+    305, 389, 633, 779, 788, 1216, 802, 394, 452, 452, 653, 815, 386, 564, 386, 459,
+    799, 512, 755, 770, 807, 742, 775, 698, 775, 775, 386, 399, 815, 815, 815, 658,
+    1210, 881, 798, 892, 875, 733, 712, 907, 903, 335, 702, 851, 685, 1117, 919, 931,
+    781, 936, 790, 788, 799, 891, 881, 1235, 872, 864, 790, 452, 459, 452, 583, 568,
+    425, 695, 756, 705, 756, 716, 471, 757, 742, 317, 317, 689, 317, 1090, 741, 737,
+    756, 756, 481, 665, 428, 742, 711, 1016, 689, 713, 685, 551, 435, 551, 815};
+static double Width(const std::string& text, double fontDp) {
+    double w = 0.0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = (unsigned char)text[i];
+        if (c >= 0x20 && c < 0x7F) w += kAdvance[c - 0x20];
+        else if (c >= 0xC0) w += 386;  // the middle dot
+    }
+    return w * fontDp / 1000.0;
+}
+static size_t Chars(const std::string& text) {
+    size_t n = 0;
+    for (char c : text) n += ((unsigned char)c & 0xC0) != 0x80;
+    return n;
+}
+static bool Fits(const std::string& line) {
+    // The narrowest the panel gets, against the line as FitText() measures it.
+    const bool ok = Chars(line) <= (size_t)modelviewer::RenderInfo::kMaxChars &&
+                    Width(line, 20.0) <= Width("Lighting: sky  EV +0.00  Tone: ACES", 14.0);
+    if (!ok) std::printf("too long for the Info panel: %s\n", line.c_str());
+    return ok;
+}
+
 int main() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "dxr_mv_render_quality_tests";
     std::filesystem::create_directories(dir);
@@ -230,27 +261,28 @@ int main() {
         RenderQualitySetting q;
         q.init("", "", 0.0, kNow);
         modelviewer::RenderInfo info;
-        CHECK(info.lines(0.0, q, 1.0f, false) == std::vector<std::string>{"Render: Full 100% \xC2\xB7 measuring"});
+        using Lines = std::vector<std::string>;
+        CHECK((info.lines(0.0, q, 1.0f, false) == Lines{"Quality: Full", "Measuring"}));
         double t = 0.0;
         for (int i = 0; i < 100; ++i) info.frame(t += 0.050, 16.667);
         for (int i = 0; i < 60; ++i) info.frame(t += 0.020, 16.667);  // the slow ones are out
         CHECK(std::fabs(info.intervalMs() - 20.0) < 1e-6);
-        const std::string full = "Render: Full 100% \xC2\xB7 50 fps (20.0 ms of 16.7)";
-        CHECK(info.lines(t, q, 1.0f, false) == std::vector<std::string>{full});
+        const Lines full = {"Quality: Full", "50 fps \xC2\xB7 20.0 of 16.7 ms"};
+        CHECK(info.lines(t, q, 1.0f, false) == full);
         // The text stays for half a second, whatever the frames do.
         for (int i = 0; i < 24; ++i) {
             info.frame(t += 0.0125, 8.333);
-            CHECK(info.lines(t, q, 1.0f, false) == std::vector<std::string>{full});
+            CHECK(info.lines(t, q, 1.0f, false) == full);
         }
         for (int i = 0; i < 60; ++i) info.frame(t += 0.0125, 8.333);
-        CHECK(info.lines(t, q, 1.0f, false)[0] == "Render: Full 100% \xC2\xB7 80 fps (12.5 ms of 8.3)");
+        CHECK(info.lines(t, q, 1.0f, false)[1] == "80 fps \xC2\xB7 12.5 of 8.3 ms");
         q.step(+1, t);  // another choice shows at once
-        CHECK(info.lines(t, q, 0.75f, false)[0].rfind("Render: Balanced 75% ", 0) == 0);
-        CHECK(info.lines(t + 1.0, q, 0.6f, true)[0].rfind("Render: Fixed 60% ", 0) == 0);  // the scale knob
+        CHECK(info.lines(t, q, 0.75f, false)[0] == "Quality: Balanced 75%");
+        CHECK(info.lines(t + 1.0, q, 0.6f, true)[0] == "Quality: Fixed 60%");  // the scale knob
         info.frame(t += 5.0, 16.667);  // after a gap: afresh
         CHECK(info.intervalMs() == 0.0);
         info.off();
-        CHECK(info.lines(t, q, 0.75f, false)[0] == "Render: Balanced 75% \xC2\xB7 measuring");
+        CHECK(info.lines(t, q, 0.75f, false)[1] == "Measuring");
     }
     {  // Info in Auto: the last change and its age. A load is no change.
         using Reason = dxr::AutoRenderScale::Reason;
@@ -258,7 +290,7 @@ int main() {
         q.init("", "auto", 5.0, kNow);
         modelviewer::RenderInfo info;
         CHECK(q.changeReason() == Reason::Start);
-        CHECK(info.lines(12.0, q, q.scaleNow(), false)[1] == "Last change: Start 7 s ago");
+        CHECK(info.lines(12.0, q, q.scaleNow(), false)[2] == "Last: Start 7 s");
         double t = 5.0, changed = 0.0;
         while (t < 30.0) {
             t += 0.0333;
@@ -268,11 +300,37 @@ int main() {
         q.loaded(t);
         CHECK(q.changedS() == changed && q.changeReason() == Reason::Missed);
         info.off();
-        CHECK(info.lines(changed + 42.5, q, q.scaleNow(), false)[1] == "Last change: Missed 42 s ago");
-        CHECK(info.lines(changed + 200.0, q, q.scaleNow(), false)[1] == "Last change: Missed 3 min ago");
+        CHECK(info.lines(changed + 42.5, q, q.scaleNow(), false)[2] == "Last: Missed 42 s");
+        CHECK(info.lines(changed + 200.0, q, q.scaleNow(), false)[2] == "Last: Missed 3 min");
         q.step(+1, t);
         q.step(-1, t);
         CHECK(q.changedS() == t && q.changeReason() == Reason::Reset);
+    }
+
+    {  // Info: the longest lines there can be are not cut by the panel.
+        modelviewer::RenderInfo info;
+        for (const char* choice : {"auto", "full", "balanced", "performance"}) {
+            RenderQualitySetting q;
+            q.init("", choice, 0.0, kNow);
+            for (const double ms : {4.2, 8.8, 16.7, 88.8, 99.96, 888.8}) {
+                double t = 0.0;
+                for (const bool knob : {false, true}) {
+                    info.off();
+                    for (int i = 0; i < 80; ++i) info.frame(t += ms / 1000.0, 16.667);
+                    for (const std::string& l : info.lines(t, q, knob ? 1.0f : q.scaleNow(), knob)) CHECK(Fits(l));
+                }
+            }
+        }
+        for (int r = 0; r <= (int)dxr::AutoRenderScale::Reason::ExtraStepOff; ++r)
+            for (const char* age : {" 119 s", " 99 min", " 99 h"})
+                CHECK(Fits(std::string("Last: ") +
+                           modelviewer::RenderInfo::shortReason((dxr::AutoRenderScale::Reason)r) + age));
+        RenderQualitySetting q;
+        q.init("", "auto", 0.0, kNow);
+        CHECK(info.lines(5999.0, q, 1.0f, false)[2] == "Last: Start 99 min");
+        CHECK(info.lines(7300.0, q, 1.0f, false)[2] == "Last: Start 2 h");
+        CHECK(!Fits("Quality: Performance 50%"));  // 24 characters, but wide ones
+        CHECK(!Fits("Render: Auto 100% \xC2\xB7 52 fps"));
     }
 
     std::filesystem::remove(file);
