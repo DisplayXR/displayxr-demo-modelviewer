@@ -358,7 +358,7 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   `PlanMips` with it. `DXR_MODELVIEWER_TRANS_BOUNDS=0` /
   `debug.dxr.mv.transbounds 0` turns it off (A/B); the log reports the
   covered share every 600 views.
-- **Render scale + Auto quality (Android default, desktop off).**
+- **Render scale + Render quality (Android; Full by default, Auto optional).**
   `ModelRenderer::setRenderScale()`: `renderEye` draws each view into a smaller
   corner of the same internal targets and the final `vkCmdBlitImage` (linear =
   bilinear) scales it up. Inside `renderEye`, `viewportWidth/Height` is the size
@@ -367,7 +367,11 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   in stale texels past it; blur behind glass is kept its size by
   `UniformBlock::render.x`. Set it between frames only (a frame keeps the scale
   it began with). `model_common/render_quality.h` is the More > Render quality
-  setting over displayxr-common's `dxr::AutoRenderScale`; only Android uses it.
+  setting over displayxr-common's `dxr::AutoRenderScale`; only Android uses it. Its
+  default is Full (scale exactly 1, nothing measured); do not make Auto the default
+  before it is shown to help on a slower device. `model_common/render_info.h` makes
+  its lines in the Info panel (frame rate, scale, Auto's last reason), twice a second
+  and only while the panel is on.
   Whenever something other than drawing the model decides the frame rate, call
   `g_quality.hold()`; once a model is on screen after a load or the Library, call
   `g_quality.loaded()`. Only a scale that held is remembered. The controller runs in

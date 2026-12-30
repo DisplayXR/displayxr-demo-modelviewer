@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // render_quality.h: the choices, what viewer.txt remembers, and when Auto may measure.
+// render_info.h: the lines the Info panel shows about it.
 // The controller's own rules are tested in displayxr-common.
+#include "render_info.h"
 #include "render_quality.h"
 
 #include <cstdio>
@@ -72,14 +74,22 @@ int main() {
         CHECK(modelviewer::RenderQualityFixedScale(RenderQuality::Balanced) == 0.75f);
         CHECK(modelviewer::RenderQualityFixedScale(RenderQuality::Performance) == 0.5f);
     }
-    {  // Nothing remembered: Auto at full size. Stepping goes round, and is remembered.
+    {  // Nothing remembered: Full, however slow the frames are. Stepping goes round, and is remembered.
         RenderQualitySetting q;
         q.init(dir.string(), "", 0.0, kNow);
+        CHECK(q.choice() == RenderQuality::Full && q.scaleNow() == 1.0f && q.detail().empty());
+        double t = 0.0;
+        CHECK(Run(q, t, 20.0, 40.0, 16.7, line) == 0 && q.scaleNow() == 1.0f);
+        CHECK(!std::filesystem::exists(file));
+        q.step(-1, t);
         CHECK(q.choice() == RenderQuality::Auto && q.scaleNow() == 1.0f && q.detail().empty());
-        q.step(+1, 0.0);
+        RenderQualitySetting chosen;  // Auto stays, once chosen
+        chosen.init(dir.string(), "", 0.0, kNow);
+        CHECK(chosen.choice() == RenderQuality::Auto);
+        q.step(+1, t);
         CHECK(q.choice() == RenderQuality::Full);
-        q.step(-1, 0.0);
-        q.step(-1, 0.0);
+        q.step(-1, t);
+        q.step(-1, t);
         CHECK(q.choice() == RenderQuality::Performance && q.scaleNow() == 0.5f && q.detail().empty());
         RenderQualitySetting next;
         next.init(dir.string(), "", 0.0, kNow);
@@ -98,7 +108,7 @@ int main() {
     {  // The first frame says to apply the scale Auto starts from. That is no change to log.
         Write(file, "auto_scale=0.70\nauto_saved=" + std::to_string((long long)kNow) + "\n");
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         std::string l = "old";
         CHECK(q.frame(0.1, 16.7, kNow, l) && l.empty() && q.scaleNow() == 0.7f);
         CHECK(!q.frame(0.2, 16.7, kNow, l) && l.empty());
@@ -107,7 +117,7 @@ int main() {
     }
     {  // Fewer pixels do not help: down to the lowest scale and no further, and it stays there.
         RenderQualitySetting q;
-        q.init("", "", 0.0, kNow);
+        q.init("", "auto", 0.0, kNow);
         double t = 0.0;
         Run(q, t, 30.0, 33.3, 16.7, line);
         CHECK(q.scaleNow() == 0.5f && line.find("reason=Missed") != std::string::npos);
@@ -117,7 +127,7 @@ int main() {
         std::filesystem::remove(file);
         Write(file, "something_else=1\n");
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         double t = 0.0;
         CHECK(Run(q, t, 20.0, 25.0, 16.7, line, /*hold=*/true) == 0);
         CHECK(Run(q, t, 4.0, 25.0, 16.7, line) >= 1);
@@ -132,7 +142,7 @@ int main() {
     }
     {  // A scale that held is written, with the time; the other lines stay.
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         double t = 0.0;
         RunDevice(q, t, 20.0, 0.7f, line);
         CHECK(q.scaleNow() < 1.0f && Read(file) == "something_else=1\n");  // too soon
@@ -143,19 +153,19 @@ int main() {
         CHECK(text.find("auto_saved=") != std::string::npos);
 
         RenderQualitySetting soon, late;
-        soon.init(dir.string(), "", 0.0, kNow + 3600);
+        soon.init(dir.string(), "auto", 0.0, kNow + 3600);
         CHECK(soon.scaleNow() == 0.7f);
-        late.init(dir.string(), "", 0.0, kNow + 3 * 86400);  // older than the controller accepts
+        late.init(dir.string(), "auto", 0.0, kNow + 3 * 86400);  // older than the controller accepts
         CHECK(late.scaleNow() == 1.0f);
         RenderQualitySetting before;  // the clock was set back
-        before.init(dir.string(), "", 0.0, kNow - 3600);
+        before.init(dir.string(), "auto", 0.0, kNow - 3600);
         CHECK(before.scaleNow() == 1.0f);
     }
     {  // Slow frames after a load lower the scale at once; what is stored, and its age, stay.
         const std::string stored = "auto_scale=0.90\nauto_saved=" + std::to_string((long long)(kNow - 80000)) + "\n";
         Write(file, stored);
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         double t = 0.0;
         q.loaded(t);
         Run(q, t, 6.0, 25.0, 16.7, line);
@@ -163,13 +173,13 @@ int main() {
         RunDevice(q, t, 40.0, 0.9f, line);  // on time again: back up, but 30 s after the load do not count
         CHECK(Read(file) == stored);
         RenderQualitySetting next;
-        next.init(dir.string(), "", 0.0, kNow);
+        next.init(dir.string(), "auto", 0.0, kNow);
         CHECK(next.scaleNow() == 0.9f);
     }
     {  // Another load does not lose a scale that held before it.
         std::filesystem::remove(file);
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         double t = 0.0;
         RunDevice(q, t, 200.0, 0.7f, line);
         const std::string held = Read(file);
@@ -181,7 +191,7 @@ int main() {
     {  // A scale that held and no longer does: the file stays as it is, also after an hour.
         std::filesystem::remove(file);
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         double t = 0.0;
         RunDevice(q, t, 200.0, 0.7f, line);
         const std::string held = Read(file);
@@ -197,7 +207,7 @@ int main() {
     {  // In use at the same scale, the remembered time moves on, once it has held again.
         Write(file, "auto_scale=0.70\nauto_saved=" + std::to_string((long long)(kNow - 80000)) + "\n");
         RenderQualitySetting q;
-        q.init(dir.string(), "", 0.0, kNow);
+        q.init(dir.string(), "auto", 0.0, kNow);
         CHECK(q.scaleNow() == 0.7f);
         double t = 0.0;
         const std::string old = "auto_saved=" + std::to_string((long long)(kNow - 80000));
@@ -209,11 +219,60 @@ int main() {
     }
     {  // A display period that keeps changing holds the measuring.
         RenderQualitySetting q;
-        q.init("", "", 0.0, kNow);
+        q.init("", "auto", 0.0, kNow);
         double t = 0.0;
         int changes = 0;
         for (int i = 0; i < 20; ++i) changes += Run(q, t, 0.5, 40.0, i % 2 ? 33.3 : 16.7, line);
         CHECK(changes == 0);
+    }
+
+    {  // Info: nothing until there is something to say, then the mean of the last 60 frames.
+        RenderQualitySetting q;
+        q.init("", "", 0.0, kNow);
+        modelviewer::RenderInfo info;
+        CHECK(info.lines(0.0, q, 1.0f, false) == std::vector<std::string>{"Render: Full 100% \xC2\xB7 measuring"});
+        double t = 0.0;
+        for (int i = 0; i < 100; ++i) info.frame(t += 0.050, 16.667);
+        for (int i = 0; i < 60; ++i) info.frame(t += 0.020, 16.667);  // the slow ones are out
+        CHECK(std::fabs(info.intervalMs() - 20.0) < 1e-6);
+        const std::string full = "Render: Full 100% \xC2\xB7 50 fps (20.0 ms of 16.7)";
+        CHECK(info.lines(t, q, 1.0f, false) == std::vector<std::string>{full});
+        // The text stays for half a second, whatever the frames do.
+        for (int i = 0; i < 24; ++i) {
+            info.frame(t += 0.0125, 8.333);
+            CHECK(info.lines(t, q, 1.0f, false) == std::vector<std::string>{full});
+        }
+        for (int i = 0; i < 60; ++i) info.frame(t += 0.0125, 8.333);
+        CHECK(info.lines(t, q, 1.0f, false)[0] == "Render: Full 100% \xC2\xB7 80 fps (12.5 ms of 8.3)");
+        q.step(+1, t);  // another choice shows at once
+        CHECK(info.lines(t, q, 0.75f, false)[0].rfind("Render: Balanced 75% ", 0) == 0);
+        CHECK(info.lines(t + 1.0, q, 0.6f, true)[0].rfind("Render: Fixed 60% ", 0) == 0);  // the scale knob
+        info.frame(t += 5.0, 16.667);  // after a gap: afresh
+        CHECK(info.intervalMs() == 0.0);
+        info.off();
+        CHECK(info.lines(t, q, 0.75f, false)[0] == "Render: Balanced 75% \xC2\xB7 measuring");
+    }
+    {  // Info in Auto: the last change and its age. A load is no change.
+        using Reason = dxr::AutoRenderScale::Reason;
+        RenderQualitySetting q;
+        q.init("", "auto", 5.0, kNow);
+        modelviewer::RenderInfo info;
+        CHECK(q.changeReason() == Reason::Start);
+        CHECK(info.lines(12.0, q, q.scaleNow(), false)[1] == "Last change: Start 7 s ago");
+        double t = 5.0, changed = 0.0;
+        while (t < 30.0) {
+            t += 0.0333;
+            if (q.frame(t, 16.7, kNow, line) && !line.empty()) changed = t;
+        }
+        CHECK(changed > 5.0 && q.changedS() == changed && q.changeReason() == Reason::Missed);
+        q.loaded(t);
+        CHECK(q.changedS() == changed && q.changeReason() == Reason::Missed);
+        info.off();
+        CHECK(info.lines(changed + 42.5, q, q.scaleNow(), false)[1] == "Last change: Missed 42 s ago");
+        CHECK(info.lines(changed + 200.0, q, q.scaleNow(), false)[1] == "Last change: Missed 3 min ago");
+        q.step(+1, t);
+        q.step(-1, t);
+        CHECK(q.changedS() == t && q.changeReason() == Reason::Reset);
     }
 
     std::filesystem::remove(file);

@@ -5,6 +5,9 @@
  * @brief  "Render quality": Auto, Full, Balanced or Performance, i.e. the scale
  *         the 3D views render at (ModelRenderer::setRenderScale).
  *
+ * Full is the default: every pixel, and nothing is measured. Auto has to be chosen; it
+ * stays that way until it is shown to help on a slower device.
+ *
  * Auto takes the scale from displayxr-common's dxr::AutoRenderScale
  * (auto_render_scale.h has the rules), in its default mode: missed frames always lower
  * the scale, down to 0.5, also where fewer pixels do not help. Its experimental judging
@@ -87,6 +90,7 @@ public:
             savedScale_ = ctl_.scale();
         }
         ctl_.pause(nowS);
+        noteChange(nowS);
         char b[128];
         std::snprintf(b, sizeof(b), "Render quality: %s (%s), scale=%.2f", RenderQualityLabel(choice_), source,
                       scaleNow());
@@ -107,12 +111,19 @@ public:
         return choice_ == RenderQuality::Auto ? ctl_.scale() : RenderQualityFixedScale(choice_);
     }
 
+    //! Auto: why the scale last changed, and when (the caller's clock). Until it has: Start
+    //! or Restored at the launch, or Reset when Auto was chosen after that. A load is no
+    //! change.
+    dxr::AutoRenderScale::Reason changeReason() const { return changeReason_; }
+    double changedS() const { return changedS_; }
+
     //! The next (+1) or previous (-1) choice. Remembered.
     void step(int dir, double nowS) {
         choice_ = (RenderQuality)(((int)choice_ + (dir < 0 ? kRenderQualityCount - 1 : 1)) % kRenderQualityCount);
         if (choice_ == RenderQuality::Auto) {  // what was measured before does not apply
             ctl_.reset();
             ctl_.pause(nowS);
+            noteChange(nowS);
         }
         save({{"render_quality", RenderQualityName(choice_)}});
     }
@@ -145,6 +156,7 @@ public:
         const bool apply = ctl_.frame(f);
         remember(nowS, unixS);
         if (!apply || ctl_.scale() == before) return apply;
+        noteChange(nowS);
         const dxr::AutoRenderScale::Change& c = ctl_.lastChange();
         char b[160];
         std::snprintf(b, sizeof(b), "Auto render quality: scale=%.2f (was %.2f) reason=%s interval=%.1f ms period=%.1f ms",
@@ -158,6 +170,11 @@ private:
         const char* key;
         std::string value;
     };
+
+    void noteChange(double nowS) {
+        changeReason_ = ctl_.lastChange().reason;
+        changedS_ = nowS;
+    }
 
     // Auto's scale, for the next launch: only one that held. Until one has, and when it no
     // longer does, what is stored and its age stay as they are. Written when it changed, or to say it is still the one
@@ -224,8 +241,10 @@ private:
     }
 
     std::string path_;
-    RenderQuality choice_ = RenderQuality::Auto;
+    RenderQuality choice_ = RenderQuality::Full;
     dxr::AutoRenderScale ctl_;  // floor 0.5, starts at 1, no extra step: its defaults
+    dxr::AutoRenderScale::Reason changeReason_ = dxr::AutoRenderScale::Reason::Start;
+    double changedS_ = 0.0;
     double lastS_ = -1.0;
     double periodMs_ = 0.0;
     float savedScale_ = 1.0f;  // what viewer.txt says
