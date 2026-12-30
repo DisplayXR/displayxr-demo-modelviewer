@@ -58,6 +58,8 @@ system memory each read crossed PCIe: Dexi took about 17 ms per frame, now about
 | `DXR_MODELVIEWER_TEXSHARP` | `debug.dxr.mv.texsharp` | 0 turns the sharper filtering off |
 | `DXR_MODELVIEWER_GPUTIME` | `debug.dxr.mv.gputime` | 1 logs the mean GPU time per frame; 2 switches between the variants every 30 frames in one run and logs each one's time (`GPUAB`); 3 logs the mean GPU time of each render pass and copy (`GPU stages`), and the frame structure once |
 | `DXR_MODELVIEWER_SKIP` | `debug.dxr.mv.skip` | Debug only, a comma list: `backdrop`, `model`, `ibl`. Leaves that out, so that its cost shows as a difference |
+| `DXR_MODELVIEWER_NOLINEAR` | `debug.dxr.mv.nolinear` | Debug only. 1 draws a frame without glass in a pass that has no scene-linear attachment. Same picture |
+| `DXR_MODELVIEWER_FITTARGETS` | `debug.dxr.mv.fittargets` | Debug only. 1 makes the render targets the size of one view instead of the whole image. Same picture |
 
 Compare variants with `GPUTIME=2`, not across runs: GPU clocks and random animation
 clips change the time more than the look does.
