@@ -65,6 +65,19 @@ struct ModelRenderer {
               uint32_t renderWidth,
               uint32_t renderHeight);
 
+    // Render scale: each view is drawn at this fraction of its rect's width and height,
+    // into a corner of the internal targets, and the copy into the swapchain scales it up
+    // (linear filter). Only what renderEye() draws: the HUD and the Library are other
+    // layers. 1 = every pixel, the default. Nothing is re-created on a change. A
+    // beginFrame()/endFrame() bracket keeps the scale it began with, so all of a
+    // frame's views agree. DXR_MODELVIEWER_RENDER_SCALE (debug.dxr.mv.scale), read at
+    // init(), wins over it.
+    void  setRenderScale(float scale);
+    float renderScale() const {
+        return captureFull_ ? 1.0f : renderScaleForced_ > 0.0f ? renderScaleForced_ : renderScale_;
+    }
+    bool  renderScaleForced() const { return renderScaleForced_ > 0.0f; }
+
     // Default MSAA level when DXR_MODELVIEWER_MSAA is unset (1, 2, 4 or 8).
     // Call before init(). The Android app lowers it to 2: 4x puts an Adreno 740
     // tablet over the frame budget; the knob still wins.
@@ -127,8 +140,11 @@ struct ModelRenderer {
     // of its memory, and keeps what is slow to make again (pipelines, environment, IBL).
     // restoreTargets() makes them again at w x h (as does the next render at another
     // size). Render thread, outside beginFrame()/endFrame().
-    void releaseTargets();
-    bool restoreTargets(uint32_t w, uint32_t h) { return ensureTargets(w, h); }
+    void releaseTargets() { releaseTargets(false); }
+    // viewW x viewH: the size of the views to come.
+    bool restoreTargets(uint32_t w, uint32_t h, uint32_t viewW, uint32_t viewH) {
+        return fitTargets_ ? ensureTargets(w, h, viewW, viewH) : ensureTargets(w, h);
+    }
     bool hasTargets() const { return framebuffer_ != VK_NULL_HANDLE; }
     const std::string& modelPath() const;
     uint32_t primitiveCount() const;
@@ -495,6 +511,8 @@ struct ModelRenderer {
     //! The internal targets' size: an image at least this big renders without
     //! recreating them (renderEye sizes them to the image it is given).
     void targetExtent(uint32_t& w, uint32_t& h) const { w = width_; h = height_; }
+    //! Every pixel, whatever the render scale: a capture is kept, the scale is the screen's.
+    void setCaptureFullScale(bool on) { captureFull_ = on; }
     //! Draw the overlay hook (hands) or not; a capture shows the model alone.
     void setOverlayEnabled(bool on) { overlayEnabled_ = on; }
     //! Leave the loaded model out of the picture: renderEye() still draws the
@@ -637,10 +655,16 @@ private:
                                  // y = AO exponent (1 = as authored), z = fill
                                  // directionality (0 = uniform hemisphere), w =
                                  // pre-curve contrast about mid-grey (0 = none)
+        float render[4];         // x = log2(render scale), <= 0: keeps the blur behind
+                                 // glass the same size on screen; yzw unused
     };
 
     bool createRenderTargets();
-    bool ensureTargets(uint32_t w, uint32_t h);   // (re)create color+depth+framebuffer at this size
+    void releaseTargets(bool keepSceneCopy);
+    bool ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH,
+                             bool firstView);
+    // fitW x fitH: the attachments' size when it is not the image's (fitTargets_).
+    bool ensureTargets(uint32_t w, uint32_t h, uint32_t fitW = 0, uint32_t fitH = 0);   // (re)create color+depth+framebuffer at this size
     // Pick samples_ once, at init: defaultMsaa_ (4x unless the app lowered it)
     // if the device supports it for all three attachment formats, else a lower
     // level. DXR_MODELVIEWER_MSAA=<1|2|4|8> overrides.
@@ -742,8 +766,27 @@ private:
     uint32_t queueFamily_ = 0;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    // width_ x height_ is the size of the image drawn into, and of the scene copy glass
+    // reads. The attachments are targetW_ x targetH_: one view at render scale 1, so that
+    // the render area is the whole of them. DXR_MODELVIEWER_FITTARGETS=0 /
+    // debug.dxr.mv.fittargets 0 makes them the size of the image, as before.
+    uint32_t targetW_ = 0;
+    uint32_t targetH_ = 0;
+    bool     fitTargets_ = true;
+    bool     targetsFitted_ = false;
+    // See ensureFittedTargets(): the largest view of this frame and of the last one, and
+    // for how many steady frames the targets have been larger than that.
+    static constexpr uint32_t kLooseFrames = 30;
+    uint32_t frameViewW_ = 0, frameViewH_ = 0;
+    uint32_t lastViewW_ = 0, lastViewH_ = 0;
+    uint32_t looseFrames_ = 0;
+    uint32_t fitFrames_ = kLooseFrames, fitGrownAt_ = 0;   // the first size is exact
     uint32_t vpWidth_ = 0;    // current eye's viewport within the target
     uint32_t vpHeight_ = 0;
+    float renderScale_ = 1.0f;        // setRenderScale()
+    float renderScaleForced_ = 0.0f;  // the knob; 0 = unset
+    float frameScale_ = 1.0f;         // what the views being recorded use
+    bool  captureFull_ = false;       // setCaptureFullScale()
     bool initialized_ = false;
     bool modelLoaded_ = false;
     bool modelHidden_ = false;   // setModelHidden()
@@ -827,6 +870,18 @@ private:
     VkRenderPass renderPassP1Bound_ = VK_NULL_HANDLE;
     VkExtent2D   pass2Granularity_ = {1, 1};
     bool  fastStore_ = true;
+    // A frame without glass takes renderPassFast_ minus the scene-linear attachment and
+    // its resolve, which only glass reads. That pass is NOT compatible with renderPass_, so
+    // it has its own framebuffer and twins of the pipelines (pbrVariants_ with
+    // kPbrNoLinear for the pbr ones). DXR_MODELVIEWER_NOLINEAR=0 /
+    // debug.dxr.mv.nolinear 0 keeps the attachment, as before.
+    bool  noLinear_ = true;
+    int   noLinearLogged_ = -1;    // the path last logged
+    VkRenderPass  renderPassNoLinear_ = VK_NULL_HANDLE;
+    VkFramebuffer framebufferNoLinear_ = VK_NULL_HANDLE;
+    VkPipeline    skyboxNoLinPipeline_ = VK_NULL_HANDLE;
+    VkPipeline    prepassNoLinPipe_[2][2] = {};
+    VkPipeline    prepassClipNoLinPipe_[2][2] = {};
     // Material slots without a texture are bound to white (the multiplicative
     // identity), so pbr.frag skips their taps (MatExt.uvRot[].y = bound flag).
     // DXR_MODELVIEWER_EXTTEX=1 / debug.dxr.mv.exttex 1 forces every tap (A/B
@@ -1075,6 +1130,8 @@ private:
     // pbrVariant()'s features argument may carry this bit (above MV_FEAT_ALL)
     // to ask for the opaque build.
     static constexpr uint32_t kPbrOpaqueBuild = 1u << 24;   // clear of the key fields above
+    static constexpr uint32_t kPbrFlatEnv     = 1u << 25;   // SKIP=ibl: pbr.frag's kFlatEnv
+    static constexpr uint32_t kPbrNoLinear    = 1u << 26;   // for renderPassNoLinear_
     std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
     // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
     std::vector<uint32_t> materialFeatures_;
@@ -1274,6 +1331,69 @@ private:
     int    gpuAbSlot_[kFramesInFlight] = {};
     double gpuAbSum_[4] = {0, 0, 0, 0};
     uint32_t gpuAbN_[4] = {0, 0, 0, 0};
+    // = 3: one timestamp at every boundary between render passes / copies, and the
+    // mean time of each interval every 120 frames.
+    //
+    // A tile-based GPU defers the fragment work of a render pass to the end of the
+    // pass and runs it tile by tile, all draws of a tile together. A timestamp INSIDE
+    // a pass therefore does not separate the draws before it from those after it. So
+    // the stamps are written only outside render passes, and an interval is named
+    // after the pass or copy it covers, never after a draw. What the "main" pass costs
+    // draw by draw has to be found by difference, with SKIP below.
+    //
+    // A "frame" is one submitted command buffer: all views between beginFrame() and
+    // endFrame(), or a single view (always "view0") where the caller does not bracket.
+    // Every stamp is BOTTOM_OF_PIPE except the first, which is TOP_OF_PIPE as in mode
+    // 1, so the totals compare. The first interval ("wait") ends after view 0's opening
+    // barrier: it is time spent on EARLIER submissions of the same queue, not on this
+    // renderer. Extra stamps can cost a little themselves: compare the total with mode 1.
+    enum GpuStage : uint8_t {
+        kStageWait,      // earlier work on the queue (view 0 only)
+        kStageShadow,    // shadow maps, all layers redrawn this frame
+        kStageMain,      // render pass 1 (the only one without a transmissive material)
+        kStageCopy,      // scene-linear copy + its mip chain
+        kStagePass2,     // render pass 2: transmissive, blend, overlay
+        kStageReadback,  // facing probe copy / content-mask coverage pass
+        kStageOut,       // copy (render scale < 1: upscale) into the swapchain image
+        kStageCount
+    };
+    static constexpr uint32_t kMaxStamps = 1 + kMaxViewsPerSlot * kStageCount;
+    bool        gpuStages_ = false;                  // the knob is 3 (never on a share-source renderer)
+    VkQueryPool stagePool_ = VK_NULL_HANDLE;         // kMaxStamps per frame slot
+    uint64_t    stageMask_ = ~0ull;                  // the queue's valid timestamp bits
+    bool        stageOpen_ = false;                  // the open slot is being stamped
+    uint32_t    stageN_[kFramesInFlight] = {};       // stamps written in the slot
+    uint8_t     stageId_[kFramesInFlight][kMaxStamps] = {};   // view * kStageCount + stage
+    double      stageSumMs_[kMaxViewsPerSlot * kStageCount] = {};
+    uint32_t    stageHits_[kMaxViewsPerSlot * kStageCount] = {};
+    uint32_t    stageFrames_ = 0;
+    void createStagePool();
+    void openStages(uint32_t slot);                  // read the slot's last frame, start the next
+    void stampStage(VkCommandBuffer cmd, GpuStage stage);   // no-op unless stageOpen_
+    // The frame structure, logged with the first stamped frame (the render size is
+    // not known at init) and again when it changes.
+    struct PassOps { VkRenderPass rp; uint32_t n; VkAttachmentDescription a[5]; };
+    std::vector<PassOps> passOps_;                   // filled only with gpuStages_
+    std::vector<uint32_t> structureKey_;
+    std::string describePassOps(VkRenderPass rp) const;
+    void logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swapchainFormat, bool backdrop,
+                           bool twoPass, bool overlay, const VkRenderPassBeginInfo& pass1);
+
+    // DXR_MODELVIEWER_SKIP / debug.dxr.mv.skip = comma list, debug only: leave one thing
+    // out of the main pass so that its cost shows as a difference.
+    //   backdrop  no sky / wall draw (the clear colour shows)
+    //   model     no primitive at all, as with setModelHidden(): also no shadow map, scene
+    //             copy or pass 2. What is left is the fixed cost of a view.
+    //   ibl       pbr.frag takes constants instead of the environment and BRDF lookups
+    // Never applies to thumbnails (a share-source renderer, or a full-scale capture):
+    // those pictures are kept.
+    enum : uint32_t { kSkipBackdrop = 1u, kSkipModel = 2u, kSkipIbl = 4u };
+    uint32_t skip_ = 0;
+    void readSkipKnob();
+    bool skipping(uint32_t what) const {
+        return (skip_ & what) != 0 && !captureFull_ && shareSource_ == nullptr;
+    }
+    bool drawsNoModel() const { return modelHidden_ || skipping(kSkipModel); }
     bool  shadowFailed_ = false;
     float shadowFar_ = 10.0f;                      // metres, set per model
     std::vector<char> matNoShadow_;                // per material: transmissive, casts none

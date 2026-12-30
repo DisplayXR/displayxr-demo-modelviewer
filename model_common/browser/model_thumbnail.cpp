@@ -90,6 +90,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 	modelviewer::BuildSceneTransform(scene, pose, 1.0f, shift);
 	renderer.setSceneTransform(scene);
 	renderer.setOverlayEnabled(false);
+	renderer.setCaptureFullScale(true);
 	const bool wasHidden = renderer.modelHidden();  // another model is loading (model_load_queue.h)
 	renderer.setModelHidden(false);
 	renderer.beginContentMaskFrame(false);  // a capture adds nothing to the frame's mask
@@ -184,6 +185,7 @@ RenderThumbnailPair(ModelRenderer &renderer, const ThumbnailShot &shot, Thumbnai
 
 	// The viewer as it was.
 	renderer.setOverlayEnabled(true);
+	renderer.setCaptureFullScale(false);
 	renderer.setModelHidden(wasHidden);
 	if (saved.sceneSet) {
 		renderer.setSceneTransform(saved.scene);

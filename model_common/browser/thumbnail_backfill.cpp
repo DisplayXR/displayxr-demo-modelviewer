@@ -136,7 +136,7 @@ ThumbnailBackfill::Tick(ModelRenderer &main, modelviewer::ModelLoadQueue &loads,
 			if (!renderer_->hasTargets()) {
 				const auto t0 = std::chrono::steady_clock::now();
 				const uint32_t side = 2 * thumbs_->Shot().viewPx;
-				if (!renderer_->restoreTargets(side, side)) {
+				if (!renderer_->restoreTargets(side, side, side / 2, side / 2)) {
 					LOG_WARN("thumbnail: no render targets for the Library's pictures");
 					renderer_.reset();
 					enabled_ = false;

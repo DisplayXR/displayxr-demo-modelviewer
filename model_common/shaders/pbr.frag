@@ -25,6 +25,9 @@
 // bit set (the default) is the whole shader; see pbr_features.glsl for the
 // rule that lets ModelRenderer clear one.
 layout(constant_id = 0) const uint kFeatures = MV_FEAT_ALL;
+// Debug only (DXR_MODELVIEWER_SKIP=ibl): constants instead of the environment and
+// BRDF-table lookups, to find what the lookups cost. Never set otherwise.
+layout(constant_id = 1) const bool kFlatEnv = false;
 const bool F_ALPHA_MASK    = (kFeatures & MV_FEAT_ALPHA_MASK) != 0u;
 const bool F_ALPHA_BLEND   = (kFeatures & MV_FEAT_ALPHA_BLEND) != 0u;
 const bool F_EXT_TEX       = (kFeatures & MV_FEAT_EXT_TEX) != 0u;
@@ -107,6 +110,7 @@ layout(set = 0, binding = 0) uniform UBO {
                          // w = 1: render the Leia Viewer reference instead (debug)
     vec4 skyRig2;        // x = headlight specular scale, y = AO exponent,
                          // z = fill directionality, w = pre-curve contrast
+    vec4 render;         // x = log2(render scale), <= 0; yzw unused
 } ubo;
 
 // Scale on EVERY environment read. Scene mode dims the sky to a fill; doing it
@@ -197,6 +201,20 @@ const int XF_BASE_COLOR = 0, XF_MR = 1, XF_NORMAL = 2, XF_OCCLUSION = 3, XF_EMIS
 layout(set = 2, binding = 0) uniform samplerCube irradianceMap;   // diffuse
 layout(set = 2, binding = 1) uniform samplerCube prefilteredMap;  // specular (roughness mips)
 layout(set = 2, binding = 2) uniform sampler2D   brdfLUT;         // split-sum scale/bias
+// The only readers of the three maps above. An if, not a ?:, so that the lookup is
+// really gone under kFlatEnv.
+vec3 envIrradiance(vec3 n) {
+    if (kFlatEnv) return vec3(0.5);
+    return texture(irradianceMap, n).rgb;
+}
+vec3 envPrefiltered(vec3 dir, float lod) {
+    if (kFlatEnv) return vec3(0.5);
+    return textureLod(prefilteredMap, dir, lod).rgb;
+}
+vec2 envBrdf(vec2 uv) {
+    if (kFlatEnv) return vec2(0.9, 0.05);
+    return texture(brdfLUT, uv).rg;
+}
 // Mipped copy of the opaque pass's SCENE-LINEAR colour — what transmissive
 // surfaces refract against. Mip level is chosen from roughness, so a rough
 // transmissive surface scatters what's behind it (KHR_materials_transmission,
@@ -224,6 +242,7 @@ layout(set = 2, binding = 3) uniform sampler2D   sceneColor;
 // (0,G,0) patches at silhouettes. Clamping to the centre of the last WRITTEN
 // texel of both levels trilinear blends makes every tap defined.
 vec3 sampleSceneColor(vec2 uv, float lod) {
+    lod = max(lod + ubo.render.x, 0.0);  // a smaller render: the same blur is a lower mip
     int   maxLevel = textureQueryLevels(sceneColor) - 1;
     ivec2 full0    = textureSize(sceneColor, 0);
     ivec2 written0 = ivec2(ubo.viewport.xy * vec2(full0) + 0.5);
@@ -1019,7 +1038,7 @@ void main() {
     // before the sphere loses its shading entirely.
     vec3 Nd = (diffuseRoughness > 0.0)
             ? normalize(mix(N, V, 0.5 * diffuseRoughness)) : N;
-    vec3 diffuseIBL = texture(irradianceMap, Nd).rgb * envDiffScale() * albedo * (1.0 - metallic);
+    vec3 diffuseIBL = envIrradiance(Nd) * envDiffScale() * albedo * (1.0 - metallic);
     float maxLod = float(textureQueryLevels(prefilteredMap) - 1);
     // Anisotropic reflections: bend the reflection vector towards the direction
     // the highlight is stretched in. This is the glTF sample-viewer approach —
@@ -1043,8 +1062,8 @@ void main() {
     // demo takes the under-stated one. Worth revisiting under a real HDRI, where
     // there is no hard horizon for the bend to cross.
     vec3 reflDir = reflect(-V, N);
-    vec3 prefiltered = textureLod(prefilteredMap, reflDir, roughness * maxLod).rgb * envSpecScale();
-    vec2 ab = texture(brdfLUT, vec2(ndotv, roughness)).rg;
+    vec3 prefiltered = envPrefiltered(reflDir, roughness * maxLod) * envSpecScale();
+    vec2 ab = envBrdf(vec2(ndotv, roughness));
     vec3 specularIBL = prefiltered * (Fr * ab.x + ab.y);
     if (natural) {
         // Rough non-metals: no blue sky and no pale grazing rim (both read as a
@@ -1101,7 +1120,7 @@ void main() {
         float sheenV = V_Ashikhmin(ndotl, ndotv);
         direct += sheenColor * sheenD * sheenV * keyScale * ndotl;
         // Ambient sheen: the irradiance cube stands in for the full integral.
-        ambient += sheenColor * texture(irradianceMap, N).rgb * envDiffScale()
+        ambient += sheenColor * envIrradiance(N) * envDiffScale()
                  * pow(1.0 - ndotv, 3.0) * ao;
     }
 
@@ -1202,8 +1221,8 @@ void main() {
             ccSpec = (ccD * ccG) * ccFd / max(4.0 * ndotv * ndotl, 1e-4);
         }
 
-        vec2 ccAb = texture(brdfLUT, vec2(ndotv, clearcoatRoughness)).rg;
-        vec3 ccIbl = textureLod(prefilteredMap, reflect(-V, Nc), clearcoatRoughness * maxLod).rgb * envSpecScale()
+        vec2 ccAb = envBrdf(vec2(ndotv, clearcoatRoughness));
+        vec3 ccIbl = envPrefiltered(reflect(-V, Nc), clearcoatRoughness * maxLod) * envSpecScale()
                    * (ccF0 * ccAb.x + ccAb.y);
 
         // What the base sees through the coat: tint, then darkening. Both are
@@ -1432,7 +1451,7 @@ void main() {
                 // unlit in Scene mode -- its diffuse is taken out above and
                 // nothing puts the scattered light back.
                 vec3 scatterBack = (lobeAlbedo / PI) * (vec3(keyScale) * ndotl + sceneIrr)
-                                 + texture(irradianceMap, N).rgb * envDiffScale() * lobeAlbedo * ao;
+                                 + envIrradiance(N) * envDiffScale() * lobeAlbedo * ao;
                 // Forward half: what lies behind, fully diffused. The top mip of
                 // the scene chain is the most-blurred copy available, which is
                 // the closest stand-in for a diffuse transmission lobe.
@@ -1499,7 +1518,7 @@ void main() {
         // Ambient fuzz: the irradiance cube stands in for the full integral,
         // weighted by the same directional albedo. Same approximation the sheen
         // lobe makes, and the same caveat.
-        vec3 fuzzAmb = sheenColor * texture(irradianceMap, N).rgb * envDiffScale() * Efz * ao;
+        vec3 fuzzAmb = sheenColor * envIrradiance(N) * envDiffScale() * Efz * ao;
         color = (fuzzDirect + fuzzAmb) * fuzzFactor
               + color * mix(1.0, 1.0 - Efz, fuzzFactor);
     }

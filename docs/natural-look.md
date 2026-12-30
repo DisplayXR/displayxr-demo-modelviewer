@@ -56,7 +56,10 @@ system memory each read crossed PCIe: Dexi took about 17 ms per frame, now about
 |---|---|---|
 | `DXR_MODELVIEWER_NATURAL` | `debug.dxr.mv.natural` | 0 old look, 1 materials only, 2 materials and contact shading. Default: 2 on desktop, 1 on Android |
 | `DXR_MODELVIEWER_TEXSHARP` | `debug.dxr.mv.texsharp` | 0 turns the sharper filtering off |
-| `DXR_MODELVIEWER_GPUTIME` | `debug.dxr.mv.gputime` | 1 logs the mean GPU time per frame; 2 switches between the variants every 30 frames in one run and logs each one's time (`GPUAB`) |
+| `DXR_MODELVIEWER_GPUTIME` | `debug.dxr.mv.gputime` | 1 logs the mean GPU time per frame; 2 switches between the variants every 30 frames in one run and logs each one's time (`GPUAB`); 3 logs the mean GPU time of each render pass and copy (`GPU stages`), and the frame structure once |
+| `DXR_MODELVIEWER_SKIP` | `debug.dxr.mv.skip` | Debug only, a comma list: `backdrop`, `model`, `ibl`. Leaves that out, so that its cost shows as a difference |
+| `DXR_MODELVIEWER_NOLINEAR` | `debug.dxr.mv.nolinear` | Default on: a frame without glass is drawn in a pass that has no scene-linear attachment. 0 keeps that attachment in every frame, as before |
+| `DXR_MODELVIEWER_FITTARGETS` | `debug.dxr.mv.fittargets` | Default on: the render targets are the size of one view. 0 makes them the size of the whole image, as before |
 
 Compare variants with `GPUTIME=2`, not across runs: GPU clocks and random animation
 clips change the time more than the look does.

@@ -416,6 +416,16 @@ if(MODELVIEWER_BUILD_TESTS)
     target_include_directories(model_alpha_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME model_alpha_tests COMMAND model_alpha_tests)
 
+    # The Render quality setting: the choices, what viewer.txt remembers and when Auto
+    # may measure, and its lines in the Info panel (render_info.h). The controller's own
+    # rules are tested in displayxr-common.
+    add_executable(render_quality_tests
+        tests/render_quality_tests.cpp
+    )
+    target_include_directories(render_quality_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(render_quality_tests PRIVATE displayxr::auto_render_scale)
+    add_test(NAME render_quality_tests COMMAND render_quality_tests)
+
     # Transmission bounds: conservative boxes (rigid, morphed, skinned,
     # refracted) and screen rects, and a CPU model of the scene copy showing the
     # region-limited mip chain samples bit-identically to the full one.

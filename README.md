@@ -428,11 +428,26 @@ behaviour, set a value only to compare):
 | Desktop env | Android property | Effect |
 |---|---|---|
 | `DXR_MODELVIEWER_TILESTORE=0` | `debug.dxr.mv.tilestore 0` | Store every attachment every frame (the behaviour before #172). |
+| `DXR_MODELVIEWER_NOLINEAR=0` | `debug.dxr.mv.nolinear 0` | Keep the scene-linear attachment in frames without glass. |
+| `DXR_MODELVIEWER_FITTARGETS=0` | `debug.dxr.mv.fittargets 0` | Render targets the size of the whole swapchain image instead of one view. |
 | `DXR_MODELVIEWER_EXTTEX=1` | `debug.dxr.mv.exttex 1` | Sample every `KHR_materials_*` texture slot, including the 1x1 white defaults the shader otherwise skips. |
+| `DXR_MODELVIEWER_RENDER_SCALE=<0.25..1>` | `debug.dxr.mv.scale <n>` | Draw the 3D views at this fraction of their width and height, scaled up; default 1. Wins over **Render quality** (below). |
 | `DXR_MODELVIEWER_MSAA=<n>` | `debug.dxr.mv.msaa <n>` | Sample count (above). | Note the panel's own limit: the display processor
 hard-masks the **silhouette** alpha to 0/1, so a transparent window's outline
 against the desktop cannot be fully smooth — internal edges and texture
 detail are what improve.
+
+**Render quality (Android).** **More > Render quality**: Full (the default),
+Balanced (0.75 of the width and height), Performance (0.5) or Auto. The choice is
+remembered; `setprop debug.dxr.mv.quality auto|full|balanced|performance` sets it for one
+launch. Auto is off by default until it is shown to help on a slower device. When chosen,
+it lowers the scale of the 3D views, never below 0.5, while frames miss the display's
+rate, and raises it again when they do not. Where something other than the number of
+pixels makes the frames late, Auto still goes down to 0.5 and stays there; pick Full on
+such a device. The controls and the Library keep every pixel. **More > Info** shows the
+frame rate, the frame time against the display's period, the scale in use and, in Auto,
+the reason and age of its last change. The desktop viewers always draw every pixel unless
+the scale knob above is set.
 
 **Exposure.** `[` / `]` in quarter stops; the shader multiplies linear radiance
 by 2^EV. Switching the lighting mode re-pins exposure and the tone curve to
@@ -504,9 +519,9 @@ standalone launch that names no model opens on it. Over a model, a top bar
 (**2D | 3D**, play / pause and the clip picker for animated models,
 **Auto-rotate**, **Reset**, **Lighting**) carry the common actions (a model
 with animations opens with Auto-rotate off, a static model with it on); **More**
-holds see-through (desktop), lighting, exposure, tone curve, info and the
-shortcut list. On a narrow or short window, labels drop and the rarer controls
-move into **More**. A model with two or more clips opens on **Auto** in the clip
+holds see-through (desktop), lighting, exposure, tone curve, render quality
+(Android), info and the shortcut list. On a narrow or short window, labels drop
+and the rarer controls move into **More**. A model with two or more clips opens on **Auto** in the clip
 picker: the clips play in random order, each once, with the idle clip in between
 when the model has one (its name contains idle, stand, breath, rest, wait or
 default). Pick a clip to loop that one instead. In 3D the controls fade after 4 s without input and come

@@ -63,6 +63,8 @@
 #include "model_orbit.h"     // modelviewer::ScreenPlane: a third of the depth in front (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
+#include "render_quality.h"   // Full (the default) / Auto / Balanced / Performance (model_common/)
+#include "render_info.h"      // the render lines of the Info panel (model_common/)
 #include "model_safe_area.h"  // the rect the model is framed in: the whole window (common/)
 
 #define LOG_TAG "model_viewer_vk_android"
@@ -212,9 +214,12 @@ chrome_safe_area(uint32_t w, uint32_t h)
 	mvbrowser::chrome_content_area((float)w, (float)h, dp, insets, true, mvbrowser::available() && dp > 0.0f, frac);
 	return modelviewer::SafeAreaFrom(frac);
 }
+// Render quality (More > Render quality; model_common/render_quality.h). android_main only.
+modelviewer::RenderQualitySetting g_quality;
 bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances; set per model
                                    // at load (common/model_auto_rotate.h), the dock toggles it after
 bool g_info_panel = false;         // More > Info
+modelviewer::RenderInfo g_render_info;  // its frame rate and render scale lines. android_main only.
 std::string g_model_title;         // the loaded model's file name (load_model_path)
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
 // Bring-up is over and the Library has been shown or skipped: from here "the Library is
@@ -326,6 +331,12 @@ now_ms()
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+double
+steady_s()
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // ── XR_DXR_view_rig (#396 W7) ───────────────────────────────────────────────
@@ -1403,7 +1414,7 @@ create_reference_space()
 
 // Initialize the 3DGS renderer against the runtime's Vulkan resources.
 bool
-gs_init()
+gs_init(const char *files_dir)
 {
 	// MSAA default on Android: 2x. On a 2560x1600 tablet (Adreno 740) 4x costs
 	// about 17.7 ms of GPU per frame and the viewer weaves ~49 times a second
@@ -1431,6 +1442,15 @@ gs_init()
 	// settled at its lowest clock. Tiles are now one non-waited submit per
 	// frame (beginFrame / endFrame); #168 has the before/after numbers.
 	g_model_ready = true;
+	{
+		// Render quality: debug.dxr.mv.quality (auto, full, balanced, performance) overrides
+		// the remembered choice for this launch.
+		char prop[PROP_VALUE_MAX] = {};
+		__system_property_get("debug.dxr.mv.quality", prop);
+		LOGI("%s", g_quality.init(files_dir != nullptr ? files_dir : "", prop, steady_s(),
+		                          (int64_t)std::time(nullptr)).c_str());
+		g_model.setRenderScale(g_quality.scaleNow());
+	}
 	LOGI("ModelRenderer initialized (atlas %ux%u)", g_views[0].width, g_views[0].height);
 	return true;
 }
@@ -1600,6 +1620,7 @@ frame_loaded_model(const char *path)
 		     vp_w, vp_h, vp_aspect, bound_by,
 		     g_scene_push.load(std::memory_order_relaxed), g_rig_vh);
 	}
+	g_quality.loaded(steady_s());
 	g_scene_loaded.store(true, std::memory_order_relaxed);
 }
 
@@ -1745,6 +1766,7 @@ poll_xr_events()
 			const auto *e = reinterpret_cast<const XrEventDataRenderingModeChangedDXR *>(&ev);
 			LOGI("rendering mode changed: %u -> %u", e->previousModeIndex, e->currentModeIndex);
 			g_rmode_current.store(e->currentModeIndex, std::memory_order_relaxed);
+			g_quality.hold(steady_s());
 		} else if (ev.type == (XrStructureType)XR_TYPE_EVENT_DATA_RENDERING_MODE_TABLE_CHANGED_DXR) {
 			// display_info v27 (ADR-066): a screen's 3D mode was switched live --
 			// the table changed, the active index need not. Re-read the table,
@@ -1758,6 +1780,7 @@ poll_xr_events()
 			                                         &change)) {
 				LOGI("rendering mode table changed (active mode %u): re-reading it",
 				     change.activeModeIndex);
+				g_quality.hold(steady_s());
 				if (g_pfnEnumModes != nullptr) {
 					g_mode_table.refresh(g_pfnEnumModes, g_session);
 					apply_mode_table();
@@ -1824,6 +1847,10 @@ build_viewer_state(float hud_w, float hud_h)
 	std::snprintf(ev, sizeof(ev), "%+.2f EV", g_model.exposureEV());
 	v.exposure = ev;
 	v.tone = g_model.toneCurveName();
+	if (!g_model.renderScaleForced()) {
+		v.quality = g_quality.label();
+		v.quality_detail = g_quality.detail();
+	}
 	v.info = g_info_panel;
 	if (g_info_panel) {
 		char line[160];
@@ -1836,6 +1863,9 @@ build_viewer_state(float hud_w, float hud_h)
 		v.info_lines.push_back(line);
 		std::snprintf(line, sizeof(line), "Window: %.0fx%.0f px", hud_w, hud_h);
 		v.info_lines.push_back(line);
+		for (const std::string &l :
+		     g_render_info.lines(steady_s(), g_quality, g_model.renderScale(), g_model.renderScaleForced()))
+			v.info_lines.push_back(l);
 	}
 	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
 	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
@@ -1895,6 +1925,12 @@ handle_viewer_press(const mvbrowser::ViewerPress &p)
 		                      (p.action == mvbrowser::ViewerAction::ExposureUp ? 0.25f : -0.25f));
 		break;
 	case mvbrowser::ViewerAction::Tone: g_model.cycleToneCurve(); break;
+	case mvbrowser::ViewerAction::QualityNext:
+	case mvbrowser::ViewerAction::QualityPrev:
+		g_quality.step(p.action == mvbrowser::ViewerAction::QualityNext ? +1 : -1, steady_s());
+		g_model.setRenderScale(g_quality.scaleNow());  // before beginFrame(): every view of this frame
+		LOGI("Render quality: %s, scale=%.2f", g_quality.label(), g_quality.scaleNow());
+		break;
 	case mvbrowser::ViewerAction::Info: g_info_panel = !g_info_panel; break;
 	case mvbrowser::ViewerAction::SeeThrough: break;  // not offered here
 	}
@@ -1939,6 +1975,7 @@ render_frame()
 	// drawn there, in place of the model.
 	XrCompositionLayerWindowSpaceDXR browser_layer = {};
 	bool browser_drawn = false;
+	bool model_drawn = false;  // the views show the model, not the Library's 3D grid
 	uint32_t submitted_view_count = g_view_count;
 	if (frame_state.shouldRender && g_scene_loaded.load(std::memory_order_relaxed)) {
 		XrViewState view_state = {};
@@ -2242,6 +2279,7 @@ render_frame()
 				                     mvbrowser::render_grid_3d(g_views[0].images[img_idx].image, g_swapchain_format,
 				                                               g_views[0].width, g_views[0].height, tile_w, tile_h,
 				                                               cols, view_count);
+				model_drawn = !grid_3d;
 				if (!grid_3d) g_model.beginFrame();
 				if (!grid_3d) {
 					// glTF BLEND: one back-to-front order for every view.
@@ -2349,6 +2387,32 @@ render_frame()
 		log_xr_result("xrEndFrame", res);
 		return false;
 	}
+
+	// Back from the Library onto the model already loaded: no load says so, and the first
+	// seconds are slow in the same way. (After a pick, the end of its load counts instead.)
+	const bool library = mvbrowser::showing();
+	static bool s_library_was_showing = false;
+	if (s_library_was_showing && !library) g_quality.loaded(steady_s());
+	s_library_was_showing = library;
+	// Auto render quality: measure this frame, unless something other than drawing the
+	// model decides the frame rate (render_quality.h). A new scale starts with the next
+	// frame, in every view.
+	if (g_quality.choice() != modelviewer::RenderQuality::Auto || g_model.renderScaleForced()) {
+		// A fixed scale (Full, the default): nothing to measure.
+	} else if (!rendered || !model_drawn || g_loads.Busy() || library || g_thumbs.Pending() ||
+	           g_mode_switch.active()) {
+		g_quality.hold(steady_s());
+	} else {
+		std::string line;
+		if (g_quality.frame(steady_s(), (double)frame_state.predictedDisplayPeriod / 1.0e6,
+		                    (int64_t)std::time(nullptr), line)) {
+			g_model.setRenderScale(g_quality.scaleNow());
+			if (!line.empty()) LOGI("%s", line.c_str());
+		}
+	}
+
+	if (g_info_panel) g_render_info.frame(steady_s(), (double)frame_state.predictedDisplayPeriod / 1.0e6);
+	else g_render_info.off();
 
 	g_frame_count++;
 	// Frame PACING, not just the average: a stuttering spin is irregular frame
@@ -2464,7 +2528,7 @@ handle_cmd(struct android_app *app, int32_t cmd)
 			    enumerate_rendering_modes() &&
 			    create_swapchains() &&
 			    create_reference_space() &&
-			    gs_init() &&
+			    gs_init(app->activity->internalDataPath) &&
 			    load_model_index(app, 0);
 			if (ok) {
 				// The in-app model browser (non-fatal: without it Open goes to the picker).
@@ -2520,6 +2584,9 @@ handle_cmd(struct android_app *app, int32_t cmd)
 			LOGI(ok ? "Bring-up complete." : "Bring-up failed; see logs.");
 			g_bringup_done.store(ok, std::memory_order_relaxed);
 		}
+		break;
+	case APP_CMD_RESUME:
+		g_quality.hold(steady_s());  // the first frames back say nothing about the drawing
 		break;
 	case APP_CMD_DESTROY:
 		LOGI("APP_CMD_DESTROY");
