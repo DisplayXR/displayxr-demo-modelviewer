@@ -386,6 +386,14 @@ bool ModelRenderer::init(VkInstance instance,
         skyLook_ = resolveSkyLook();
         gpuStages_ = shareSource_ == nullptr && mvKnob("DXR_MODELVIEWER_GPUTIME", "debug.dxr.mv.gputime") == "3";
         readSkipKnob();
+        if (shareSource_ == nullptr) {   // the thumbnail renderer keeps its usual targets
+            noLinear_ = mvKnob("DXR_MODELVIEWER_NOLINEAR", "debug.dxr.mv.nolinear") == "1";
+            fitTargets_ = mvKnob("DXR_MODELVIEWER_FITTARGETS", "debug.dxr.mv.fittargets") == "1";
+        }
+        if (noLinear_)
+            MV_LOG("ModelRenderer: NOLINEAR active: no scene-linear attachment in frames without glass\n");
+        if (fitTargets_)
+            MV_LOG("ModelRenderer: FITTARGETS active: render targets the size of one view, not of the whole image\n");
         if (!fastStore_ || extTexAll_)
             MV_LOG("ModelRenderer: A/B override — tile stores %s, material taps %s\n",
                    fastStore_ ? "minimal" : "ALL (tilestore=0)",
@@ -690,6 +698,24 @@ bool ModelRenderer::createRenderTargets() {
         fci.pAttachments = f;
         if (vkCreateRenderPass(device_, &fci, nullptr, &renderPassFast_) != VK_SUCCESS) return false;
         note(renderPassFast_, fci);
+        if (noLinear_) {
+            // renderPassNoLinear_: renderPassFast_ without attachments 1 and 4.
+            VkAttachmentDescription a[3] = {f[0], f[2], f[3]};
+            const VkAttachmentReference nlColor = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+            const VkAttachmentReference nlDepth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+            const VkAttachmentReference nlResolve = {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+            VkSubpassDescription nlSub = sub;
+            nlSub.colorAttachmentCount = 1;
+            nlSub.pColorAttachments = &nlColor;
+            nlSub.pResolveAttachments = msaa ? &nlResolve : nullptr;
+            nlSub.pDepthStencilAttachment = &nlDepth;
+            VkRenderPassCreateInfo nci = rpci;
+            nci.attachmentCount = msaa ? 3u : 2u;
+            nci.pAttachments = a;
+            nci.pSubpasses = &nlSub;
+            if (vkCreateRenderPass(device_, &nci, nullptr, &renderPassNoLinear_) != VK_SUCCESS) return false;
+            note(renderPassNoLinear_, nci);
+        }
         // renderPassP1Fast_: pass 1 of a two-pass frame (see the header).
         std::memcpy(f, atts, sizeof(f));
         if (msaa) {
@@ -760,6 +786,7 @@ void ModelRenderer::releaseTargets() {
     if (device_ == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(device_);
     if (framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
+    if (framebufferNoLinear_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebufferNoLinear_, nullptr); framebufferNoLinear_ = VK_NULL_HANDLE; }
     if (colorImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, colorImage_);
     if (sceneLinearImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, sceneLinearImage_);
     if (depthImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, depthImage_);
@@ -768,14 +795,41 @@ void ModelRenderer::releaseTargets() {
     if (transmissionImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, transmissionImage_);
     // Set 2 still names the transmission view; nothing binds it until ensureTargets
     // makes the image again and rewrites the set (createTransmissionTarget).
+    targetW_ = targetH_ = 0;
     width_ = height_ = 0;  // the next render at any size makes them again
 }
 
-bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h) {
+// FITTARGETS=1: targets for a view of outW x outH (render scale 1) in an image of
+// imageW x imageH. Made again when the image size changes or a view does not fit.
+bool ModelRenderer::ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH) {
+    if (imageW == width_ && imageH == height_ && targetsFitted_ && outW <= targetW_ && outH <= targetH_) return true;
+    // Not rounded up: at render scale 1 the view, and so the render area, is the whole of
+    // the targets, which is the point; an area a few pixels larger than the view also
+    // changed the last bits of a few pixels on one GPU.
+    uint32_t w = outW, h = outH;
+    if (slotOpen_ && slotRecorded_) {
+        // Earlier views of this frame are recorded against the old targets: finish
+        // them first, and keep their size so that the next frame needs no new ones.
+        if (targetsFitted_) { w = std::max(w, targetW_); h = std::max(h, targetH_); }
+        submitSlot(true);
+        if (!openSlot()) return false;
+    }
+    if (!ensureTargets(imageW, imageH, w, h)) return false;
+    MV_LOG("ModelRenderer: FITTARGETS: targets %ux%u for views of %ux%u in a %ux%u image\n",
+           w, h, outW, outH, imageW, imageH);
+    return true;
+}
+
+bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h, uint32_t fitW, uint32_t fitH) {
     if (w == 0) w = 1;
     if (h == 0) h = 1;
     releaseTargets();
     width_ = w; height_ = h;
+    // Not part of what is fitted: its mip count sets the blur of rough glass.
+    if (!createTransmissionTarget(w, h)) return false;
+    targetsFitted_ = fitW != 0 && fitH != 0;
+    if (targetsFitted_) { w = fitW; h = fitH; }
+    targetW_ = w; targetH_ = h;
 
     colorImage_ = modelCreateImage2D(device_, physDevice_, w, h, colorFormat_,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -815,10 +869,14 @@ bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h) {
         sceneLinearImage_.view,
     };
     VkFramebufferCreateInfo fbci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    if (!createTransmissionTarget(w, h)) return false;
     fbci.renderPass = renderPass_; fbci.attachmentCount = msaa ? 5u : 3u; fbci.pAttachments = fbViews;
     fbci.width = w; fbci.height = h; fbci.layers = 1;
     if (vkCreateFramebuffer(device_, &fbci, nullptr, &framebuffer_) != VK_SUCCESS) return false;
+    if (renderPassNoLinear_ != VK_NULL_HANDLE) {
+        const VkImageView nlViews[3] = {fbViews[0], depthImage_.view, colorImage_.view};
+        fbci.renderPass = renderPassNoLinear_; fbci.attachmentCount = msaa ? 3u : 2u; fbci.pAttachments = nlViews;
+        if (vkCreateFramebuffer(device_, &fbci, nullptr, &framebufferNoLinear_) != VK_SUCCESS) return false;
+    }
     return true;
 }
 
@@ -1145,6 +1203,7 @@ VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint3
     *out = VK_NULL_HANDLE;
     const bool opaqueBuild = (features & kPbrOpaqueBuild) != 0;
     const bool flatEnv = (features & kPbrFlatEnv) != 0;   // SKIP=ibl only
+    const bool noLinear = (features & kPbrNoLinear) != 0;  // for renderPassNoLinear_
     features &= MV_FEAT_ALL;
     const VkShaderModule fsModule = opaqueBuild ? pbrFsOpaque_ : pbrFs_;
     if (pbrVs_ == VK_NULL_HANDLE || fsModule == VK_NULL_HANDLE) return VK_ERROR_INITIALIZATION_FAILED;
@@ -1222,7 +1281,7 @@ VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint3
         cba[1].colorWriteMask = 0;
     }
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    cb.attachmentCount = 2;
+    cb.attachmentCount = noLinear ? 1u : 2u;
     cb.pAttachments = cba;
     VkDynamicState dynStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dyn = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
@@ -1241,7 +1300,7 @@ VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint3
     gpci.pColorBlendState = &cb;
     gpci.pDynamicState = &dyn;
     gpci.layout = pipelineLayout_;
-    gpci.renderPass = renderPass_;
+    gpci.renderPass = noLinear ? renderPassNoLinear_ : renderPass_;
     gpci.subpass = 0;
     return vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gpci, nullptr, out);
 }
@@ -1249,7 +1308,7 @@ VkResult ModelRenderer::createPbrPipeline(int kind, int cull, bool mirror, uint3
 // The specialised twin of the whole-shader pipeline a draw would bind (see
 // pbrVariants_ in the header). VK_NULL_HANDLE = use the whole shader.
 VkPipeline ModelRenderer::pbrVariant(int kind, int cull, bool mirror, uint32_t features) {
-    features &= (MV_FEAT_ALL | kPbrOpaqueBuild | kPbrFlatEnv);
+    features &= (MV_FEAT_ALL | kPbrOpaqueBuild | kPbrFlatEnv | kPbrNoLinear);
     if (features == MV_FEAT_ALL) return VK_NULL_HANDLE;
     const uint32_t key = features | ((uint32_t)kind << 16) | ((uint32_t)cull << 18) |
                          ((mirror ? 1u : 0u) << 20);
@@ -1540,6 +1599,18 @@ bool ModelRenderer::createPipeline() {
                 gp.stageCount = 2;               // + the foreground clip
                 pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &prepassClipPipe_[c][mi]);
                 if (pr != VK_SUCCESS) break;
+                if (noLinear_) {
+                    VkPipelineColorBlendStateCreateInfo ncb = pcb;
+                    ncb.attachmentCount = 1;
+                    gp.pColorBlendState = &ncb;
+                    gp.renderPass = renderPassNoLinear_;
+                    gp.stageCount = 1;
+                    pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &prepassNoLinPipe_[c][mi]);
+                    if (pr != VK_SUCCESS) break;
+                    gp.stageCount = 2;
+                    pr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &prepassClipNoLinPipe_[c][mi]);
+                    if (pr != VK_SUCCESS) break;
+                }
                 pr = createPbrPipeline(kPbrEqual, c, mi != 0, MV_FEAT_ALL, &eqPipe_[c][mi]);
             }
         }
@@ -1567,6 +1638,13 @@ bool ModelRenderer::createPipeline() {
         gp2.pVertexInputState = &vi2;
         gp2.pDepthStencilState = &ds2;
         VkResult spr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp2, nullptr, &skyboxPipeline_);
+        if (spr == VK_SUCCESS && noLinear_) {
+            VkPipelineColorBlendStateCreateInfo ncb = cb;
+            ncb.attachmentCount = 1;
+            gp2.pColorBlendState = &ncb;
+            gp2.renderPass = renderPassNoLinear_;
+            spr = vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp2, nullptr, &skyboxNoLinPipeline_);
+        }
         vkDestroyShaderModule(device_, svs, nullptr);
         vkDestroyShaderModule(device_, sfs, nullptr);
         if (spr != VK_SUCCESS) { MV_ERR("ModelRenderer: failed to create skybox pipeline (%d)\n", spr); return false; }
@@ -5424,7 +5502,9 @@ void ModelRenderer::stampStage(VkCommandBuffer cmd, GpuStage stage) {
 }
 
 std::string ModelRenderer::describePassOps(VkRenderPass rp) const {
-    static const char* const kWhat[5] = {"colour", "scene-linear", "depth", "colour resolve", "scene-linear resolve"};
+    static const char* const kAll[5] = {"colour", "scene-linear", "depth", "colour resolve", "scene-linear resolve"};
+    static const char* const kNoLinear[3] = {"colour", "depth", "colour resolve"};
+    const char* const* kWhat = rp == renderPassNoLinear_ ? kNoLinear : kAll;
     std::string s;
     for (const PassOps& o : passOps_) {
         if (o.rp != rp) continue;
@@ -5441,14 +5521,15 @@ std::string ModelRenderer::describePassOps(VkRenderPass rp) const {
 }
 
 void ModelRenderer::logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swapchainFormat, bool backdrop,
-                                      bool twoPass, bool overlay, VkRenderPass pass1) {
+                                      bool twoPass, bool overlay, const VkRenderPassBeginInfo& pass1) {
     uint32_t n[4] = {};   // by modelalpha::DrawClass
     if (!drawsNoModel())
         for (const ModelPrimitive& p : primitives_) ++n[drawClassOf(p) & 3];
     const uint32_t opaque = n[(int)modelalpha::DrawClass::Opaque], mask = n[(int)modelalpha::DrawClass::Mask],
                    glass = n[(int)modelalpha::DrawClass::Transmissive], blend = n[(int)modelalpha::DrawClass::Blend];
-    const std::vector<uint32_t> key = {vpWidth_, vpHeight_, outW, outH, width_, height_, backdrop, twoPass, overlay,
-                                       opaque, mask, glass, blend};
+    const std::vector<uint32_t> key = {vpWidth_, vpHeight_, outW, outH, targetW_, targetH_, backdrop, twoPass, overlay,
+                                       opaque, mask, glass, blend, pass1.renderPass == renderPassNoLinear_,
+                                       pass1.renderArea.extent.width, pass1.renderArea.extent.height};
     if (key == structureKey_) return;
     structureKey_ = key;
 
@@ -5463,9 +5544,10 @@ void ModelRenderer::logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swa
         default: return "format " + std::to_string((int)f);
         }
     };
-    MV_LOG("ModelRenderer: frame structure: each view drawn at %ux%u in the corner of %ux%u targets, copied out at "
-           "%ux%u; MSAA %ux; colour %s, scene-linear %s, depth %s, swapchain %s\n",
-           vpWidth_, vpHeight_, width_, height_, outW, outH, (unsigned)samples_, fmt(colorFormat_).c_str(),
+    MV_LOG("ModelRenderer: frame structure: each view drawn at %ux%u in the corner of %ux%u targets, render area "
+           "%ux%u, copied out at %ux%u; MSAA %ux; colour %s, scene-linear %s, depth %s, swapchain %s\n",
+           vpWidth_, vpHeight_, targetW_, targetH_, pass1.renderArea.extent.width, pass1.renderArea.extent.height,
+           outW, outH, (unsigned)samples_, fmt(colorFormat_).c_str(),
            fmt(sceneLinearFormat_).c_str(), fmt(depthFormat_).c_str(), fmt(swapchainFormat).c_str());
     MV_LOG("ModelRenderer: frame structure: views are drawn one after the other, %d render pass(es) each, no "
            "multiview pass; tone mapping is part of the model and backdrop shaders, the MSAA resolve is part of the "
@@ -5489,7 +5571,7 @@ void ModelRenderer::logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swa
     MV_LOG("ModelRenderer: frame structure: '%s: %s\n",
            twoPass ? "pass 2' = render pass 2, after 'scene copy' (copy + mips)" : "main' = the one render pass",
            draws.c_str());
-    MV_LOG("ModelRenderer: frame structure: %s: %s\n", twoPass ? "pass 1" : "the pass", describePassOps(pass1).c_str());
+    MV_LOG("ModelRenderer: frame structure: %s: %s\n", twoPass ? "pass 1" : "the pass", describePassOps(pass1.renderPass).c_str());
     if (twoPass)
         MV_LOG("ModelRenderer: frame structure: pass 2: %s\n",
                describePassOps(fastStore_ ? renderPassLoadFast_ : renderPassLoad_).c_str());
@@ -5607,7 +5689,9 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     const uint32_t viewportHeight = std::max(1u, (uint32_t)std::lround((double)outHeight * frameScale_));
     vpWidth_ = viewportWidth;
     vpHeight_ = viewportHeight;
-    if (imageWidth != width_ || imageHeight != height_) {
+    if (fitTargets_) {
+        if (!ensureFittedTargets(imageWidth, imageHeight, std::max(outWidth, 1u), std::max(outHeight, 1u))) return;
+    } else if (imageWidth != width_ || imageHeight != height_) {
         if (!ensureTargets(imageWidth, imageHeight)) return;
     }
 
@@ -5758,18 +5842,32 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             tbStatFrames_ = 0; tbStatDraw_ = tbStatCopy_ = 0.0; tbStatFull_ = 0;
         }
     }
+    // NOLINEAR=1: only transmission reads the scene-linear attachment, so a frame without
+    // it takes a pass without that attachment. Not with the overlay, whose pipelines are
+    // built against renderPass_, nor with TILESTORE=0, which asks for renderPass_ itself.
+    const bool noLin = noLinear_ && !twoPass && !overlayInPass && fastStore_;
+    if (noLinear_ && !captureFull_ && (int)noLin != noLinearLogged_) {
+        noLinearLogged_ = noLin;
+        MV_LOG("ModelRenderer: NOLINEAR: %s\n",
+               noLin ? "this frame's pass has no scene-linear attachment"
+               : twoPass ? "the usual passes with the scene-linear attachment (the model has glass)"
+               : overlayInPass ? "the usual pass with the scene-linear attachment (overlay drawn)"
+                               : "the usual pass with the scene-linear attachment (tilestore=0)");
+    }
     VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rpbi.renderPass = !fastStore_ ? renderPass_
+    rpbi.renderPass = noLin ? renderPassNoLinear_
+                    : !fastStore_ ? renderPass_
                     : twoPass ? (tbUse ? renderPassP1Bound_ : renderPassP1Fast_) : renderPassFast_;
-    rpbi.framebuffer = framebuffer_;
+    rpbi.framebuffer = noLin ? framebufferNoLinear_ : framebuffer_;
     rpbi.renderArea.offset = {0, 0};
     rpbi.renderArea.extent = {viewportWidth, viewportHeight};
-    rpbi.clearValueCount = 3;
-    rpbi.pClearValues = clears;
+    const VkClearValue clearsNoLin[2] = {clears[0], clears[2]};
+    rpbi.clearValueCount = noLin ? 2 : 3;
+    rpbi.pClearValues = noLin ? clearsNoLin : clears;
     // Opaque mode paints the sky / wall behind the model; see the draw below.
     const bool backdrop = !transparentBg && !facingProbe_ && !skipping(kSkipBackdrop);
     if (stageOpen_ && slotView_ == 1)
-        logFrameStructure(outWidth, outHeight, swapchainFormat, backdrop, twoPass, overlayInPass, rpbi.renderPass);
+        logFrameStructure(outWidth, outHeight, swapchainFormat, backdrop, twoPass, overlayInPass, rpbi);
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
     // Negative-height viewport flips Vulkan Y-down at the rasterizer (W7, #396),
@@ -5791,7 +5889,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     // Opaque mode: paint the analytic sky behind the model. Skipped in
     // transparent mode so the desktop shows through (depth untouched).
     if (backdrop) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline_);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, noLin ? skyboxNoLinPipeline_ : skyboxPipeline_);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
 
@@ -5884,6 +5982,15 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             : depthMode == 2 ? eqPipe_[ci][mi]
                            : (mirror ? (cull ? pipelineMirrorCull_ : pipelineMirror_)
                                      : (cull ? pipelineCull_ : pipeline_));
+        // NOLINEAR: every pipeline has a twin for renderPassNoLinear_; none of the usual
+        // ones may be bound there, so a missing twin falls back to the whole-shader twin.
+        VkPipeline noLinearPipe = VK_NULL_HANDLE;
+        auto pickNoLinear = [&](int kind, uint32_t f) {
+            const int cullIdx = blendCull >= 0 ? blendCull : ci;
+            noLinearPipe = pbrVariant(kind, cullIdx, mirror, f | kPbrNoLinear);
+            if (noLinearPipe == VK_NULL_HANDLE) noLinearPipe = pbrVariant(kind, cullIdx, mirror, MV_FEAT_ALL | kPbrNoLinear);
+        };
+        if (noLin && depthMode == 1) noLinearPipe = clipOn ? prepassClipNoLinPipe_[ci][mi] : prepassNoLinPipe_[ci][mi];
         // The same pipeline, specialised to this material (pbrVariants_).
         if (depthMode != 1 && shaderVariants_) {
             uint32_t f = frameFeatures;
@@ -5900,13 +6007,19 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
                 f |= kPbrOpaqueBuild;
             const int kind = blendCull >= 0 ? kPbrBlend : depthMode == 2 ? kPbrEqual : kPbrOpaque;
             if (flatEnv) f |= kPbrFlatEnv;
-            const VkPipeline v = pbrVariant(kind, blendCull >= 0 ? blendCull : ci, mirror, f);
+            if (noLin) pickNoLinear(kind, f);
+            const VkPipeline v = noLin ? VK_NULL_HANDLE : pbrVariant(kind, blendCull >= 0 ? blendCull : ci, mirror, f);
             if (v != VK_NULL_HANDLE) want = v;
+        } else if (depthMode != 1 && noLin) {
+            const int kind = blendCull >= 0 ? kPbrBlend : depthMode == 2 ? kPbrEqual : kPbrOpaque;
+            pickNoLinear(kind, MV_FEAT_ALL | (flatEnv ? kPbrFlatEnv : 0u));
         } else if (depthMode != 1 && flatEnv) {
             const int kind = blendCull >= 0 ? kPbrBlend : depthMode == 2 ? kPbrEqual : kPbrOpaque;
             const VkPipeline v = pbrVariant(kind, blendCull >= 0 ? blendCull : ci, mirror, MV_FEAT_ALL | kPbrFlatEnv);
             if (v != VK_NULL_HANDLE) want = v;
         }
+        if (noLin) want = noLinearPipe;
+        if (want == VK_NULL_HANDLE) return;   // NOLINEAR only: a twin failed (logged once)
         if (want != boundPipe) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
             boundPipe = want;
@@ -6878,20 +6991,23 @@ void ModelRenderer::cleanup() {
     for (auto& row : blendPipe_)
         for (VkPipeline& v : row)
             if (v != VK_NULL_HANDLE) { vkDestroyPipeline(device_, v, nullptr); v = VK_NULL_HANDLE; }
-    for (auto* set : {&prepassPipe_, &prepassClipPipe_, &eqPipe_})
+    for (auto* set : {&prepassPipe_, &prepassClipPipe_, &eqPipe_, &prepassNoLinPipe_, &prepassClipNoLinPipe_})
         for (auto& row : *set)
             for (VkPipeline& v : row)
                 if (v != VK_NULL_HANDLE) { vkDestroyPipeline(device_, v, nullptr); v = VK_NULL_HANDLE; }
     if (skyboxPipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, skyboxPipeline_, nullptr); skyboxPipeline_ = VK_NULL_HANDLE; }
+    if (skyboxNoLinPipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, skyboxNoLinPipeline_, nullptr); skyboxNoLinPipeline_ = VK_NULL_HANDLE; }
     destroyMaskPass();   // before pipelineLayout_ — the mask pipeline shares it
     destroyShadowResources(/*keepPipeline*/ false);   // likewise
     if (pipelineLayout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr); pipelineLayout_ = VK_NULL_HANDLE; }
     if (dsLayout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, dsLayout_, nullptr); dsLayout_ = VK_NULL_HANDLE; }
     if (jointSetLayout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, jointSetLayout_, nullptr); jointSetLayout_ = VK_NULL_HANDLE; }
     if (framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
+    if (framebufferNoLinear_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebufferNoLinear_, nullptr); framebufferNoLinear_ = VK_NULL_HANDLE; }
     if (renderPass_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPass_, nullptr); renderPass_ = VK_NULL_HANDLE; }
     if (renderPassLoad_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassLoad_, nullptr); renderPassLoad_ = VK_NULL_HANDLE; }
     if (renderPassFast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassFast_, nullptr); renderPassFast_ = VK_NULL_HANDLE; }
+    if (renderPassNoLinear_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassNoLinear_, nullptr); renderPassNoLinear_ = VK_NULL_HANDLE; }
     if (renderPassP1Fast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassP1Fast_, nullptr); renderPassP1Fast_ = VK_NULL_HANDLE; }
     if (renderPassP1Bound_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassP1Bound_, nullptr); renderPassP1Bound_ = VK_NULL_HANDLE; }
     if (renderPassLoadFast_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, renderPassLoadFast_, nullptr); renderPassLoadFast_ = VK_NULL_HANDLE; }

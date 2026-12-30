@@ -657,7 +657,9 @@ private:
     };
 
     bool createRenderTargets();
-    bool ensureTargets(uint32_t w, uint32_t h);   // (re)create color+depth+framebuffer at this size
+    bool ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH);   // FITTARGETS=1
+    // fitW x fitH: the attachments' size when it is not the image's (FITTARGETS=1).
+    bool ensureTargets(uint32_t w, uint32_t h, uint32_t fitW = 0, uint32_t fitH = 0);   // (re)create color+depth+framebuffer at this size
     // Pick samples_ once, at init: defaultMsaa_ (4x unless the app lowered it)
     // if the device supports it for all three attachment formats, else a lower
     // level. DXR_MODELVIEWER_MSAA=<1|2|4|8> overrides.
@@ -759,6 +761,13 @@ private:
     uint32_t queueFamily_ = 0;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    // The attachments' own size: width_ x height_, or with FITTARGETS=1
+    // (debug.dxr.mv.fittargets 1, debug only) that of one view at render scale 1, so
+    // that the render area is the whole of them.
+    uint32_t targetW_ = 0;
+    uint32_t targetH_ = 0;
+    bool     fitTargets_ = false;
+    bool     targetsFitted_ = false;
     uint32_t vpWidth_ = 0;    // current eye's viewport within the target
     uint32_t vpHeight_ = 0;
     float renderScale_ = 1.0f;        // setRenderScale()
@@ -848,6 +857,18 @@ private:
     VkRenderPass renderPassP1Bound_ = VK_NULL_HANDLE;
     VkExtent2D   pass2Granularity_ = {1, 1};
     bool  fastStore_ = true;
+    // DXR_MODELVIEWER_NOLINEAR=1 / debug.dxr.mv.nolinear 1, debug only: a frame without
+    // glass takes renderPassFast_ minus the scene-linear attachment and its resolve. That
+    // pass is NOT compatible with renderPass_, so it has its own framebuffer and twins of
+    // the pipelines (pbrVariants_ with kPbrNoLinear for the pbr ones), made only with the
+    // knob on.
+    bool  noLinear_ = false;
+    int   noLinearLogged_ = -1;    // the path last logged
+    VkRenderPass  renderPassNoLinear_ = VK_NULL_HANDLE;
+    VkFramebuffer framebufferNoLinear_ = VK_NULL_HANDLE;
+    VkPipeline    skyboxNoLinPipeline_ = VK_NULL_HANDLE;
+    VkPipeline    prepassNoLinPipe_[2][2] = {};
+    VkPipeline    prepassClipNoLinPipe_[2][2] = {};
     // Material slots without a texture are bound to white (the multiplicative
     // identity), so pbr.frag skips their taps (MatExt.uvRot[].y = bound flag).
     // DXR_MODELVIEWER_EXTTEX=1 / debug.dxr.mv.exttex 1 forces every tap (A/B
@@ -1097,6 +1118,7 @@ private:
     // to ask for the opaque build.
     static constexpr uint32_t kPbrOpaqueBuild = 1u << 24;   // clear of the key fields above
     static constexpr uint32_t kPbrFlatEnv     = 1u << 25;   // SKIP=ibl: pbr.frag's kFlatEnv
+    static constexpr uint32_t kPbrNoLinear    = 1u << 26;   // for renderPassNoLinear_
     std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
     // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
     std::vector<uint32_t> materialFeatures_;
@@ -1342,7 +1364,7 @@ private:
     std::vector<uint32_t> structureKey_;
     std::string describePassOps(VkRenderPass rp) const;
     void logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swapchainFormat, bool backdrop,
-                           bool twoPass, bool overlay, VkRenderPass pass1);
+                           bool twoPass, bool overlay, const VkRenderPassBeginInfo& pass1);
 
     // DXR_MODELVIEWER_SKIP / debug.dxr.mv.skip = comma list, debug only: leave one thing
     // out of the main pass so that its cost shows as a difference.
