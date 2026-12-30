@@ -1096,6 +1096,7 @@ private:
     // pbrVariant()'s features argument may carry this bit (above MV_FEAT_ALL)
     // to ask for the opaque build.
     static constexpr uint32_t kPbrOpaqueBuild = 1u << 24;   // clear of the key fields above
+    static constexpr uint32_t kPbrFlatEnv     = 1u << 25;   // SKIP=ibl: pbr.frag's kFlatEnv
     std::unordered_map<uint32_t, VkPipeline> pbrVariants_;
     // Per material index (the ext-SSBO row): the MV_FEAT_* bits it can reach.
     std::vector<uint32_t> materialFeatures_;
@@ -1295,6 +1296,69 @@ private:
     int    gpuAbSlot_[kFramesInFlight] = {};
     double gpuAbSum_[4] = {0, 0, 0, 0};
     uint32_t gpuAbN_[4] = {0, 0, 0, 0};
+    // = 3: one timestamp at every boundary between render passes / copies, and the
+    // mean time of each interval every 120 frames.
+    //
+    // A tile-based GPU defers the fragment work of a render pass to the end of the
+    // pass and runs it tile by tile, all draws of a tile together. A timestamp INSIDE
+    // a pass therefore does not separate the draws before it from those after it. So
+    // the stamps are written only outside render passes, and an interval is named
+    // after the pass or copy it covers, never after a draw. What the "main" pass costs
+    // draw by draw has to be found by difference, with SKIP below.
+    //
+    // A "frame" is one submitted command buffer: all views between beginFrame() and
+    // endFrame(), or a single view (always "view0") where the caller does not bracket.
+    // Every stamp is BOTTOM_OF_PIPE except the first, which is TOP_OF_PIPE as in mode
+    // 1, so the totals compare. The first interval ("wait") ends after view 0's opening
+    // barrier: it is time spent on EARLIER submissions of the same queue, not on this
+    // renderer. Extra stamps can cost a little themselves: compare the total with mode 1.
+    enum GpuStage : uint8_t {
+        kStageWait,      // earlier work on the queue (view 0 only)
+        kStageShadow,    // shadow maps, all layers redrawn this frame
+        kStageMain,      // render pass 1 (the only one without a transmissive material)
+        kStageCopy,      // scene-linear copy + its mip chain
+        kStagePass2,     // render pass 2: transmissive, blend, overlay
+        kStageReadback,  // facing probe copy / content-mask coverage pass
+        kStageOut,       // copy (render scale < 1: upscale) into the swapchain image
+        kStageCount
+    };
+    static constexpr uint32_t kMaxStamps = 1 + kMaxViewsPerSlot * kStageCount;
+    bool        gpuStages_ = false;                  // the knob is 3 (never on a share-source renderer)
+    VkQueryPool stagePool_ = VK_NULL_HANDLE;         // kMaxStamps per frame slot
+    uint64_t    stageMask_ = ~0ull;                  // the queue's valid timestamp bits
+    bool        stageOpen_ = false;                  // the open slot is being stamped
+    uint32_t    stageN_[kFramesInFlight] = {};       // stamps written in the slot
+    uint8_t     stageId_[kFramesInFlight][kMaxStamps] = {};   // view * kStageCount + stage
+    double      stageSumMs_[kMaxViewsPerSlot * kStageCount] = {};
+    uint32_t    stageHits_[kMaxViewsPerSlot * kStageCount] = {};
+    uint32_t    stageFrames_ = 0;
+    void createStagePool();
+    void openStages(uint32_t slot);                  // read the slot's last frame, start the next
+    void stampStage(VkCommandBuffer cmd, GpuStage stage);   // no-op unless stageOpen_
+    // The frame structure, logged with the first stamped frame (the render size is
+    // not known at init) and again when it changes.
+    struct PassOps { VkRenderPass rp; uint32_t n; VkAttachmentDescription a[5]; };
+    std::vector<PassOps> passOps_;                   // filled only with gpuStages_
+    std::vector<uint32_t> structureKey_;
+    std::string describePassOps(VkRenderPass rp) const;
+    void logFrameStructure(uint32_t outW, uint32_t outH, VkFormat swapchainFormat, bool backdrop,
+                           bool twoPass, bool overlay, VkRenderPass pass1);
+
+    // DXR_MODELVIEWER_SKIP / debug.dxr.mv.skip = comma list, debug only: leave one thing
+    // out of the main pass so that its cost shows as a difference.
+    //   backdrop  no sky / wall draw (the clear colour shows)
+    //   model     no primitive at all, as with setModelHidden(): also no shadow map, scene
+    //             copy or pass 2. What is left is the fixed cost of a view.
+    //   ibl       pbr.frag takes constants instead of the environment and BRDF lookups
+    // Never applies to thumbnails (a share-source renderer, or a full-scale capture):
+    // those pictures are kept.
+    enum : uint32_t { kSkipBackdrop = 1u, kSkipModel = 2u, kSkipIbl = 4u };
+    uint32_t skip_ = 0;
+    void readSkipKnob();
+    bool skipping(uint32_t what) const {
+        return (skip_ & what) != 0 && !captureFull_ && shareSource_ == nullptr;
+    }
+    bool drawsNoModel() const { return modelHidden_ || skipping(kSkipModel); }
     bool  shadowFailed_ = false;
     float shadowFar_ = 10.0f;                      // metres, set per model
     std::vector<char> matNoShadow_;                // per material: transmissive, casts none
