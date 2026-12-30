@@ -5,13 +5,21 @@
  * @brief  The render lines of the Info panel (More > Info): what a person needs to see
  *         why "Render quality" is where it is, without a log.
  *
- *     Render: Auto 75% · 58 fps (17.2 ms of 16.7)
- *     Last change: Missed 42 s ago
+ *     Quality: Auto 100%
+ *     52 fps · 19.2 of 16.7 ms
+ *     Last: RaiseTrial 13 s
  *
- * Frames per second and the frame time are the mean of the last 60 frame intervals; "of"
- * is the display's period. The second line is there only in Auto and names the
- * controller's reason (dxr::AutoRenderScale::reasonName()). The text is made anew twice a
- * second (and at once when the choice changes); in between lines() returns the same one.
+ * The second line is the mean of the last 60 frame intervals, "of" the display's period.
+ * The third is there only in Auto: the controller's reason for the last change, and how
+ * long ago that was. The text is made anew twice a second (and at once when the choice
+ * changes); in between lines() returns the same one.
+ *
+ * HOW LONG A LINE MAY BE: 24 characters, and no wider than the test allows. The panel cuts
+ * a longer one with an ellipsis, well before the window is full. The UI kit sizes the panel
+ * to its widest line in the small font (14 dp), but its FitText() measures each line in
+ * ImGui's current font, the touch UI font (20 dp). So a line is cut once it is longer than
+ * 0.7 of the widest line in the panel, and the widest line is always cut. What these lines
+ * can count on is the panel's "Lighting:" line at its shortest.
  *
  * Call frame() once per frame while the panel is on and off() while it is not: nothing is
  * measured then. One thread, the one that renders. The clock is the caller's, the same one
@@ -31,6 +39,17 @@ namespace modelviewer {
 
 class RenderInfo {
 public:
+    static constexpr int kMaxChars = 24;
+
+    //! The controller's name for the reason, but shorter for the two that would not fit.
+    //! (The controller gives neither in the mode the viewer runs it in.)
+    static const char* shortReason(dxr::AutoRenderScale::Reason r) {
+        using Reason = dxr::AutoRenderScale::Reason;
+        if (r == Reason::NotPixelBound) return "NotPixels";
+        if (r == Reason::ExtraStepOff) return "ExtraOff";
+        return dxr::AutoRenderScale::reasonName(r);
+    }
+
     void off() {
         count_ = 0;
         nextS_ = -1.0;
@@ -60,21 +79,28 @@ public:
         choice_ = q.choice();
         lines_.clear();
 
-        char timing[64] = "measuring";
-        const double ms = intervalMs();
-        if (ms > 0.0 && periodMs_ > 0.0)
-            std::snprintf(timing, sizeof(timing), "%.0f fps (%.1f ms of %.1f)", 1000.0 / ms, ms, periodMs_);
-        else if (ms > 0.0)
-            std::snprintf(timing, sizeof(timing), "%.0f fps (%.1f ms)", 1000.0 / ms, ms);
-        char b[160];
-        std::snprintf(b, sizeof(b), "Render: %s %d%% \xC2\xB7 %s", byKnob ? "Fixed" : q.label(),
-                      (int)std::lround(scale * 100.0f), timing);
+        char b[96];
+        // At most kMaxChars each: see the top of this file before making one longer.
+        const int percent = (int)std::lround(scale * 100.0f);
+        if (byKnob) std::snprintf(b, sizeof(b), "Quality: Fixed %d%%", percent);
+        else if (choice_ == RenderQuality::Full) std::snprintf(b, sizeof(b), "Quality: Full");
+        else if (choice_ == RenderQuality::Performance) std::snprintf(b, sizeof(b), "Quality: Perf. %d%%", percent);
+        else std::snprintf(b, sizeof(b), "Quality: %s %d%%", q.label(), percent);
         lines_.push_back(b);
 
-        if (!byKnob && q.choice() == RenderQuality::Auto) {
+        const double ms = intervalMs();
+        if (ms > 0.0 && periodMs_ > 0.0)
+            std::snprintf(b, sizeof(b), "%.0f fps \xC2\xB7 %.*f of %.1f ms", 1000.0 / ms, ms < 99.95 ? 1 : 0, ms, periodMs_);
+        else if (ms > 0.0)
+            std::snprintf(b, sizeof(b), "%.0f fps \xC2\xB7 %.1f ms", 1000.0 / ms, ms);
+        else std::snprintf(b, sizeof(b), "Measuring");
+        lines_.push_back(b);
+
+        if (!byKnob && choice_ == RenderQuality::Auto) {
             const long s = std::max(0L, (long)(nowS - q.changedS()));
-            std::snprintf(b, sizeof(b), s < 120 ? "Last change: %s %ld s ago" : "Last change: %s %ld min ago",
-                          dxr::AutoRenderScale::reasonName(q.changeReason()), s < 120 ? s : s / 60);
+            const char* unit = s < 120 ? "s" : s < 6000 ? "min" : "h";
+            std::snprintf(b, sizeof(b), "Last: %s %ld %s", shortReason(q.changeReason()),
+                          s < 120 ? s : s < 6000 ? s / 60 : s / 3600, unit);
             lines_.push_back(b);
         }
         return lines_;
