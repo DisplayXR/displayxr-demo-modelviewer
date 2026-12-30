@@ -428,6 +428,8 @@ behaviour, set a value only to compare):
 | Desktop env | Android property | Effect |
 |---|---|---|
 | `DXR_MODELVIEWER_TILESTORE=0` | `debug.dxr.mv.tilestore 0` | Store every attachment every frame (the behaviour before #172). |
+| `DXR_MODELVIEWER_NOLINEAR=0` | `debug.dxr.mv.nolinear 0` | Keep the scene-linear attachment in frames without glass. |
+| `DXR_MODELVIEWER_FITTARGETS=0` | `debug.dxr.mv.fittargets 0` | Render targets the size of the whole swapchain image instead of one view. |
 | `DXR_MODELVIEWER_EXTTEX=1` | `debug.dxr.mv.exttex 1` | Sample every `KHR_materials_*` texture slot, including the 1x1 white defaults the shader otherwise skips. |
 | `DXR_MODELVIEWER_RENDER_SCALE=<0.25..1>` | `debug.dxr.mv.scale <n>` | Draw the 3D views at this fraction of their width and height, scaled up; default 1. Wins over **Render quality** (below). |
 | `DXR_MODELVIEWER_MSAA=<n>` | `debug.dxr.mv.msaa <n>` | Sample count (above). | Note the panel's own limit: the display processor

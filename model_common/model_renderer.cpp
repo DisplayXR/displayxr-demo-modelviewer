@@ -386,14 +386,14 @@ bool ModelRenderer::init(VkInstance instance,
         skyLook_ = resolveSkyLook();
         gpuStages_ = shareSource_ == nullptr && mvKnob("DXR_MODELVIEWER_GPUTIME", "debug.dxr.mv.gputime") == "3";
         readSkipKnob();
-        if (shareSource_ == nullptr) {   // the thumbnail renderer keeps its usual targets
-            noLinear_ = mvKnob("DXR_MODELVIEWER_NOLINEAR", "debug.dxr.mv.nolinear") == "1";
-            fitTargets_ = mvKnob("DXR_MODELVIEWER_FITTARGETS", "debug.dxr.mv.fittargets") == "1";
-        }
-        if (noLinear_)
-            MV_LOG("ModelRenderer: NOLINEAR active: no scene-linear attachment in frames without glass\n");
-        if (fitTargets_)
-            MV_LOG("ModelRenderer: FITTARGETS active: render targets the size of one view, not of the whole image\n");
+        noLinear_ = mvKnob("DXR_MODELVIEWER_NOLINEAR", "debug.dxr.mv.nolinear") != "0";
+        // The Library's renderer takes the path the viewer's own takes, so that it finds
+        // its pipelines in the shared cache.
+        if (shareSource_ != nullptr && (!shareSource_->noLinear_ || shareSource_->overlayDraw_)) noLinear_ = false;
+        fitTargets_ = mvKnob("DXR_MODELVIEWER_FITTARGETS", "debug.dxr.mv.fittargets") != "0";
+        MV_LOG("ModelRenderer: pass without the scene-linear attachment when nothing transmits %s\n",
+               noLinear_ ? "on" : "OFF");
+        MV_LOG("ModelRenderer: render targets sized to %s\n", fitTargets_ ? "one view" : "the whole image (fittargets=0)");
         if (!fastStore_ || extTexAll_)
             MV_LOG("ModelRenderer: A/B override — tile stores %s, material taps %s\n",
                    fastStore_ ? "minimal" : "ALL (tilestore=0)",
@@ -775,14 +775,15 @@ bool ModelRenderer::createRenderTargets() {
         if (pass2Granularity_.height == 0) pass2Granularity_.height = 1;
     }
 
-    return ensureTargets(width_, height_);
+    // A placeholder with FITTARGETS: only the first view says how large a view is.
+    return fitTargets_ ? ensureTargets(width_, height_, 1, 1) : ensureTargets(width_, height_);
 }
 
 // (Re)create the internal colour+depth targets and framebuffer at w×h, reusing
 // renderPass_. Called at init and whenever the per-eye viewport size changes
 // (window resize) — a fixed-size framebuffer would make the render pass invalid
 // once the window grew, leaving the swapchain unwritten (window goes transparent).
-void ModelRenderer::releaseTargets() {
+void ModelRenderer::releaseTargets(bool keepSceneCopy) {
     if (device_ == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(device_);
     if (framebuffer_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, framebuffer_, nullptr); framebuffer_ = VK_NULL_HANDLE; }
@@ -792,30 +793,59 @@ void ModelRenderer::releaseTargets() {
     if (depthImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, depthImage_);
     if (colorMsaa_.image != VK_NULL_HANDLE) modelDestroyImage(device_, colorMsaa_);
     if (sceneLinearMsaa_.image != VK_NULL_HANDLE) modelDestroyImage(device_, sceneLinearMsaa_);
+    targetW_ = targetH_ = 0;
+    if (keepSceneCopy) return;
     if (transmissionImage_.image != VK_NULL_HANDLE) modelDestroyImage(device_, transmissionImage_);
     // Set 2 still names the transmission view; nothing binds it until ensureTargets
     // makes the image again and rewrites the set (createTransmissionTarget).
-    targetW_ = targetH_ = 0;
     width_ = height_ = 0;  // the next render at any size makes them again
 }
 
-// FITTARGETS=1: targets for a view of outW x outH (render scale 1) in an image of
-// imageW x imageH. Made again when the image size changes or a view does not fit.
-bool ModelRenderer::ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH) {
-    if (imageW == width_ && imageH == height_ && targetsFitted_ && outW <= targetW_ && outH <= targetH_) return true;
-    // Not rounded up: at render scale 1 the view, and so the render area, is the whole of
-    // the targets, which is the point; an area a few pixels larger than the view also
-    // changed the last bits of a few pixels on one GPU.
+// The targets for a view of outW x outH (render scale 1) in an image of imageW x imageH.
+// The views of a frame share them, so they hold the largest one. Made again when a view
+// does not fit (a larger window, 3D to 2D, a turned device) or the image size changes, and
+// when they have been too large for a while (2D to 3D, a smaller window). firstView: the
+// view at (0, 0), which begins a frame on every leg.
+bool ModelRenderer::ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32_t outW, uint32_t outH,
+                                        bool firstView) {
+    const bool sameImage = imageW == width_ && imageH == height_ && targetsFitted_;
+    if (firstView && !captureFull_) {   // a capture is not a frame
+        ++fitFrames_;
+        const bool loose = frameViewW_ != 0 && (frameViewW_ < targetW_ || frameViewH_ < targetH_);
+        const bool steady = frameViewW_ == lastViewW_ && frameViewH_ == lastViewH_;
+        looseFrames_ = loose && steady ? looseFrames_ + 1 : 0;
+        lastViewW_ = frameViewW_; lastViewH_ = frameViewH_;
+        frameViewW_ = frameViewH_ = 0;
+    }
+    if (!captureFull_) {
+        frameViewW_ = std::max(frameViewW_, outW);
+        frameViewH_ = std::max(frameViewH_, outH);
+    }
+    const bool fits = outW <= targetW_ && outH <= targetH_;
     uint32_t w = outW, h = outH;
+    if (sameImage && fits) {
+        if (!firstView || captureFull_ || looseFrames_ < kLooseFrames) return true;
+        w = std::max(outW, lastViewW_); h = std::max(outH, lastViewH_);
+    } else if (sameImage) {
+        // Another view of this frame, or a capture between frames: keep room for the rest.
+        if (!firstView || captureFull_) { w = std::max(w, targetW_); h = std::max(h, targetH_); }
+        // A window being dragged larger: leave room, instead of new targets every frame.
+        // They get the exact size once the view size has settled.
+        else if (fitFrames_ - fitGrownAt_ < kLooseFrames) {
+            w = std::max(w, std::min(w + w / 4, imageW));
+            h = std::max(h, std::min(h + h / 4, imageH));
+        }
+        if (!captureFull_) fitGrownAt_ = fitFrames_;
+    }
+    looseFrames_ = 0;
     if (slotOpen_ && slotRecorded_) {
-        // Earlier views of this frame are recorded against the old targets: finish
-        // them first, and keep their size so that the next frame needs no new ones.
-        if (targetsFitted_) { w = std::max(w, targetW_); h = std::max(h, targetH_); }
+        // Earlier views of this frame are recorded against the old targets: finish them
+        // first. (Earlier frames: releaseTargets() waits for the device.)
         submitSlot(true);
         if (!openSlot()) return false;
     }
     if (!ensureTargets(imageW, imageH, w, h)) return false;
-    MV_LOG("ModelRenderer: FITTARGETS: targets %ux%u for views of %ux%u in a %ux%u image\n",
+    MV_LOG("ModelRenderer: render targets %ux%u for views of %ux%u in a %ux%u image\n",
            w, h, outW, outH, imageW, imageH);
     return true;
 }
@@ -823,10 +853,12 @@ bool ModelRenderer::ensureFittedTargets(uint32_t imageW, uint32_t imageH, uint32
 bool ModelRenderer::ensureTargets(uint32_t w, uint32_t h, uint32_t fitW, uint32_t fitH) {
     if (w == 0) w = 1;
     if (h == 0) h = 1;
-    releaseTargets();
+    // The scene copy follows the image, not the view: its mip count sets the blur of
+    // rough glass. So it stays when only the fitted size changes.
+    const bool keepSceneCopy = w == width_ && h == height_ && transmissionImage_.image != VK_NULL_HANDLE;
+    releaseTargets(keepSceneCopy);
     width_ = w; height_ = h;
-    // Not part of what is fitted: its mip count sets the blur of rough glass.
-    if (!createTransmissionTarget(w, h)) return false;
+    if (!keepSceneCopy && !createTransmissionTarget(w, h)) return false;
     targetsFitted_ = fitW != 0 && fitH != 0;
     if (targetsFitted_) { w = fitW; h = fitH; }
     targetW_ = w; targetH_ = h;
@@ -5677,10 +5709,10 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
                               const float projUnclipped[16]) {
     if (!initialized_ || !modelLoaded_) return;
 
-    // Size the internal targets to the SWAPCHAIN (stable), not the per-eye
-    // viewport — the viewport is set via renderArea/scissor each frame and is
-    // always ≤ the framebuffer. Recreate only if the swapchain itself changes
-    // size, so a window resize doesn't churn (destroy/recreate) the targets.
+    // Size the internal targets to one view (ensureFittedTargets), so that at render
+    // scale 1 the render area is the whole framebuffer: with targets the size of the
+    // swapchain, which is sized for the largest layout, a tiled GPU pays for far more
+    // than the view. FITTARGETS=0: the swapchain's size, remade only when that changes.
     //
     // The render scale: from here to the final copy, "viewport" is the size this view
     // is DRAWN at, in the same corner of the same targets.
@@ -5690,7 +5722,8 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
     vpWidth_ = viewportWidth;
     vpHeight_ = viewportHeight;
     if (fitTargets_) {
-        if (!ensureFittedTargets(imageWidth, imageHeight, std::max(outWidth, 1u), std::max(outHeight, 1u))) return;
+        if (!ensureFittedTargets(imageWidth, imageHeight, std::max(outWidth, 1u), std::max(outHeight, 1u),
+                                 viewportX == 0 && viewportY == 0)) return;
     } else if (imageWidth != width_ || imageHeight != height_) {
         if (!ensureTargets(imageWidth, imageHeight)) return;
     }
@@ -5842,17 +5875,18 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             tbStatFrames_ = 0; tbStatDraw_ = tbStatCopy_ = 0.0; tbStatFull_ = 0;
         }
     }
-    // NOLINEAR=1: only transmission reads the scene-linear attachment, so a frame without
-    // it takes a pass without that attachment. Not with the overlay, whose pipelines are
-    // built against renderPass_, nor with TILESTORE=0, which asks for renderPass_ itself.
-    const bool noLin = noLinear_ && !twoPass && !overlayInPass && fastStore_;
-    if (noLinear_ && !captureFull_ && (int)noLin != noLinearLogged_) {
+    // Only transmission reads the scene-linear attachment, so a frame without it takes a
+    // pass without that attachment (NOLINEAR=0: never). Not while an overlay is set, whose
+    // pipelines are built against renderPass_ (a capture, which leaves the overlay out,
+    // then keeps to the same pipelines), nor with TILESTORE=0, which asks for renderPass_.
+    const bool noLin = noLinear_ && !twoPass && !overlayDraw_ && fastStore_;
+    if (!captureFull_ && (int)noLin != noLinearLogged_) {
         noLinearLogged_ = noLin;
-        MV_LOG("ModelRenderer: NOLINEAR: %s\n",
-               noLin ? "this frame's pass has no scene-linear attachment"
-               : twoPass ? "the usual passes with the scene-linear attachment (the model has glass)"
-               : overlayInPass ? "the usual pass with the scene-linear attachment (overlay drawn)"
-                               : "the usual pass with the scene-linear attachment (tilestore=0)");
+        MV_LOG("ModelRenderer: main pass %s\n",
+               noLin ? "without the scene-linear attachment"
+               : twoPass ? "with the scene-linear attachment (the model transmits)"
+               : overlayDraw_ ? "with the scene-linear attachment (an overlay is set)"
+                              : "with the scene-linear attachment (nolinear=0 or tilestore=0)");
     }
     VkRenderPassBeginInfo rpbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpbi.renderPass = noLin ? renderPassNoLinear_
@@ -5982,7 +6016,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             : depthMode == 2 ? eqPipe_[ci][mi]
                            : (mirror ? (cull ? pipelineMirrorCull_ : pipelineMirror_)
                                      : (cull ? pipelineCull_ : pipeline_));
-        // NOLINEAR: every pipeline has a twin for renderPassNoLinear_; none of the usual
+        // noLin: every pipeline has a twin for renderPassNoLinear_; none of the usual
         // ones may be bound there, so a missing twin falls back to the whole-shader twin.
         VkPipeline noLinearPipe = VK_NULL_HANDLE;
         auto pickNoLinear = [&](int kind, uint32_t f) {
@@ -6019,7 +6053,7 @@ void ModelRenderer::renderEye(VkImage swapchainImage,
             if (v != VK_NULL_HANDLE) want = v;
         }
         if (noLin) want = noLinearPipe;
-        if (want == VK_NULL_HANDLE) return;   // NOLINEAR only: a twin failed (logged once)
+        if (want == VK_NULL_HANDLE) return;   // noLin only: a twin failed (logged once)
         if (want != boundPipe) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
             boundPipe = want;
