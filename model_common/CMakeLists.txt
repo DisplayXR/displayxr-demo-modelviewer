@@ -417,7 +417,8 @@ if(MODELVIEWER_BUILD_TESTS)
     add_test(NAME model_alpha_tests COMMAND model_alpha_tests)
 
     # The Render quality setting: the choices, what viewer.txt remembers and when Auto
-    # may measure. The controller's own rules are tested in displayxr-common.
+    # may measure, and its lines in the Info panel (render_info.h). The controller's own
+    # rules are tested in displayxr-common.
     add_executable(render_quality_tests
         tests/render_quality_tests.cpp
     )

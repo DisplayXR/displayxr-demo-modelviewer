@@ -63,7 +63,8 @@
 #include "model_orbit.h"     // modelviewer::ScreenPlane: a third of the depth in front (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
-#include "render_quality.h"   // Auto / Full / Balanced / Performance (model_common/)
+#include "render_quality.h"   // Full (the default) / Auto / Balanced / Performance (model_common/)
+#include "render_info.h"      // the render lines of the Info panel (model_common/)
 #include "model_safe_area.h"  // the rect the model is framed in: the whole window (common/)
 
 #define LOG_TAG "model_viewer_vk_android"
@@ -218,6 +219,7 @@ modelviewer::RenderQualitySetting g_quality;
 bool g_auto_rotate = true;         // the dock's Auto-rotate: the turntable advances; set per model
                                    // at load (common/model_auto_rotate.h), the dock toggles it after
 bool g_info_panel = false;         // More > Info
+modelviewer::RenderInfo g_render_info;  // its frame rate and render scale lines. android_main only.
 std::string g_model_title;         // the loaded model's file name (load_model_path)
 std::atomic<bool> g_open_picker_request{false};  // native → Kotlin (polled)
 // Bring-up is over and the Library has been shown or skipped: from here "the Library is
@@ -1861,6 +1863,9 @@ build_viewer_state(float hud_w, float hud_h)
 		v.info_lines.push_back(line);
 		std::snprintf(line, sizeof(line), "Window: %.0fx%.0f px", hud_w, hud_h);
 		v.info_lines.push_back(line);
+		for (const std::string &l :
+		     g_render_info.lines(steady_s(), g_quality, g_model.renderScale(), g_model.renderScaleForced()))
+			v.info_lines.push_back(l);
 	}
 	// Insets: the system bars and the cutout (fractions from MainActivity) in HUD px.
 	v.insets[0] = g_inset_frac[0].load(std::memory_order_relaxed) * hud_w;
@@ -2392,10 +2397,12 @@ render_frame()
 	// Auto render quality: measure this frame, unless something other than drawing the
 	// model decides the frame rate (render_quality.h). A new scale starts with the next
 	// frame, in every view.
-	if (!rendered || !model_drawn || g_loads.Busy() || library || g_thumbs.Pending() ||
-	    g_mode_switch.active()) {
+	if (g_quality.choice() != modelviewer::RenderQuality::Auto || g_model.renderScaleForced()) {
+		// A fixed scale (Full, the default): nothing to measure.
+	} else if (!rendered || !model_drawn || g_loads.Busy() || library || g_thumbs.Pending() ||
+	           g_mode_switch.active()) {
 		g_quality.hold(steady_s());
-	} else if (!g_model.renderScaleForced()) {
+	} else {
 		std::string line;
 		if (g_quality.frame(steady_s(), (double)frame_state.predictedDisplayPeriod / 1.0e6,
 		                    (int64_t)std::time(nullptr), line)) {
@@ -2403,6 +2410,9 @@ render_frame()
 			if (!line.empty()) LOGI("%s", line.c_str());
 		}
 	}
+
+	if (g_info_panel) g_render_info.frame(steady_s(), (double)frame_state.predictedDisplayPeriod / 1.0e6);
+	else g_render_info.off();
 
 	g_frame_count++;
 	// Frame PACING, not just the average: a stuttering spin is irregular frame
