@@ -63,6 +63,7 @@
 #include "model_orbit.h"     // modelviewer::ScreenPlane: a third of the depth in front (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
+#include "touch_drag.h"
 #include "render_quality.h"   // Full (the default) / Auto / Balanced / Performance (model_common/)
 #include "render_info.h"      // the render lines of the Info panel (model_common/)
 #include "model_safe_area.h"  // the rect the model is framed in: the whole window (common/)
@@ -2642,14 +2643,16 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
     jfloat x0, jfloat y0, jfloat x1, jfloat y1)
 {
 	static float pinch_last = 0.0f;
-	static float drag_x = 0.0f, drag_y = 0.0f;
 	static bool drag_valid = false;  // a clean single-finger gesture is in progress
-	static float drag_travel_px = 0.0f;  // since ACTION_DOWN, for the orbit touch slop
 	// AMOTION_EVENT_ACTION_* values match MotionEvent.ACTION_* (0=DOWN,1=UP,2=MOVE,…).
 	constexpr int kDown = 0, kUp = 1, kMove = 2;
 	// Below this much finger travel a touch is a tap (or half a double tap), not
-	// an orbit grab: it must not cancel the double-tap reset glide.
+	// an orbit grab: it must not cancel the double-tap reset glide, and a
+	// finger that only rests on the glass must not turn the model.
 	constexpr float kOrbitSlopPx = 12.0f;
+	// Once dragging, the wander of a paused finger that is still "resting".
+	constexpr float kOrbitHoldPx = 4.0f;
+	static modelviewer::TouchDrag drag(kOrbitSlopPx, kOrbitHoldPx);
 	// The touch thread and android_main both drive the orbit (docs/orbit-motion.md).
 	std::lock_guard<std::mutex> orbit_lock(g_orbit_mutex);
 	g_last_touch_s.store(orbit_now_s(), std::memory_order_relaxed);  // idle-reset clock
@@ -2718,10 +2721,8 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 	// vertical = about screen-right) ──
 	constexpr float kYawPerPx = 0.01f, kPitchPerPx = 0.01f;
 	if (action == kDown) {
-		drag_x = x0;
-		drag_y = y0;
+		drag.press(x0, y0);
 		drag_valid = true;
-		drag_travel_px = 0.0f;
 		// A finger on the glass catches a coasting spin (a tap stops it dead).
 		// A reset glide is only interrupted once the finger actually drags
 		// (below): the second tap of the double tap lands here too.
@@ -2742,28 +2743,25 @@ Java_com_displayxr_model_1viewer_1vk_1android_MainActivity_nativeOnTouch(
 		 * without applying a delta, so recovery costs one sample rather than
 		 * snapping the model by the whole gap since the drag was lost.
 		 */
-		drag_x = x0;
-		drag_y = y0;
+		drag.resume(x0, y0);
 		drag_valid = true;
 	} else if (action == kMove && drag_valid) {
-		const float dx = x0 - drag_x, dy = y0 - drag_y;
-		drag_x = x0;
-		drag_y = y0;
-		drag_travel_px += std::sqrt(dx * dx + dy * dy);
+		float dx = 0.0f, dy = 0.0f;
+		const bool turned = drag.move(x0, y0, &dx, &dy);
 		const float d_u = dx * kYawPerPx, d_v = dy * kPitchPerPx;
 		// Fling samples. The touch thread receives events as they arrive (not in
 		// per-frame bursts), so the handling time spaces them correctly — and
 		// this matters here: android_main renders at 10-20 fps (#168).
 		const double t = orbit_now_s();
-		if (!g_orbit.dragging() && drag_travel_px > kOrbitSlopPx) {
+		if (!g_orbit.dragging() && drag.started()) {
 			const bool wasGliding = g_orbit.resetting();
 			g_orbit.beginDrag(modelviewer::OrbitSource::Touch, t, g_tb_u, g_tb_v);
 			if (wasGliding && !g_orbit.resetting()) g_orbit_reset_to_turntable = false;  // user took over
 		}
 		// While a reset glide still owns the trackball (the finger has not
-		// travelled past the slop), the glide's rotation vector is the state:
+		// left the slop), the glide's rotation vector is the state:
 		// leave it alone. Otherwise the swipe turns the model in screen space.
-		if (!g_orbit.resetting()) {
+		if (turned && !g_orbit.resetting()) {
 			tb_rotate(d_u, d_v);
 			g_tb_u += d_u;
 			g_tb_v += d_v;
