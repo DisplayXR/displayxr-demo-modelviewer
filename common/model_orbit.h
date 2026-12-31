@@ -52,6 +52,11 @@
  * oblique angle. The maths is displayxr-common's
  * dxr::RobustScreenPlaneShiftForView (robust_frame.h), the rule shared with
  * the web SDK; the points are ModelRenderer::getDepthPoints().
+ *
+ * The user can change both halves of that rule (depth_settings.h): the share in front,
+ * and whether it holds at every orientation or only seen from the front, in which case the
+ * slide of the front view stays while the model turns. ScreenPlane::glide() eases to a
+ * changed setting instead of jumping.
  */
 #pragma once
 
@@ -134,8 +139,27 @@ public:
         points_ = points;
         for (int i = 0; i < 3; ++i) pivot_[i] = pivot[i];
         front_ = front;
+        if (user_ && front >= 0.f) front_ = userFront_;
         fixedShift_ = fixedShift;
         measured_ = false;
+    }
+    //! The user's choice (depth_settings.h): the share in front, and whether it holds at
+    //! every orientation (`follow`) or only seen from the front. Once a frame, before
+    //! shiftFor(); eases over about a quarter of a second. The first call, and the next
+    //! set(), take it at once. A leg whose share is forced by DXR_MODELVIEWER_SHIFT_ANGLE
+    //! does not call this.
+    void glide(float front, bool follow, float dt) {
+        const float turn = follow ? 1.f : 0.f;
+        if (!user_) {
+            user_ = true;
+            turn_ = turn;
+            if (front_ >= 0.f) front_ = front;
+            measured_ = false;
+        }
+        userFront_ = front;
+        const float k = 1.f - std::exp(-(dt > 0.f ? dt : 0.f) / 0.07f);
+        if (front_ >= 0.f) ease(front_, front, k);
+        ease(turn_, turn, k);
     }
     //! The slide fixed at load, at every orientation.
     void setFixed(float fixedShift) {
@@ -154,7 +178,9 @@ public:
     float shiftForAxis(const float axis[3]) {
         if (!followsTurn()) return fixedShift_;
         if (!measured_ || axis[0] != axis_[0] || axis[1] != axis_[1] || axis[2] != axis_[2]) {
-            shift_ = dxr::RobustScreenPlaneShiftForView(points_.data(), points_.size() / 3, pivot_, axis, front_);
+            static const float kFrontView[3] = {0.f, 0.f, 1.f};
+            shift_ = turn_ > 0.f ? measure(axis) : 0.f;
+            if (turn_ < 1.f) shift_ = turn_ * shift_ + (1.f - turn_) * measure(kFrontView);
             for (int i = 0; i < 3; ++i) axis_[i] = axis[i];
             measured_ = true;
         }
@@ -162,6 +188,16 @@ public:
     }
 
 private:
+    float measure(const float axis[3]) const {
+        return dxr::RobustScreenPlaneShiftForView(points_.data(), points_.size() / 3, pivot_, axis, front_);
+    }
+    void ease(float& v, float to, float k) {
+        if (v == to) return;
+        v += (to - v) * k;
+        if (std::fabs(to - v) < 1e-3f) v = to;
+        measured_ = false;
+    }
+
     std::vector<float> points_;
     float pivot_[3] = {0.f, 0.f, 0.f};
     float front_ = -1.f;
@@ -169,6 +205,9 @@ private:
     float axis_[3] = {0.f, 0.f, 0.f};
     float shift_ = 0.f;
     bool measured_ = false;
+    bool user_ = false;        // glide() was called: the user's settings hold
+    float userFront_ = 0.f;
+    float turn_ = 1.f;         // 1: the share holds at every orientation, 0: only seen from the front
 };
 
 } // namespace modelviewer

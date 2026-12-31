@@ -718,6 +718,7 @@ std::vector<dxr::ui::HelpRow> HelpRows(const ViewerState &v)
 	    {ctrl + "+Shift+3", "2D / 3D"},
 	    {ctrl + "+Shift+2 / 1", "2D / 3D, directly"},
 	    {v.mac_keys ? "Cmd+T" : "Ctrl+T", "See-through background"},
+	    {"-  =", "3D depth down / up"},
 	    {"Tab", "Info"},
 	    {"", "Animation"},
 	    {"K", "Play / pause"},
@@ -787,7 +788,7 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	light.tooltip = v.lighting.empty() ? "Lighting" : "Lighting: " + v.lighting;
 	s.dock = {mode, play, clip, rotate, reset, light};
 
-	// More: see-through, the look, info, help.
+	// More: see-through, the 3D settings, the look, info, help.
 	Control see = MakeControl("seethrough", Glyph::SeeThrough, "See-through background", v.mac_keys ? "Cmd+T" : "Ctrl+T",
 	                          6, ControlKind::Toggle);
 	see.on = v.see_through;
@@ -795,6 +796,29 @@ dxr::ui::ChromeFrame ViewerFrame(const ViewerState &v, float width, float height
 	Control lightRow = MakeControl("lighting", Glyph::Lighting,
 	                               v.lighting.empty() ? std::string("Lighting") : "Lighting: " + v.lighting, "L", 7);
 	f.more.push_back(see);
+	if (!v.depth.empty()) {
+		Control depth = MakeControl("depth", Glyph::None, "3D depth", "-  =", 7, ControlKind::Stepper);
+		depth.value = v.depth;
+		depth.canDecrease = v.depth_down;
+		depth.canIncrease = v.depth_up;
+		f.more.push_back(depth);
+	}
+	if (!v.front.empty()) {
+		Control front = MakeControl("front", Glyph::None, "In front of screen", "", 7, ControlKind::Stepper);
+		front.value = v.front;
+		front.canDecrease = v.front_down;
+		front.canIncrease = v.front_up;
+		f.more.push_back(front);
+		Control keep = MakeControl("keepposition", Glyph::None, "Keep position while turning", "", 7, ControlKind::Toggle);
+		keep.on = v.keep_position;
+		f.more.push_back(keep);
+	}
+	if (!v.depth.empty() || !v.front.empty()) {
+		// Dimmed, not hidden, at the defaults: the rows below must not move under a finger.
+		Control defaults = MakeControl("depthdefaults", Glyph::Reset, "Restore 3D defaults", "", 7);
+		defaults.enabled = !v.depth_defaults;
+		f.more.push_back(defaults);
+	}
 	f.more.push_back(lightRow);
 	if (!v.exposure.empty()) {
 		Control exp = MakeControl("exposure", Glyph::None, "Exposure", "[ ]", 7, ControlKind::Stepper);
@@ -848,7 +872,9 @@ struct ChipBaseline {
 	bool is3D = false, autoRotate = false, playing = false, seeThrough = false, hasAnim = false;
 	int clip = -1;
 	bool clipAuto = false;
-	std::string lighting, exposure, tone, quality;
+	std::string lighting, exposure, tone, quality, depth, front;
+	bool keepPosition = true, depthDefaults = true;
+	bool noteOwed = false;  // the new model's note about changed 3D settings
 	double quietUntil = 0.0;
 };
 ChipBaseline g_chipBase;
@@ -878,6 +904,11 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 		b.exposure = v.exposure;
 		b.tone = v.tone;
 		b.quality = v.quality;
+		b.depth = v.depth;
+		b.front = v.front;
+		b.keepPosition = v.keep_position;
+		b.depthDefaults = v.depth_defaults;
+		b.noteOwed = !v.title.empty();
 		b.quietUntil = now + 1.0;
 		return;
 	}
@@ -906,6 +937,13 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	else if (v.exposure != b.exposure && !v.exposure.empty()) chip(Glyph::Lighting, "Exposure" + dot + v.exposure);
 	else if (v.tone != b.tone && !v.tone.empty()) chip(Glyph::Lighting, "Tone" + dot + cap(v.tone));
 	if (v.quality != b.quality && !v.quality.empty()) chip(Glyph::None, "Render quality" + dot + v.quality);
+	// Same rig only: the camera rig has no 3D depth row, and coming back is not a change.
+	if (v.depth_defaults && !b.depthDefaults) chip(Glyph::Reset, "3D defaults");
+	else if (v.depth != b.depth && !v.depth.empty() && !b.depth.empty()) chip(Glyph::None, "3D depth" + dot + v.depth);
+	else if (v.front != b.front && !v.front.empty() && !b.front.empty())
+		chip(Glyph::None, "In front of screen" + dot + v.front);
+	else if (v.keep_position != b.keepPosition)
+		chip(Glyph::None, v.keep_position ? "Keeps its position" : "Fixed position");
 	const std::string clipName = v.clip >= 0 && v.clip < (int)v.clips.size() ? v.clips[v.clip] : std::string();
 	if (v.has_animations && b.hasAnim) {
 		// Auto changes the clip every few seconds: a chip only when Auto itself turns
@@ -918,7 +956,16 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 			     std::string(v.playing ? "Playing" : "Paused") + (v.clips.size() > 1 && !clipName.empty() ? dot + clipName : ""));
 	}
 	if (reset) chip(Glyph::Reset, "View reset");
-	if (!text.empty() && !v.see_through && (!quiet || reset)) hud.chrome.ShowChip(icon, text);
+	// A model opened with changed 3D settings: say so once it is on screen in 3D, or a
+	// shared device looks as if its 3D were weak.
+	if (b.noteOwed && text.empty() && !quiet && v.is3D && !v.mode_busy && v.loading <= 0.0f && !v.see_through) {
+		b.noteOwed = false;
+		if (!v.depth_note.empty()) chip(Glyph::None, v.depth_note);
+	}
+	if (!text.empty() && !v.see_through && (!quiet || reset)) {
+		b.noteOwed = false;
+		hud.chrome.ShowChip(icon, text);
+	}
 	if (!v.mode_busy) b.is3D = v.is3D;
 	b.autoRotate = v.auto_rotate;
 	b.playing = v.playing;
@@ -930,6 +977,10 @@ void UpdateChip(Hud &hud, const ViewerState &v)
 	b.exposure = v.exposure;
 	b.tone = v.tone;
 	b.quality = v.quality;
+	b.depth = v.depth;
+	b.front = v.front;
+	b.keepPosition = v.keep_position;
+	b.depthDefaults = v.depth_defaults;
 }
 
 // The wait animation while a model loads: a ring of dots with a bright head running round
@@ -988,6 +1039,10 @@ void MapPresses(const std::vector<dxr::ui::Press> &in, std::vector<ViewerPress> 
 		else if (id == "seethrough") out.push_back({ViewerAction::SeeThrough});
 		else if (id == "exposure") out.push_back({p.option < 0 ? ViewerAction::ExposureDown : ViewerAction::ExposureUp});
 		else if (id == "quality") out.push_back({p.option < 0 ? ViewerAction::QualityPrev : ViewerAction::QualityNext});
+		else if (id == "depth") out.push_back({p.option < 0 ? ViewerAction::DepthDown : ViewerAction::DepthUp});
+		else if (id == "front") out.push_back({p.option < 0 ? ViewerAction::FrontDown : ViewerAction::FrontUp});
+		else if (id == "keepposition") out.push_back({ViewerAction::KeepPosition});
+		else if (id == "depthdefaults") out.push_back({ViewerAction::DepthDefaults});
 		else if (id == "tone") out.push_back({ViewerAction::Tone});
 		else if (id == "info") out.push_back({ViewerAction::Info});
 		// kHelpId: the kit opens its sheet itself.

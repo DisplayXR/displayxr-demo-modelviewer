@@ -54,7 +54,8 @@ FetchContent_Declare(displayxr_common_rules
     # >= v2.44.0: RobustScreenPlaneShiftForView and samplePoints, the per-orientation
     #   screen plane (displayxr-common#107).
     # >= v2.45.0: dxr::AutoRenderScale (displayxr-common#109).
-    GIT_TAG        v2.45.0
+    # >= v2.46.0: Control::canDecrease / canIncrease, a stepper at its end is dimmed.
+    GIT_TAG        v2.46.0
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)

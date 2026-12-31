@@ -57,6 +57,7 @@
 #include "tile_clamp.h"       // modelviewer::ClampTileToAtlas: a window larger than the display
 #include "model_cursor_depth.h" // depth-aware cursor (XR_DXR_cursor_depth): runtime-drawn, model ray cast
 #include "browser_hud.h"       // the in-app model browser (model_common/browser/), standalone only
+#include "depth_settings_hud.h" // the 3D settings in the More sheet
 #include "desktop_places.h"    // its Samples / Recent / folders
 #include "model_load_queue.h"  // models load in the background
 #include "model_thumbnail.h"   // a user's model gets its 3D thumbnail on first open
@@ -821,6 +822,14 @@ static std::atomic<float> g_screenPlaneShift{0.0f};
 // render thread, hence the mutex.
 static std::mutex g_screenPlaneMutex;
 static modelviewer::ScreenPlane g_screenPlane;
+// The user's 3D settings (common/depth_settings.h): 3D depth goes to viewParams, the share in
+// front to g_screenPlane unless DXR_MODELVIEWER_SHIFT_ANGLE forces it. Loaded before the render
+// thread starts, then only that thread's.
+static modelviewer::DepthSettings g_depthSettings;
+static bool FrontForced() {
+    static const bool forced = std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE") != nullptr;
+    return forced;
+}
 static float ScreenPlaneShiftNow(const XrQuaternionf& q) {
     std::lock_guard<std::mutex> lock(g_screenPlaneMutex);
     return g_screenPlane.shiftFor(q);
@@ -2603,6 +2612,7 @@ static mvbrowser::ViewerState BuildViewerState(const XrSessionManager* xr, const
     snprintf(ev, sizeof(ev), "%+.2f EV", g_modelRenderer.exposureEV());
     v.exposure = ev;
     v.tone = g_modelRenderer.toneCurveName();
+    mvbrowser::fill_depth_state(v, g_depthSettings, !in.cameraMode, !FrontForced());
     v.info = in.hudVisible;
     if (in.hudVisible) {
         char line[256];
@@ -2664,6 +2674,11 @@ static void HandleViewerPress(HWND hwnd, const XrSessionManager* xr, const mvbro
         case mvbrowser::ViewerAction::Info: g_inputState.hudVisible = !g_inputState.hudVisible; break;
         default: break;
         }
+    }
+    if (mvbrowser::handle_depth_press(p, g_depthSettings)) {
+        LOG_INFO("3D settings: depth %s, in front %s, %s", g_depthSettings.depthLabel().c_str(),
+                 g_depthSettings.frontLabel().c_str(), g_depthSettings.followsTurn() ? "keeps position" : "fixed");
+        return;
     }
     switch (p.action) {
     case mvbrowser::ViewerAction::Back:
@@ -3211,6 +3226,8 @@ static void RenderThreadFunc(
         uint32_t windowW, windowH;
         {
             std::lock_guard<std::mutex> lock(g_inputMutex);
+            // The 3D settings: a - / = key or Shift+wheel change is taken over, a menu one applied.
+            g_depthSettings.sync(g_inputState.viewParams, !g_inputState.cameraMode);
             inputSnapshot = g_inputState;
         }
         // Pitch is used as-is (#396 W7): shared input_handler.cpp mutates pitch
@@ -3391,6 +3408,11 @@ static void RenderThreadFunc(
             // See-through draws no HUD, so there the old model stays until the new one is in.
             g_loadingAlpha.store(g_loads.UpdateWait(g_modelRenderer, mvbrowser::available() && !g_transparentBg.load()));
         }
+        // The share of the model in front of the screen: the user's setting, eased.
+        if (!FrontForced()) {
+            std::lock_guard<std::mutex> lock(g_screenPlaneMutex);
+            g_screenPlane.glide(g_depthSettings.frontShare(), g_depthSettings.followsTurn(), perfStats.deltaTime);
+        }
 
         // Rendering mode requests (Ctrl+Shift+3/mode-button=cycle, Ctrl+Shift+2/1 and 2-8=absolute) through the
         // shared ModeSwitch sequencer: eases viewParams.ipdFactor AND parallaxFactor
@@ -3449,6 +3471,7 @@ static void RenderThreadFunc(
             inputSnapshot.lastInputTimeSec = (double)duration_cast<microseconds>(
                 high_resolution_clock::now().time_since_epoch()).count() * 1e-6;
         }
+        const ViewParams viewParamsBefore = inputSnapshot.viewParams;  // a reset replaces them
         UpdateCameraMovement(inputSnapshot, perfStats.deltaTime, xr->displayHeightM);
         const float yawAfterMove = inputSnapshot.yaw;   // incl. this frame's auto-orbit step
         // Report the clip state AFTER applying, so the toast names the clip the
@@ -3594,6 +3617,8 @@ static void RenderThreadFunc(
                 g_idlePrevStamp = g_inputState.lastInputTimeSec;   // ours, not the user's
             }
             if (resetRequested) {
+                // 3D depth is a setting, not part of the view: it survives the reset.
+                g_depthSettings.afterReset(inputSnapshot.viewParams, viewParamsBefore);
                 g_inputState.viewParams = inputSnapshot.viewParams;
                 // Reset only clears the in-flight transition. The shared
                 // UpdateCameraMovement sets animateEnabled=false on Space —
@@ -5619,6 +5644,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 if (slash) { *slash = '\0'; exeDir = exePath; }
             }
             g_places.Init(exeDir);  // the samples sit beside the exe
+            // The 3D settings, remembered beside the Library's; a capture run keeps the defaults.
+            if (!DeterministicCaptureRequested()) g_depthSettings.load(g_places.Dir());
             mvbrowser::HudInit bi;
             bi.session = xr.session;
             bi.instance = vkInstance;

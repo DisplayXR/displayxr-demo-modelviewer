@@ -60,6 +60,7 @@
 #include "model_load_queue.h"  // models load in the background (common/)
 #include "model_auto_animation.h"  // modelviewer::AutoAnimation: the clip picker (Auto, or one looping clip)
 #include "model_auto_rotate.h"  // modelviewer::AutoRotateAtLoad: animated models open with auto-rotate off (common/)
+#include "depth_settings_hud.h"  // the 3D settings in the More sheet
 #include "model_orbit.h"     // modelviewer::ScreenPlane: a third of the depth in front (common/)
 #include "model_fit.h"       // modelviewer::FitVHeightContent: the web rule + the portrait rule (common/)
 #include "orbit_motion.h"    // fling inertia + reset glide (docs/orbit-motion.md)
@@ -149,8 +150,8 @@ bool g_rmode_requestable = false;
 // the rig's ipdFactor AND parallaxFactor to 0 before a 3D->2D request fires (so
 // 2D lands on the rest pose instead of jumping from the tracked head) and back
 // up after a 2D->3D one. g_ms_want is this frame's request (-1 = none);
-// g_ms_ipd / g_ms_parallax are what render_frame puts on the rig. This leg has
-// no ipd / parallax tuning, so the steady values are 1.
+// g_ms_ipd / g_ms_parallax are what render_frame puts on the rig. The steady
+// value of both is the user's 3D depth (g_depth_settings).
 int32_t g_ms_want = -1;
 dxr::ModeSwitch g_mode_switch;
 float g_ms_ipd = 1.0f;
@@ -487,6 +488,10 @@ float g_robust_delta[3] = {0.0f, 0.0f, 0.0f};
 // `setprop debug.dxr.mv.shift_angle <share>` sets the share, `off` restores the
 // fixed slide below, which box framing always has.
 modelviewer::ScreenPlane g_screen_plane;
+// The user's 3D settings (common/depth_settings.h): the share in front moves g_screen_plane
+// unless debug.dxr.mv.shift_angle forced it at load.
+modelviewer::DepthSettings g_depth_settings;
+bool g_front_forced = false;
 // Screen-plane slide (#192, model units, pivot.z - p75; 0 under box framing):
 // the model turns about g_scene_center (the pivot) and this slide, applied in
 // display space after the rotation and scaled with the model, puts the p75 depth
@@ -1517,6 +1522,7 @@ frame_loaded_model(const char *path)
 					if (!g_model.getTurnRadii(&g_turn_r99, &g_turn_rmax)) g_turn_r99 = g_turn_rmax = 0.0f;
 					const bool has_front = __system_property_get("debug.dxr.mv.shift_angle", prop) > 0;
 					const float front = modelviewer::DepthFrontFromString(has_front ? prop : nullptr);
+					g_front_forced = has_front;
 					g_screen_plane.set(g_model.getDepthPoints(), rc, front, g_screen_shift);
 					if (g_screen_plane.followsTurn()) {
 						LOGI("Screen plane: follows the turn, %.3f of the depth in front of the glass", front);
@@ -1851,6 +1857,7 @@ build_viewer_state(float hud_w, float hud_h)
 		v.quality = g_quality.label();
 		v.quality_detail = g_quality.detail();
 	}
+	mvbrowser::fill_depth_state(v, g_depth_settings, /*display_rig=*/g_has_view_rig, /*front=*/!g_front_forced);
 	v.info = g_info_panel;
 	if (g_info_panel) {
 		char line[160];
@@ -1878,6 +1885,11 @@ build_viewer_state(float hud_w, float hud_h)
 void
 handle_viewer_press(const mvbrowser::ViewerPress &p)
 {
+	if (mvbrowser::handle_depth_press(p, g_depth_settings)) {
+		LOGI("3D settings: depth %s, in front %s, %s", g_depth_settings.depthLabel().c_str(),
+		     g_depth_settings.frontLabel().c_str(), g_depth_settings.followsTurn() ? "keeps position" : "fixed");
+		return;
+	}
 	switch (p.action) {
 	case mvbrowser::ViewerAction::Back:
 		if (!mvbrowser::request_show()) g_open_picker_request.store(true, std::memory_order_relaxed);
@@ -1933,6 +1945,7 @@ handle_viewer_press(const mvbrowser::ViewerPress &p)
 		break;
 	case mvbrowser::ViewerAction::Info: g_info_panel = !g_info_panel; break;
 	case mvbrowser::ViewerAction::SeeThrough: break;  // not offered here
+	default: break;  // the 3D settings, above
 	}
 }
 
@@ -2095,7 +2108,7 @@ render_frame()
 			display_rig.pose = rig_pose;
 			display_rig.virtualDisplayHeight = rig_vh;  // pinch zoom scales the model, not vH
 			display_rig.ipdFactor = g_ms_ipd;           // dxr::ModeSwitch, this frame
-			display_rig.parallaxFactor = g_ms_parallax; // (steady 1 when idle in 3D)
+			display_rig.parallaxFactor = g_ms_parallax; // (the 3D depth setting when idle in 3D)
 			display_rig.perspectiveFactor = 1.0f;
 			locate_info.next = &display_rig;
 			view_state.next = &view_raw;
@@ -2557,6 +2570,7 @@ handle_cmd(struct android_app *app, int32_t cmd)
 				};
 				bi.async = true;
 				bi.state_dir = app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "";
+				g_depth_settings.load(bi.state_dir);
 				char prop[PROP_VALUE_MAX] = {0};
 				{
 					// Thumbnails on first open; `setprop debug.dxr.mv.thumbs 0` turns them off.
@@ -3299,7 +3313,10 @@ android_main(struct android_app *app)
 				const uint32_t ms_count = g_rmode_count < 8 ? g_rmode_count : 8;
 				const dxr::ModeSwitchFrame f = g_mode_switch.step(
 				    ms_dt, can_request ? g_ms_want : -1, ms_count, g_rmode_vc,
-				    g_rmode_current.load(std::memory_order_relaxed), 1.0f, 1.0f);
+				    g_rmode_current.load(std::memory_order_relaxed), g_depth_settings.depth(),
+				    g_depth_settings.depth());
+				if (!g_front_forced)
+					g_screen_plane.glide(g_depth_settings.frontShare(), g_depth_settings.followsTurn(), ms_dt);
 				g_ms_want = -1;
 				g_ms_ipd = f.ipd;
 				g_ms_parallax = f.parallax;

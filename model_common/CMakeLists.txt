@@ -426,6 +426,16 @@ if(MODELVIEWER_BUILD_TESTS)
     target_link_libraries(render_quality_tests PRIVATE displayxr::auto_render_scale)
     add_test(NAME render_quality_tests COMMAND render_quality_tests)
 
+    # The user's 3D settings (common/depth_settings.h): the steps, what depth.txt remembers,
+    # the hand-over with the - / = keys and a view reset, and the screen plane they move.
+    add_executable(depth_settings_tests
+        tests/depth_settings_tests.cpp
+    )
+    target_include_directories(depth_settings_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+    target_include_directories(depth_settings_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../openxr_includes)  # model_orbit.h
+    target_link_libraries(depth_settings_tests PRIVATE displayxr::rules)  # robust_frame.h (model_orbit.h)
+    add_test(NAME depth_settings_tests COMMAND depth_settings_tests)
+
     # Transmission bounds: conservative boxes (rigid, morphed, skinned,
     # refracted) and screen rects, and a CPU model of the scene copy showing the
     # region-limited mip chain samples bit-identically to the full one.

@@ -163,7 +163,7 @@ void update_mode_borrow(uint32_t active, int32_t flat, int32_t mode3d,
 // While the browser page is not showing, render() draws the viewer's own chrome into the
 // same HUD: the top bar (Back to Library, the model's title, Open, Help, More), the dock
 // (2D | 3D, play / pause, the clip picker, auto-rotate, reset, lighting), More (see-
-// through, lighting, exposure, tone, info, help) and the shortcuts sheet. In see-through
+// through, lighting, exposure, tone, 3D depth, the share in front, info, help) and the shortcuts sheet. In see-through
 // nothing is drawn: the window is the model alone. The leg describes its state each frame and services
 // the presses; the chrome itself holds no viewer state.
 
@@ -197,6 +197,14 @@ struct ViewerState {
 	// detail is what Auto does now ("70%"), empty at full size.
 	std::string quality;
 	std::string quality_detail;
+	// The 3D settings (depth_settings_hud.h fills these). Empty: no such row.
+	std::string depth;              // 3D depth, "80%"
+	bool depth_down = true, depth_up = true;  // false at the end of the range
+	std::string front;              // the share of the model in front of the screen, "33%"
+	bool front_down = true, front_up = true;
+	bool keep_position = true;      // ... held while the model turns
+	bool depth_defaults = true;     // all at their defaults: "Restore 3D defaults" is dimmed
+	std::string depth_note;         // what differs, shown once when a model opens
 	// Info (Tab)
 	bool info = false;
 	std::vector<std::string> info_lines;
@@ -231,6 +239,12 @@ enum class ViewerAction {
 	Tone,          // cycle the tone curve (G)
 	QualityNext,   // the next render quality
 	QualityPrev,   // the previous one
+	DepthDown,     // the 3D settings (handle_depth_press)
+	DepthUp,
+	FrontDown,
+	FrontUp,
+	KeepPosition,
+	DepthDefaults,
 	Info,          // toggle the info panel (Tab)
 };
 struct ViewerPress {

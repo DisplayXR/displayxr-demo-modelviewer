@@ -90,6 +90,7 @@
 #include "content_mask.h"
 #include "clickthrough.h"       // alpha-coverage readback -> ignoresMouseEvents (Ctrl/Cmd+T)
 #include "browser_hud.h"        // the in-app model browser (model_common/browser/), standalone only
+#include "depth_settings_hud.h"  // the 3D settings in the More sheet
 #include "desktop_places.h"     // its Samples / Recent / folders
 #include "model_thumbnail.h"     // a user's model gets its 3D thumbnail on first open
 #include "thumbnail_backfill.h"   // ... and the Library makes the missing ones without opening
@@ -208,6 +209,13 @@ static float g_screenPlaneShift = 0.0f;
 // the glass at every orientation (DXR_MODELVIEWER_SHIFT_ANGLE sets the share, =off the fixed
 // slide above, which box framing always has).
 static modelviewer::ScreenPlane g_screenPlane;
+// The user's 3D settings (common/depth_settings.h): 3D depth goes to viewParams, the share in
+// front to g_screenPlane unless DXR_MODELVIEWER_SHIFT_ANGLE forces it. Render thread.
+static modelviewer::DepthSettings g_depthSettings;
+static bool FrontForced() {
+    static const bool forced = std::getenv("DXR_MODELVIEWER_SHIFT_ANGLE") != nullptr;
+    return forced;
+}
 static float g_fitVHeight   = kDefaultVirtualDisplayHeightM;
 static float g_fitYaw       = 0.0f;
 static bool  g_fitValid     = false;
@@ -535,7 +543,9 @@ static void UpdateCameraMovement(AppInputState& input, float dt, float displayHe
     if (input.resetViewRequested) {
         input.pitch = 0;
         input.roll = 0;
+        const ViewParams before = input.viewParams;
         input.viewParams = ViewParams();
+        g_depthSettings.afterReset(input.viewParams, before);  // a setting, not part of the view
         if (g_fitValid) {
             input.cameraPosX = g_fitCenter[0];
             input.cameraPosY = g_fitCenter[1];
@@ -3114,6 +3124,7 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
     snprintf(ev, sizeof(ev), "%+.2f EV", g_modelRenderer.exposureEV());
     v.exposure = ev;
     v.tone = g_modelRenderer.toneCurveName();
+    mvbrowser::fill_depth_state(v, g_depthSettings, !g_input.cameraMode, !FrontForced());
     v.info = g_input.hudVisible;
     v.info_lines = g_infoLines;
     v.toast = g_toastText;
@@ -3126,6 +3137,11 @@ static mvbrowser::ViewerState BuildViewerState(const AppXrSession& xr, float hud
 
 static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPress& p) {
     MarkUserInput(g_input);
+    if (mvbrowser::handle_depth_press(p, g_depthSettings)) {
+        LOG_INFO("3D settings: depth %s, in front %s, %s", g_depthSettings.depthLabel().c_str(),
+                 g_depthSettings.frontLabel().c_str(), g_depthSettings.followsTurn() ? "keeps position" : "fixed");
+        return;
+    }
     switch (p.action) {
     case mvbrowser::ViewerAction::Back:
         if (!mvbrowser::request_show()) OpenLoadDialog();
@@ -3178,6 +3194,7 @@ static void HandleViewerPress(const AppXrSession& xr, const mvbrowser::ViewerPre
     case mvbrowser::ViewerAction::QualityNext:
     case mvbrowser::ViewerAction::QualityPrev:
         break;  // no Render quality row here: every pixel is drawn
+    default: break;  // the 3D settings, above
     case mvbrowser::ViewerAction::Info:
         g_input.hudVisible = !g_input.hudVisible;
         g_hudUpdateTimer = 1.0f;  // rebuild the lines this frame
@@ -3478,6 +3495,8 @@ int main(int argc, char** argv) {
         LOG_INFO("In-app browser off (DXR_MODELVIEWER_BROWSER=0)");
     } else {
         g_places.Init(ExeDir());  // the samples sit beside the binary (the .app's Resources)
+        // The 3D settings, remembered beside the Library's; a capture run keeps the defaults.
+        if (!DeterministicCaptureRequested()) g_depthSettings.load(g_places.Dir());
         mvbrowser::HudInit bi;
         bi.session = xr.session;
         bi.instance = vkInstance;
@@ -3708,6 +3727,10 @@ int main(int argc, char** argv) {
         // the tracked head) and fires the request on the right frame. The
         // steady* values are the user's settings and are never written here. Held until the session is running so the
         // request reaches a begun session (this handler runs before PollEvents).
+        // First, the 3D settings: a - / = key change is taken over, a menu one applied.
+        g_depthSettings.sync(g_input.viewParams, !g_input.cameraMode);
+        if (!FrontForced())
+            g_screenPlane.glide(g_depthSettings.frontShare(), g_depthSettings.followsTurn(), deltaTime);
         if (!g_modeSwitchConfigured) {
             g_modeSwitch.configure(0.18f, dxr::ModeSwitchEasing::SmoothStep);
             g_modeSwitchConfigured = true;
