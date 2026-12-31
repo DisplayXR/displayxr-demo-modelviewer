@@ -3332,7 +3332,9 @@ static void RenderThreadFunc(
             resetFrom.pos[0] = inputSnapshot.cameraPosX;
             resetFrom.pos[1] = inputSnapshot.cameraPosY;
             resetFrom.pos[2] = inputSnapshot.cameraPosZ;
-            if (!g_idleGlide) mvbrowser::chrome_note_reset();  // the kit's "View reset" chip
+            // The kit's "View reset" chip: for the user's reset, not the idle one and not the
+            // instant one a model load (or an agent's frame_model) asks for.
+            if (!g_idleGlide && !g_orbitResetInstant) mvbrowser::chrome_note_reset();
         }
 
         // Request main thread to open file dialog when L key or Load button was pressed.
