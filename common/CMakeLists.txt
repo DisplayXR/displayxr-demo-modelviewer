@@ -93,7 +93,7 @@ FetchContent_Declare(
     #   screen plane (displayxr-common#107).
     # >= v2.45.0: dxr::AutoRenderScale (common/auto_render_scale.h, displayxr-common#109).
     # >= v2.46.0: Control::canDecrease / canIncrease, a stepper at its end is dimmed.
-    GIT_TAG v2.46.0
+    GIT_TAG v2.46.1
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(displayxr_common)

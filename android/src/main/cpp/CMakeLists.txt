@@ -55,7 +55,7 @@ FetchContent_Declare(displayxr_common_rules
     #   screen plane (displayxr-common#107).
     # >= v2.45.0: dxr::AutoRenderScale (displayxr-common#109).
     # >= v2.46.0: Control::canDecrease / canIncrease, a stepper at its end is dimmed.
-    GIT_TAG        v2.46.0
+    GIT_TAG        v2.46.1
     GIT_SHALLOW    FALSE)
 FetchContent_GetProperties(displayxr_common_rules)
 if(NOT displayxr_common_rules_POPULATED)
