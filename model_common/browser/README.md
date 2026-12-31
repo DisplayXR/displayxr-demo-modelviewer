@@ -117,8 +117,12 @@ the kit's `dxr::ui::Chrome` from controls passed as data (`browser_hud.cpp`,
   Help, More.
 - **Dock:** 2D | 3D, play / pause and the clip picker (animated models; its first entry,
   Auto, plays the clips in random order), auto-rotate, reset, lighting.
-- **More:** see-through (desktop), lighting, exposure, tone curve, render quality (a
-  stepper, where the leg fills `ViewerState::quality`: Android), info, the shortcuts.
+- **More:** see-through (desktop), the 3D settings (3D depth, the share of the model in
+  front of the screen, whether it keeps that while turning, "Restore 3D defaults";
+  `common/depth_settings.h`, `depth_settings_hud.h`), lighting, exposure, tone curve,
+  render quality (a stepper, where the leg fills `ViewerState::quality`: Android), info,
+  the shortcuts. The 3D settings hold for every model, are remembered in `depth.txt`
+  beside `browser_view.txt`, and a model that opens with changed ones says so in a chip.
 - **Sheets:** More, the clip list and the shortcuts (Gestures on touch); bottom sheets on
   a narrow touch window.
 

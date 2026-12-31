@@ -689,6 +689,20 @@ depth in front of the glass; `off` fixes the screen plane at load, with the
 75th-percentile depth on the glass. The bounding-box rule keeps the box centre on
 the glass.
 
+**3D settings in the "..." menu.** The rules above are the defaults; three settings
+change them, on every platform:
+
+| Setting | Choices | Default |
+|---|---|---|
+| 3D depth | 10 to 100 % | 100 % |
+| In front of screen | 0, 17, 33, 50 or 67 % of the model's depth | 33 % |
+| Keep position while turning | on: that share at every angle; off: the front view's position stays | on |
+
+They hold for every model and are remembered. A model that opens with changed settings
+says so for a moment, for example "3D depth 60%". Reset only resets the view; "Restore
+3D defaults" in the same menu resets these. On a desktop, `-` / `=` change the 3D depth too.
+`DXR_MODELVIEWER_SHIFT_ANGLE` overrides the two position settings and hides their rows.
+
 **Animated models frame the pose they hold, not the whole clip.** "The box" above is,
 for an animated model, built from 24 samples of the active clip. It is centred on the
 median of the per-sample box centres, and it covers the whole clip's motion about that

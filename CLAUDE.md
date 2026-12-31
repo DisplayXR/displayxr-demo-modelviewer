@@ -287,7 +287,10 @@ openxr_includes/                  — vendored OpenXR + DisplayXR ext headers
   changes, and slides the model so a third of the 5th..95th percentile range is in front. The
   maths is `dxr::RobustScreenPlaneShiftForView` in displayxr-common's `robust_frame.h`, shared
   with the web SDK: don't change it here alone. All legs, Android and the thumbnail included,
-  use the one class. `DXR_MODELVIEWER_SHIFT_ANGLE=<share>` (Android
+  use the one class. The user can change the share, hold it fixed, and lower the 3D depth in
+  the More sheet (common/depth_settings.h, saved in `depth.txt`; the defaults are this rule,
+  and thumbnails and deterministic captures always use the defaults).
+  `DXR_MODELVIEWER_SHIFT_ANGLE=<share>` (Android
   `debug.dxr.mv.shift_angle`) sets the share in front and `=off` restores the rest-pose p75
   slide; box framing (`DXR_MODELVIEWER_CENTER=box`) keeps its plain box-centre plane. The knob
   used to be k, with (1 - k) / 2 of the depth in front; 1/3 is the same in both, and the
